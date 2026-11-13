@@ -36,9 +36,10 @@ unit:
 	$(CARGO) test
 
 build-multithread:
-	@echo "Building multi-threaded test program..."
+	@echo "Building multi-threaded test program (Rust)..."
 	@mkdir -p $(BUILD_DIR)
-	gcc -Wall -pthread -o $(BUILD_DIR)/test_multithread $(SRC_DIR)/test_multithread.c
+	$(CARGO) build --release --bin test_multithread
+	@cp target/release/test_multithread $(BUILD_DIR)/test_multithread
 	@echo "Built $(BUILD_DIR)/test_multithread"
 
 run-multithread: build build-multithread
