@@ -1,5 +1,5 @@
-use crate::collector::{Snapshot, View};
-use crate::config::{color_code, C_BLUE, C_BOLD, C_CYAN, C_GREEN, C_MAGENTA, C_RESET, C_YELLOW};
+use crate::collector::Snapshot;
+use crate::config::{color_code, C_BOLD, C_CYAN, C_MAGENTA, C_RESET, C_YELLOW};
 use crate::util;
 
 pub fn print_logo() {
@@ -17,7 +17,7 @@ pub fn print_logo() {
         "latest release:{} https://github.com/navidpadid/ProcLens/releases/latest",
         color_code(C_RESET)
     );
-    println!("version:{} {}", color_code(C_RESET), env!("CARGO_PKG_VERSION"));
+    println!("version:{} {}", color_code(C_RESET), env!("PROCLENS_VERSION"));
     println!("like ProcLens?{} consider giving it a star on GitHub.", color_code(C_RESET));
     println!("{}", color_code(C_RESET));
 }

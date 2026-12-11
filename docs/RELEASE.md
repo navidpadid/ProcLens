@@ -51,7 +51,7 @@ You can manually trigger a release from the GitHub Actions tab:
 	- Notes include version/type metadata
 	- Notes include a `Binary package includes` section summarizing packaged contents and quick-start commands
 3. **Binary Builds**: Builds `proclens` binary for both `amd64` and `arm64`
-4. **Packaging**: Produces a bundled archive named `proclens-vX.Y.Z-linux-<arch>.tar.gz` plus a `.sha256` checksum file
+4. **Packaging**: Produces a bundled archive named `proclens-vX.Y.Z-linux.tar.gz` containing `amd64/proclens`, `arm64/proclens`, `install.sh`, `uninstall.sh`, and `README-QUICKSTART.md`, plus a `.sha256` checksum file
 5. **Git Tag Creation**: Creates an annotated git tag (e.g., `v1.4.0`) if it does not already exist
 6. **GitHub Release**: Creates a release on GitHub using the generated release notes and uploads the archive + checksum
 

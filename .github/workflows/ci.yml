@@ -56,7 +56,7 @@ jobs:
       run: cargo fmt -- --check
 
     - name: Run clippy
-      run: cargo clippy
+      run: cargo clippy --all-targets -- -D warnings
 
   unit-tests:
     name: Unit Tests

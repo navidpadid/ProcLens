@@ -117,7 +117,7 @@ jobs:
       - name: Build Rust binary
         env:
           TARGET_ARCH: ${{ matrix.arch }}
-          RELEASE_TAG: ${{ needs.prepare_release.outputs.release_tag }}
+          PROCLENS_VERSION: ${{ needs.prepare_release.outputs.release_tag }}
         run: |
           cargo build --release
           mkdir -p out/${{ matrix.arch }}

@@ -1,7 +1,13 @@
 FROM rust:1.75-bookworm
+ARG CA_CERT=ca-cert.placeholder
+COPY ${CA_CERT} /tmp/ca-cert.crt
+RUN if [ -s /tmp/ca-cert.crt ]; then \
+        cp /tmp/ca-cert.crt /usr/local/share/ca-certificates/corp.crt && update-ca-certificates; \
+    fi
+ENV CARGO_HTTP_CAINFO=/etc/ssl/certs/ca-certificates.crt
 RUN apt-get update && apt-get install -y gcc make pkg-config procps && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY Cargo.toml Cargo.lock rustfmt.toml Makefile ./
+COPY Cargo.toml Cargo.lock rustfmt.toml Makefile build.rs ./
 COPY src/ src/
 COPY docs/ docs/
 RUN cargo build --release && mkdir -p build && cp target/release/proclens build/

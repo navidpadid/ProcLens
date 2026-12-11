@@ -39,7 +39,7 @@
 - **Thread Information**: List all threads with TID, state, CPU usage, priority, and CPU affinity
 - **CPU Usage Tracking**: Real-time CPU percentage calculation per process and thread
 - **ELF Section Analysis**: Binary base address and section boundaries
-- **Pure Userspace**: No kernel module — reads directly from `/proc` and `NETLINK_SOCK_DIAG`
+- **Pure Userspace**: No kernel module — reads directly from `/proc` (status, stat, maps, io, task, fd, net)
 - **Live Dashboard Mode**: No-arg mode refreshes every 1s with a condensed Overview page, recent trend plots, and switchable Memory, Network, Threads, and I/O sections
 - **Comprehensive Testing**: Unit tests with Devbox
 - **Code Quality**: `cargo fmt` + `cargo clippy` with CI enforcement
@@ -154,8 +154,9 @@ Download prebuilt binaries from GitHub Releases:
 After downloading, the preferred installation/update path is to use the bundled installer scripts:
 
 ```bash
-tar xzf proclens-vX.Y.Z-linux-x86_64.tar.gz
-sudo install -m 755 proclens /usr/local/bin/proclens
+tar xzf proclens-vX.Y.Z-linux.tar.gz
+cd proclens-vX.Y.Z-linux
+sudo ./install.sh
 proclens --version
 ```
 
@@ -233,6 +234,8 @@ make run-multithread                # Linux/WSL native
 
 ```bash
 ./e2e.sh                            # build + run all E2E tests in Docker
+# Behind a TLS-intercepting proxy, pass your corporate CA bundle:
+PROCLENS_CA_BUNDLE=/path/to/ca-bundle.crt ./e2e.sh
 # or manually:
 docker build -f Dockerfile.e2e -t proclens-e2e .
 docker run --rm proclens-e2e ./build/proclens 1
@@ -253,13 +256,13 @@ flowchart TB
         CLI["<b>proclens</b> CLI<br/>one-shot · live dashboard"]
         Collect["<b>Collector</b><br/>Snapshot assembly"]
         ProcFS["<b>ProcFS Reader</b><br/>status · stat · maps · io · cmdline · task"]
-        NetDiag["<b>Netlink SOCK_DIAG</b><br/>socket details"]
+        NetDiag["<b>Socket Reader</b><br/>fd inode + /proc/net tables"]
         Render["<b>Render</b><br/>section filtering · overview · sparklines"]
     end
 
     subgraph KernelProvided[Kernel-Provided Interfaces]
         ProcFiles["<b>/proc filesystem</b><br/>standard procfs"]
-        NetlinkSock["<b>NETLINK_SOCK_DIAG</b>"]
+        NetlinkSock["<b>/proc/net</b><br/>tcp · udp · unix"]
         ExeLink["<b>/proc/pid/exe</b><br/>ELF binary"]
     end
 
@@ -280,7 +283,7 @@ ProcLens/
 ├── design/             # Design docs (Rust migration plan)
 ├── docs/               # Detailed documentation
 ├── src/                # Rust source (main, collector, procfs, render, live, util, config)
-│   └── test_multithread.c  # C helper for multi-thread testing
+│   └── bin/test_multithread.rs  # Rust helper for multi-thread testing
 ├── Cargo.toml          # Rust manifest
 ├── devbox.json         # Devbox environment
 ├── build/              # Build artifacts

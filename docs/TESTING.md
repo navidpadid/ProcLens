@@ -23,6 +23,20 @@ Tests pure helpers and procfs parsing with fake `/proc` fixtures via `PROCLENS_P
 PROCLENS_PROC_DIR=/tmp/fake_proc ./target/release/proclens 123
 ```
 
+## E2E Tests (Docker)
+
+```bash
+./e2e.sh
+```
+
+Builds a Linux image and runs 14 assertions covering one-shot sections, the
+multi-threaded helper, missing-PID errors, and help/version. If your network
+intercepts TLS, provide a CA bundle:
+
+```bash
+PROCLENS_CA_BUNDLE=/path/to/ca-bundle.crt ./e2e.sh
+```
+
 ## Multi-threaded Test
 
 ```bash
@@ -30,7 +44,7 @@ make build-multithread
 make run-multithread
 ```
 
-Builds `test_multithread` (C helper with 4 threads + sockets) and validates output.
+Builds `test_multithread` (Rust helper with 4 threads + TCP/UDP/Unix sockets) and validates output.
 
 ## Troubleshooting
 
@@ -60,7 +74,18 @@ status: unavailable (CONFIG_TASK_XACCT disabled)
 
 The kernel was built without `CONFIG_TASK_XACCT`. I/O accounting is unavailable.
 
+## Integration Tests
+
+```bash
+cargo test --test integration
+```
+
+Runs the binary against fake `/proc` fixtures and asserts output anchors, missing-PID
+behavior, and `status: unavailable` handling.
+
 ## Test Coverage
 
-- `util.rs` — all pure helpers (CPU, BSS/heap, formatting, socket strings, sparklines)
+- `util.rs` — pure helpers (CPU, formatting, sparklines)
 - `procfs.rs` — status/stat/io/maps parsing with fake proc fixtures
+- `net.rs` — socket inode mapping, address parsing, protocol counts
+- `tests/integration.rs` — end-to-end output anchors via `assert_cmd`

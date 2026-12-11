@@ -33,3 +33,6 @@ core.*
 # Static analysis output
 *.log
 compile_commands.json
+
+# Local corporate CA bundle for Docker E2E
+.ca-bundle.crt

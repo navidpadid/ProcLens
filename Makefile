@@ -13,7 +13,7 @@ all: build
 build:
 	@echo "Building proclens (Rust)..."
 	@mkdir -p $(BUILD_DIR)
-	$(CARGO) build --release
+	PROCLENS_VERSION=$(PROCLENS_VERSION) $(CARGO) build --release
 	@cp target/release/proclens $(BUILD_DIR)/proclens
 	@echo "Build complete: $(BUILD_DIR)/proclens"
 
@@ -38,7 +38,7 @@ unit:
 build-multithread:
 	@echo "Building multi-threaded test program (Rust)..."
 	@mkdir -p $(BUILD_DIR)
-	$(CARGO) build --release --bin test_multithread
+	PROCLENS_VERSION=$(PROCLENS_VERSION) $(CARGO) build --release --bin test_multithread
 	@cp target/release/test_multithread $(BUILD_DIR)/test_multithread
 	@echo "Built $(BUILD_DIR)/test_multithread"
 

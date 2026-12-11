@@ -92,7 +92,7 @@ All threads completed"
     if udp_socket.is_some() {
         println!("Closed UDP socket");
     }
-    if let Some(_) = unix_listener {
+    if unix_listener.is_some() {
         let _ = fs::remove_file(&unix_path);
         println!("Closed Unix socket");
     }

@@ -11,7 +11,7 @@ ProcLens is a pure userspace Rust application. It reads directly from standard L
 - `/proc/<pid>/cmdline` — command line
 - `/proc/<pid>/task/` — thread enumeration
 - `/proc/<pid>/fd/` — open file descriptors / sockets
-- `NETLINK_SOCK_DIAG` — detailed socket info (future)
+- `/proc/<pid>/net/{tcp,tcp6,udp,udp6,unix}` — socket family, state, addresses, queues
 
 No kernel module is required. No `insmod`/`rmmod`. No kernel headers at build time.
 
@@ -22,6 +22,7 @@ No kernel module is required. No `insmod`/`rmmod`. No kernel headers at build ti
 | `main.rs` | CLI entry, arg parsing via `clap` |
 | `collector.rs` | Snapshot assembly from all sources |
 | `procfs.rs` | `/proc` filesystem readers |
+| `net.rs` | Socket inode mapping and `/proc/net` parsing |
 | `render.rs` | Output formatting and section filtering |
 | `live.rs` | Live dashboard with raw terminal mode |
 | `config.rs` | Proc root and color configuration |
@@ -69,8 +70,9 @@ If `CONFIG_TASK_XACCT` is disabled, shows `status: unavailable`.
 | Field | Description | Source |
 |-------|-------------|--------|
 | **sockets_total** | Total socket FDs | `fd/` scan |
-| **top_talkers** | Top sockets by traffic | FD analysis |
-| **net_devices** | Device usage | Socket ifindex |
+| **tcp/udp/unix** | Socket counts by protocol | `/proc/net/*` inode join |
+| **top_talkers** | Top sockets by queued bytes | `/proc/net/*` queues |
+| **net_devices** | Loopback vs external sockets | Local address heuristic |
 
 ## Thread Information
 
@@ -80,4 +82,4 @@ Enumerated via `/proc/<pid>/task/`. Each thread shows TID, name, CPU%, state, pr
 
 - BSS is inferred, not exact (gap between data and heap in maps)
 - Heap only shows `[heap]` region, not mmap-based allocations
-- Network byte counters require `NETLINK_SOCK_DIAG` (future enhancement)
+- Network byte counters are queue-based from `/proc/net/*`; lifetime TCP counters require `NETLINK_SOCK_DIAG` (future enhancement)

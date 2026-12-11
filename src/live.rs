@@ -1,13 +1,16 @@
 use crate::collector::{capture_snapshot, Snapshot, View};
 use crate::config::{
-    color_code, C_BLUE, C_BOLD, C_CYAN, C_GREEN, C_MAGENTA, C_RESET, C_YELLOW, MAX_SNAPSHOTS,
+    color_code, C_BLUE, C_CYAN, C_GREEN, C_MAGENTA, C_RESET, C_YELLOW, MAX_SNAPSHOTS,
     OVERVIEW_PLOT_WIDTH,
 };
 use crate::render;
 use crate::util;
 use anyhow::Result;
-use crossterm::event::{self, Event, KeyCode, KeyEvent};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
+use std::collections::VecDeque;
+use std::io::{self, Write};
+use std::time::Duration;
 
 fn fix_raw_output() {
     // crossterm raw mode disables OPOST, so \n doesn't do \r\n.
@@ -16,13 +19,27 @@ fn fix_raw_output() {
         let mut termios: libc::termios = std::mem::zeroed();
         if libc::tcgetattr(libc::STDIN_FILENO, &mut termios) == 0 {
             termios.c_oflag |= libc::OPOST;
-            libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &mut termios);
+            libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &termios);
         }
     }
 }
-use std::collections::VecDeque;
-use std::io::{self, Write};
-use std::time::Duration;
+
+/// Restores cooked terminal mode on drop, including panic and early-return paths.
+struct TerminalGuard;
+
+impl TerminalGuard {
+    fn enable() -> io::Result<Self> {
+        enable_raw_mode()?;
+        fix_raw_output();
+        Ok(Self)
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = disable_raw_mode();
+    }
+}
 
 pub struct RingBuffer {
     pub buf: VecDeque<Snapshot>,
@@ -383,7 +400,7 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
     } else {
         // Top 3 by cpu
         let mut sorted = snap.threads.clone();
-        sorted.sort_by(|a, b| b.cpu_permyriad.cmp(&a.cpu_permyriad));
+        sorted.sort_by_key(|t| std::cmp::Reverse(t.cpu_permyriad));
         println!("  Top threads by CPU:");
         println!(
             "{}  TID    NAME             CPU(%)   STATE  PRIORITY  NICE  CPU_AFFINITY{}",
@@ -413,9 +430,9 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
     }
 }
 
-fn collect_overview_series(
-    ring: &RingBuffer,
-) -> (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>) {
+type OverviewSeries = (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>);
+
+fn collect_overview_series(ring: &RingBuffer) -> OverviewSeries {
     let mut cpu = Vec::new();
     let mut rss = Vec::new();
     let mut rx_rate = Vec::new();
@@ -465,6 +482,9 @@ fn prompt_for_pid() -> Option<String> {
         Err(_) => return None,
     }
     let pid = line.trim().to_string();
+    if !crossterm::tty::IsTty::is_tty(&io::stdin()) {
+        println!();
+    }
     if pid.is_empty() {
         None
     } else {
@@ -483,30 +503,42 @@ pub fn run_live() -> Result<()> {
     let mut view = View::Overview;
     let mut ring = RingBuffer::new();
 
-    if enable_raw_mode().is_err() {
-        // Not a TTY — run in non-interactive mode: capture one snapshot and display
-        if let Ok(snap) = capture_snapshot(&pid, view) {
-            ring.push(snap);
-            if let Some(current) = ring.get_by_offset(0) {
-                print_live_header(current, &ring);
-                print_live_snapshot(current, &ring);
+    let _terminal = match TerminalGuard::enable() {
+        Ok(guard) => guard,
+        Err(_) => {
+            // Not a TTY — run in non-interactive mode: capture one snapshot and display
+            match capture_snapshot(&pid, view) {
+                Ok(snap) => {
+                    ring.push(snap);
+                    if let Some(current) = ring.get_by_offset(0) {
+                        print_live_header(current, &ring);
+                        print_live_snapshot(current, &ring);
+                    }
+                }
+                Err(e) => eprintln!("error: failed to capture snapshot: {e:#}"),
             }
+            return Ok(());
         }
-        return Ok(());
-    }
-    fix_raw_output();
+    };
 
-    // Ensure raw mode is disabled on exit
     let result = (|| -> Result<()> {
+        let mut capture_error: Option<String> = None;
         loop {
             if ring.browse_offset == 0 {
-                if let Ok(snap) = capture_snapshot(&pid, view) {
-                    ring.push(snap);
+                match capture_snapshot(&pid, view) {
+                    Ok(snap) => {
+                        ring.push(snap);
+                        capture_error = None;
+                    }
+                    Err(e) => capture_error = Some(format!("{e:#}")),
                 }
             }
 
             if let Some(current) = ring.get_by_offset(ring.browse_offset) {
                 print_live_header(current, &ring);
+                if let Some(err) = &capture_error {
+                    println!("capture error: {err}");
+                }
                 print_live_snapshot(current, &ring);
                 let _ = io::stdout().flush();
             }
@@ -517,8 +549,8 @@ pub fn run_live() -> Result<()> {
             }
 
             let ev = event::read()?;
-            let key = match ev {
-                Event::Key(KeyEvent { code, .. }) => code,
+            let key = match &ev {
+                Event::Key(KeyEvent { code, .. }) => *code,
                 _ => continue,
             };
 
@@ -567,19 +599,17 @@ pub fn run_live() -> Result<()> {
                     fix_raw_output();
                     ring.clear();
                 }
-                KeyCode::Esc => break,
-                KeyCode::Char('c') => {
-                    // Check for Ctrl+C via crossterm - it sends Char('c') with modifiers
-                    // crossterm handles Ctrl+C as Char('c') with CONTROL modifier, but we check via event
-                    // For simplicity, treat 'q' as quit too
-                    break;
-                }
+                KeyCode::Esc | KeyCode::Char('q') => break,
+                KeyCode::Char('c') if key_modifiers_ctrl(&ev) => break,
                 _ => {}
             }
         }
         Ok(())
     })();
 
-    let _ = disable_raw_mode();
     result
+}
+
+fn key_modifiers_ctrl(ev: &Event) -> bool {
+    matches!(ev, Event::Key(KeyEvent { modifiers, .. }) if modifiers.contains(KeyModifiers::CONTROL))
 }

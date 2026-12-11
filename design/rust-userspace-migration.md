@@ -612,3 +612,117 @@ predicates = "3"
 criterion = "0.5"
 ```
 
+
+---
+
+## Implementation Status & Gap Analysis (2026-12-11)
+
+This section records the actual state of the `rust-userspace-migration` branch against the
+plan above, the gaps found during review, and the remaining work. It is the authoritative
+status tracker until the migration is merged.
+
+### Current Status
+
+Branch `rust-userspace-migration` is 11 commits ahead of `main` (v3.0.1). The structural
+migration is complete: the kernel module, C CLI, C tests, Kbuild, QEMU harness, and
+devcontainer are removed. The Rust binary builds, all 16 unit tests pass, `cargo fmt --check`
+is clean, and the live dashboard works in a TTY and degrades to a single snapshot on non-TTY.
+
+| Phase | Scope | Status |
+|-------|-------|--------|
+| 1 | Scaffolding, util, config, procfs, fake-proc tests | Done |
+| 2 | One-shot collectors and render parity | Done (network values are placeholders) |
+| 3 | Netlink SOCK_DIAG enhancement | **Not started** — `net.rs` does not exist |
+| 4 | Live mode (raw mode, ring, overview) | Done, hardening needed |
+| 5 | Quality, CI, release, docs | Partial — release pipeline broken, E2E has no assertions |
+
+### Gaps Found in Review
+
+1. **Network parity missing (Phase 3).** `collector::collect_network` only counts
+   `socket:[inode]` FDs. Every socket renders as `UNKNOWN`/`OTHER` with zero counters and
+   `0.0.0.0:0`; `tcp_count`, `udp_count`, `unix_count`, rx/tx, retransmits, drops,
+   `net_devices`, and `top_talkers` are always zero/empty. The old kernel module read
+   `tcp_sock`, `sk_drops`, bound device ifindex, and inet addresses directly.
+2. **Release pipeline broken.** `release.yml` no longer sets `TARGET_KERNEL_BASE`, but
+   `create-release-notes.sh` requires it, so `prepare_release` fails immediately.
+   `create-bundle-package.sh` still packages `proclens_module.ko` and generates
+   `insmod`/`modprobe` installers. `build-target-binaries.sh` is stale.
+3. **Version plumbing.** `Cargo.toml` is `0.1.0`; `--version` and the logo report `0.1.0`
+   while tags are `v3.0.1`. `PROCLENS_VERSION` is exported by the Makefile but unused.
+4. **E2E has no assertions.** `e2e.sh` prints output instead of asserting anchors, and the
+   intentional-failure test aborts the script under `set -e`. No `tests/integration.rs`
+   exists despite `assert_cmd`/`predicates` dev-dependencies.
+5. **Live-mode robustness.** Terminal restore is a plain `disable_raw_mode()` after the loop,
+   not a `Drop` guard. `Char('c')` quits on any `c` rather than Ctrl+C. Snapshot capture
+   errors are silently ignored, leaving stale data on screen.
+6. **Semantic drift from the kernel module.**
+   - Thread CPU% divides by system uptime instead of thread start time.
+   - `read_status` failure uses `unwrap_or_default()`, so permission errors render zeros
+     instead of a clear message.
+   - BSS is inferred as `data_end..heap_start` from maps, not `end_data..start_brk`.
+7. **Quality gates soft.** `cargo clippy` emits 48 warnings (0 errors); CI runs plain
+   `cargo clippy`, not `-D warnings`. Unused dependencies: `nix`, `thiserror`,
+   `assert_cmd`, `predicates`.
+
+### Remediation Plan (this branch)
+
+The gaps above are being addressed in the following order. Each item lands with tests.
+
+1. **Version plumbing** — `build.rs` reads `PROCLENS_VERSION` (fallback
+   `CARGO_PKG_VERSION`) and exposes it via `env!("PROCLENS_VERSION")`; release workflow
+   passes the calculated tag.
+2. **Release pipeline** — rewrite `create-bundle-package.sh` to produce
+   `proclens-vX.Y.Z-linux-{amd64,arm64}.tar.gz` with a userspace `install.sh`/`uninstall.sh`
+   and quickstart; rewrite `create-release-notes.sh` to drop `TARGET_KERNEL_BASE`; remove
+   `build-target-binaries.sh`; update `release.yml` and `docs/RELEASE.md`.
+3. **Network collector** — new `src/net.rs`: map `/proc/<pid>/fd` socket inodes, parse
+   `/proc/<pid>/net/{tcp,tcp6,udp,udp6,unix}` for family/type/state/addresses/queues, and
+   join by inode. Restores `sockets_total` breakdown, per-socket details, `net_devices`,
+   and `top_talkers`. Lifetime TCP byte counters require `NETLINK_SOCK_DIAG` and remain a
+   follow-up; procfs provides queue bytes and connection identity now.
+4. **Collector semantics** — thread CPU% uses per-thread `starttime`; status read errors
+   propagate as a clear permission/not-found message instead of silent zeros.
+5. **Live hardening** — RAII terminal guard, Ctrl+C via `KeyModifiers::CONTROL`, visible
+   capture-error line, `q`/Esc quit.
+6. **Quality gates** — zero clippy warnings, CI `cargo clippy -- -D warnings`, remove unused
+   deps, add `tests/integration.rs` with `assert_cmd` output-anchor assertions, and make
+   `e2e.sh` assert anchors and tolerate the expected-failure test.
+7. **Docs** — update README/TECHNICAL/TESTING to match actual behavior and record final
+   status here.
+
+### Remaining Work After This Pass
+
+- `NETLINK_SOCK_DIAG` (`netlink-packet-sock-diag`/`netlink-sys`) for lifetime TCP
+  bytes/packets/retransmits and `sk_drops`; procfs fallback already in place.
+- ELF parsing via `goblin` for exact `.bss` bounds (currently maps heuristic).
+- `criterion` benchmark for `capture_snapshot` against the <20ms live-tick target.
+- `cargo-audit`/`cargo-deny` in CI and release dry-run on a scratch tag.
+- Merge `rust-userspace-migration` into `main` and cut the first userspace release.
+
+### Remediation Progress (2026-12-11, second pass)
+
+The gaps listed above have been addressed on this branch:
+
+| Gap | Resolution |
+|-----|------------|
+| Version plumbing | `build.rs` injects `PROCLENS_VERSION` (fallback `CARGO_PKG_VERSION`); `release.yml` passes the calculated tag; Makefile exports it |
+| Release pipeline | `create-bundle-package.sh` now emits `proclens-vX.Y.Z-linux.tar.gz` with userspace `install.sh`/`uninstall.sh`; `create-release-notes.sh` no longer needs `TARGET_KERNEL_BASE`; stale `build-target-binaries.sh` removed |
+| Network parity | New `src/net.rs` maps fd inodes to `/proc/<pid>/net/{tcp,tcp6,udp,udp6,unix}`; restores family/type/state/addresses, protocol counts, queue bytes, `net_devices` (default route interface), and `top_talkers` |
+| Collector semantics | Thread CPU% uses per-thread `starttime`; `read_status` failures propagate with a clear error instead of silent zeros |
+| Live hardening | `TerminalGuard` restores cooked mode on drop/panic; Ctrl+C requires the CONTROL modifier; `q`/Esc quit; capture errors render in-place |
+| Quality gates | `cargo clippy --all-targets -- -D warnings` clean; CI enforces it; unused `nix`/`thiserror` deps removed; `tests/integration.rs` adds 4 `assert_cmd` tests; `e2e.sh` now runs 14 assertions |
+| Docs | README, TECHNICAL, TESTING, RELEASE updated to match behavior |
+
+Validation performed:
+- `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`
+  (14 unit + 4 integration) all green on macOS.
+- Docker E2E on `rust:1.75-bookworm` (Linux): 14/14 assertions pass, including
+  5 threads, TCP/UDP/Unix sockets, missing-PID error, and help/version.
+- Release packaging dry-run produces the expected archive and checksum.
+
+Remaining follow-ups (not blocking merge):
+- `NETLINK_SOCK_DIAG` for lifetime TCP bytes/packets/retransmits and `sk_drops`.
+- `goblin` ELF parsing for exact `.bss` bounds.
+- `criterion` benchmark against the <20ms live-tick target.
+- `cargo-audit`/`cargo-deny` in CI and a release dry-run on a scratch tag.
+- Merge to `main` and cut the first userspace release.

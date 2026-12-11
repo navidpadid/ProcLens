@@ -1,38 +1,81 @@
 #!/bin/bash
 # E2E tests via Docker — no kernel module needed
-set -e
+set -euo pipefail
 cd "$(dirname "$0")"
 
+PASS=0
+FAIL=0
+
+check() {
+  local name="$1" haystack="$2" needle="$3"
+  if grep -q -- "$needle" <<<"$haystack"; then
+    echo "  PASS: $name"
+    PASS=$((PASS + 1))
+  else
+    echo "  FAIL: $name (missing: $needle)"
+    FAIL=$((FAIL + 1))
+  fi
+}
+
 echo "Building Docker image..."
-docker build -f Dockerfile.e2e -t proclens-e2e .
+BUILD_ARGS=()
+if [[ -n "${PROCLENS_CA_BUNDLE:-}" ]]; then
+  cp "$PROCLENS_CA_BUNDLE" .ca-bundle.crt
+  trap 'rm -f .ca-bundle.crt' EXIT
+  BUILD_ARGS=(--build-arg CA_CERT=.ca-bundle.crt)
+fi
+docker build "${BUILD_ARGS[@]}" -f Dockerfile.e2e -t proclens-e2e .
 
 echo ""
 echo "=== Test 1: One-shot with PID 1 ==="
-docker run --rm proclens-e2e ./build/proclens 1 2>&1 | head -80
+out=$(docker run --rm proclens-e2e ./build/proclens 1 2>&1)
+check "memory section" "$out" "Memory Pressure Statistics"
+check "network section" "$out" "\[network\]"
+check "io section" "$out" "\[io\]"
+check "thread section" "$out" "THREAD INFORMATION"
 
 echo ""
 echo "=== Test 2: One-shot with self ==="
-docker run --rm proclens-e2e bash -c './build/proclens $$ 2>&1 | head -80'
+out=$(docker run --rm proclens-e2e bash -c './build/proclens $$ 2>&1')
+check "self process id" "$out" "Process ID:"
+check "self cmdline" "$out" "Command line:"
 
 echo ""
 echo "=== Test 3: Multi-threaded ==="
-docker run --rm proclens-e2e bash -c '
+out=$(docker run --rm proclens-e2e bash -c '
   ./build/test_multithread &
   TPID=$!
   sleep 1
-  echo "Testing PID $TPID"
-  ./build/proclens $TPID 2>&1 | head -100
+  ./build/proclens $TPID 2>&1
   wait $TPID
-' 2>&1 | head -120
+' 2>&1)
+check "thread count" "$out" "Total threads: 5"
+check "tcp socket" "$out" "Proto: TCP"
+check "udp socket" "$out" "Proto: UDP"
+check "unix socket" "$out" "Family: AF_UNIX"
 
 echo ""
 echo "=== Test 4: Error handling ==="
-docker run --rm proclens-e2e ./build/proclens 99999 2>&1
+set +e
+out=$(docker run --rm proclens-e2e ./build/proclens 99999 2>&1)
+rc=$?
+set -e
+if [[ $rc -ne 0 ]]; then
+  echo "  PASS: non-zero exit for missing PID"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: expected non-zero exit for missing PID"
+  FAIL=$((FAIL + 1))
+fi
+check "missing pid message" "$out" "error: no such process: 99999"
 
 echo ""
 echo "=== Test 5: Help/Version ==="
-docker run --rm proclens-e2e ./build/proclens --help 2>&1 | head -10
-docker run --rm proclens-e2e ./build/proclens --version 2>&1
+out=$(docker run --rm proclens-e2e ./build/proclens --help 2>&1)
+check "help usage" "$out" "Usage: proclens"
+out=$(docker run --rm proclens-e2e ./build/proclens --version 2>&1)
+check "version output" "$out" "proclens"
 
 echo ""
-echo "All E2E tests done"
+echo "E2E results: $PASS passed, $FAIL failed"
+[[ $FAIL -eq 0 ]]

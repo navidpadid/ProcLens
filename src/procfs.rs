@@ -1,5 +1,4 @@
 use anyhow::{Context, Result};
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::config::proc_root;
@@ -101,25 +100,6 @@ pub fn read_stat(pid: &str) -> Result<Stat> {
         s.stime = fields[12].parse().unwrap_or(0);
         s.num_threads = fields[17].parse().unwrap_or(0);
         s.starttime = fields[19].parse().unwrap_or(0);
-    }
-    Ok(s)
-}
-
-// ── Statm ──
-#[derive(Debug, Default, Clone)]
-pub struct Statm {
-    pub size_pages: u64,
-    pub resident_pages: u64,
-}
-
-pub fn read_statm(pid: &str) -> Result<Statm> {
-    let path = proc_file(pid, "statm");
-    let content = read_file(&path)?;
-    let fields: Vec<&str> = content.split_whitespace().collect();
-    let mut s = Statm::default();
-    if fields.len() >= 2 {
-        s.size_pages = fields[0].parse().unwrap_or(0);
-        s.resident_pages = fields[1].parse().unwrap_or(0);
     }
     Ok(s)
 }
@@ -247,6 +227,7 @@ pub struct ThreadStat {
     pub stime: u64,
     pub priority: i32,
     pub nice: i32,
+    pub starttime: u64,
 }
 
 pub fn read_thread_stat(pid: &str, tid: &str) -> Result<ThreadStat> {
@@ -258,12 +239,13 @@ pub fn read_thread_stat(pid: &str, tid: &str) -> Result<ThreadStat> {
     let rest = content[rparen + 2..].trim();
     let fields: Vec<&str> = rest.split_whitespace().collect();
     let mut s = ThreadStat { comm, ..Default::default() };
-    if fields.len() > 16 {
+    if fields.len() > 19 {
         s.state = fields[0].chars().next().unwrap_or('?');
         s.utime = fields[11].parse().unwrap_or(0);
         s.stime = fields[12].parse().unwrap_or(0);
         s.priority = fields[15].parse().unwrap_or(0);
         s.nice = fields[16].parse().unwrap_or(0);
+        s.starttime = fields[19].parse().unwrap_or(0);
     }
     Ok(s)
 }
@@ -274,8 +256,8 @@ pub fn read_thread_affinity(pid: &str, tid: &str) -> String {
     let path = proc_root().join(pid).join("task").join(tid).join("status");
     if let Ok(content) = std::fs::read_to_string(&path) {
         for line in content.lines() {
-            if line.starts_with("Cpus_allowed_list:") {
-                let val = line["Cpus_allowed_list:".len()..].trim();
+            if let Some(val) = line.strip_prefix("Cpus_allowed_list:") {
+                let val = val.trim();
                 if !val.is_empty() {
                     return val.to_string();
                 }
@@ -295,10 +277,6 @@ pub fn read_uptime_secs() -> f64 {
 
 pub fn clk_tck() -> u64 {
     unsafe { libc::sysconf(libc::_SC_CLK_TCK) as u64 }
-}
-
-pub fn page_size() -> u64 {
-    unsafe { libc::sysconf(libc::_SC_PAGESIZE) as u64 }
 }
 
 #[cfg(test)]
@@ -321,6 +299,7 @@ mod tests {
 
     #[test]
     fn test_read_status() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
         let dir = setup_fake_proc(&[("123/status", "Name:\tfoo\nVmRSS:\t  1024 kB\nVmSize:\t  2048 kB\nVmSwap:\t    64 kB\nRssAnon:\t   512 kB\nRssFile:\t   256 kB\nRssShmem:\t   128 kB\n")]);
         std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
         let s = read_status("123").unwrap();
@@ -333,6 +312,7 @@ mod tests {
 
     #[test]
     fn test_read_stat() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
         let dir = setup_fake_proc(&[("123/stat", "123 (my proc) S 1 123 123 0 -1 4194304 100 0 5 0 10 20 0 0 20 0 1 0 12345 1000 100 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0")]);
         std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
         let s = read_stat("123").unwrap();
@@ -347,6 +327,7 @@ mod tests {
 
     #[test]
     fn test_read_io_available() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
         let dir = setup_fake_proc(&[("123/io", "rchar: 1000\nwchar: 2000\nsyscr: 10\nsyscw: 20\nread_bytes: 4096\nwrite_bytes: 8192\ncancelled_write_bytes: 0\n")]);
         std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
         let io = read_io("123");
@@ -358,6 +339,7 @@ mod tests {
 
     #[test]
     fn test_read_io_unavailable() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
         let dir = TempDir::new().unwrap();
         std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
         let io = read_io("999");
@@ -367,6 +349,7 @@ mod tests {
 
     #[test]
     fn test_read_maps() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
         let dir = setup_fake_proc(&[("123/maps", "00400000-0040b000 r--p 00000000 00:00 0 /usr/bin/foo\n0040b000-00410000 r-xp 0000b000 00:00 0 /usr/bin/foo\n01a00000-01a21000 rw-p 00000000 00:00 0 [heap]\n7ffd12345000-7ffd12366000 rw-p 00000000 00:00 0 [stack]\n")]);
         std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
         let maps = read_maps("123").unwrap();

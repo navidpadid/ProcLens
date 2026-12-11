@@ -26,15 +26,6 @@ pub enum View {
 }
 
 impl View {
-    pub fn from_u8(v: u8) -> Self {
-        match v {
-            1 => View::Memory,
-            2 => View::Network,
-            3 => View::Threads,
-            4 => View::Io,
-            _ => View::Overview,
-        }
-    }
     pub fn name(&self) -> &'static str {
         match self {
             View::Memory => "Memory",
@@ -175,7 +166,8 @@ pub fn capture_snapshot(pid: &str, view: View) -> Result<Snapshot> {
     };
 
     // Memory pressure
-    let status = procfs::read_status(pid).unwrap_or_default();
+    let status = procfs::read_status(pid)
+        .map_err(|e| anyhow::anyhow!("failed to read /proc/{pid}/status: {e:#}"))?;
     let oom_adj = procfs::read_oom_score_adj(pid);
     let memory_pressure = MemoryPressure {
         rss_kb: status.vm_rss_kb,
@@ -250,8 +242,8 @@ pub fn capture_snapshot(pid: &str, view: View) -> Result<Snapshot> {
         IoStats { available: false, ..Default::default() }
     };
 
-    // Sockets & network brief (best-effort via /proc/net/tcp etc, fallback to fd count)
-    let (sockets, network_brief) = collect_network(pid);
+    // Sockets & network brief
+    let (sockets, network_brief) = crate::net::collect(pid);
 
     // Threads
     let threads = collect_threads(pid, &stat);
@@ -270,66 +262,6 @@ pub fn capture_snapshot(pid: &str, view: View) -> Result<Snapshot> {
     })
 }
 
-fn collect_network(pid: &str) -> (Vec<SocketInfo>, NetworkBrief) {
-    // Count sockets via /proc/pid/fd
-    let fd_path = crate::config::proc_root().join(pid).join("fd");
-    let mut sockets = Vec::new();
-    let mut tcp_count = 0;
-    let mut udp_count = 0;
-    let mut unix_count = 0;
-    let mut total = 0;
-
-    if let Ok(entries) = std::fs::read_dir(&fd_path) {
-        for e in entries.flatten() {
-            let target =
-                std::fs::read_link(e.path()).ok().and_then(|p| p.to_str().map(|s| s.to_string()));
-            if let Some(t) = target {
-                if t.starts_with("socket:[") {
-                    total += 1;
-                    // Try to determine type via fd number
-                    let fd: u32 = e.file_name().to_str().and_then(|n| n.parse().ok()).unwrap_or(0);
-                    // Heuristic: check /proc/pid/net/tcp for inode match would need netlink
-                    // For now, count as generic
-                    sockets.push(SocketInfo {
-                        fd,
-                        family: "UNKNOWN".to_string(),
-                        sock_type: "UNKNOWN".to_string(),
-                        state: "UNKNOWN".to_string(),
-                        proto: "OTHER".to_string(),
-                        rx_packets: 0,
-                        rx_bytes: 0,
-                        tx_packets: 0,
-                        tx_bytes: 0,
-                        local: "0.0.0.0:0".to_string(),
-                        remote: "0.0.0.0:0".to_string(),
-                    });
-                } else if t.starts_with("anon_inode:[eventpoll]") || t.contains("socket") {
-                    // ignore
-                }
-            }
-        }
-    }
-
-    // Try to parse /proc/pid/net/tcp for more detail (if accessible)
-    // For simplicity, we keep generic counts; detailed parsing is best-effort
-    let brief = NetworkBrief {
-        sockets_total: total,
-        tcp_count,
-        udp_count,
-        unix_count,
-        rx_packets: 0,
-        tx_packets: 0,
-        rx_bytes: 0,
-        tx_bytes: 0,
-        tcp_retransmits: 0,
-        drops: 0,
-        net_devices: Vec::new(),
-        top_talkers: Vec::new(),
-    };
-
-    (sockets, brief)
-}
-
 fn collect_threads(pid: &str, stat: &procfs::Stat) -> Vec<ThreadInfo> {
     let tids = procfs::read_task_pids(pid);
     let mut threads = Vec::new();
@@ -339,13 +271,12 @@ fn collect_threads(pid: &str, stat: &procfs::Stat) -> Vec<ThreadInfo> {
             Err(_) => continue,
         };
         let affinity = procfs::read_thread_affinity(pid, &tid);
-        // CPU permyriad per thread: similar to process but per-thread
-        let clk = procfs::clk_tck();
+        let clk = procfs::clk_tck().max(1);
         let uptime = procfs::read_uptime_secs();
-        // Use thread starttime if available, else process starttime
+        let start_secs = ts.starttime as f64 / clk as f64;
+        let elapsed = (uptime - start_secs).max(0.1);
         let total_ticks = ts.utime + ts.stime;
-        let total_ns = total_ticks * 1_000_000_000 / clk.max(1);
-        let elapsed = uptime.max(0.1);
+        let total_ns = total_ticks * 1_000_000_000 / clk;
         let delta_ns = (elapsed * 1e9) as u64;
         let cpu_permyriad = util::compute_usage_permyriad(total_ns, delta_ns);
 
