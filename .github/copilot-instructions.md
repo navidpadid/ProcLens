@@ -4,7 +4,7 @@
 
 ProcLens is a pure userspace Rust application that inspects running processes via `/proc`:
 
-- Reads from standard Linux interfaces: `/proc/<pid>/status`, `stat`, `maps`, `io`, `cmdline`, `task/`, `fd/`
+- Reads from standard Linux interfaces: `/proc/<pid>/status`, `stat`, `maps`, `io`, `cmdline`, `task/`, `fd/`, `net/`
 - One-shot mode (`proclens <PID>`) and live dashboard (`proclens`)
 - Reports memory pressure/layout, network stats, open sockets, I/O stats, and thread info
 - No kernel module — no `insmod`, no kernel headers, no QEMU required
@@ -22,7 +22,8 @@ ProcLens is a pure userspace Rust application that inspects running processes vi
 | `src/live.rs` | Live dashboard with raw terminal mode |
 | `src/config.rs` | Proc root and color configuration |
 | `src/util.rs` | Pure helpers (formatting, calculations) |
-| `src/test_multithread.c` | C helper for multi-thread testing |
+| `src/net.rs` | Socket inode mapping and `/proc/net` parsing |
+| `src/bin/test_multithread.rs` | Rust helper for multi-thread testing |
 
 ### Dev Environment
 
@@ -61,7 +62,7 @@ devbox run check
 
 When changing helper behavior or output formats:
 
-- Update/add tests in `src/util.rs` or `src/procfs.rs` (`#[cfg(test)]`)
+- Update/add tests in `src/util.rs`, `src/procfs.rs`, `src/net.rs` (`#[cfg(test)]`) or `tests/integration.rs`
 - Cover edge cases and division-by-zero behavior
 - Keep expectations aligned with exact output formatting where asserted
 - Use `PROCLENS_PROC_DIR` env override for deterministic procfs tests

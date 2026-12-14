@@ -9,6 +9,8 @@ RUN apt-get update && apt-get install -y gcc make pkg-config procps && rm -rf /v
 WORKDIR /app
 COPY Cargo.toml Cargo.lock rustfmt.toml Makefile build.rs ./
 COPY src/ src/
+COPY benches/ benches/
+COPY tests/ tests/
 COPY docs/ docs/
 RUN cargo build --release && mkdir -p build && cp target/release/proclens build/
 RUN cargo build --release --bin test_multithread && cp target/release/test_multithread build/

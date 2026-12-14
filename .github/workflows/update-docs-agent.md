@@ -48,9 +48,9 @@ Treat documentation drift as a failing quality signal and fix it through focused
 - Architecture diagram single source of truth: README.md section "Architecture Diagram"
 - Core docs live in docs/:
   - docs/TECHNICAL.md: implementation details and data flow
-  - docs/TESTING.md: unit and QEMU validation workflows
-  - docs/CODE_QUALITY.md: checkpatch/sparse/cppcheck/format guidance
-  - docs/SCRIPTS.md: QEMU and automation scripts
+  - docs/TESTING.md: unit, integration, and Docker E2E validation workflows
+  - docs/CODE_QUALITY.md: cargo fmt/clippy guidance
+  - docs/SCRIPTS.md: Devbox and automation scripts
   - docs/RELEASE.md: release process and labels
 - Code quality gate: `cargo fmt -- --check` and `cargo clippy` must pass
 - Make targets commonly used by contributors:
@@ -67,9 +67,9 @@ Treat documentation drift as a failing quality signal and fix it through focused
 1. Analyze repository changes
 
 - On each trigger, inspect changed files and classify impact:
-  - CLI behavior: src/main.rs, src/collector.rs, src/procfs.rs, src/render.rs, src/live.rs
+  - CLI behavior: src/main.rs, src/collector.rs, src/procfs.rs, src/net.rs, src/render.rs, src/live.rs
   - Helpers: src/util.rs, src/config.rs
-  - Tests and fixtures: src/test_multithread.c
+  - Tests and fixtures: src/bin/test_multithread.rs, tests/integration.rs
   - Tooling/process: Makefile, Cargo.toml, devbox.json, .github/workflows/*, .github/scripts/*
 - Detect added/removed outputs, flags, sections, or command changes.
 - If changes are docs-only and already accurate, exit cleanly.

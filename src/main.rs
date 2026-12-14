@@ -1,12 +1,5 @@
 use clap::Parser;
-
-mod collector;
-mod config;
-mod live;
-mod net;
-mod procfs;
-mod render;
-mod util;
+use proclens::{collector, config, live, render};
 
 #[derive(Parser, Debug)]
 #[command(

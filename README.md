@@ -177,7 +177,7 @@ See `proclens --help` for usage.
 Build Targets:
   make all               - Build Rust binary (default)
   make build             - Build Rust binary
-  make build-multithread - Build multi-threaded test program (C)
+  make build-multithread - Build multi-threaded test program (Rust)
 
 Run Targets:
   make install           - Install binary to /usr/local/bin

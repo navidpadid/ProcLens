@@ -23,3 +23,15 @@ chmod +x .git/hooks/pre-commit
 ```
 
 Runs `cargo fmt --check` and `cargo clippy` before each commit.
+
+## Docker E2E
+
+```bash
+./e2e.sh
+```
+
+Builds a Linux image and runs 14 assertions. Behind a TLS-intercepting proxy:
+
+```bash
+PROCLENS_CA_BUNDLE=/path/to/ca-bundle.crt ./e2e.sh
+```

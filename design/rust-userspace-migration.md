@@ -726,3 +726,27 @@ Remaining follow-ups (not blocking merge):
 - `criterion` benchmark against the <20ms live-tick target.
 - `cargo-audit`/`cargo-deny` in CI and a release dry-run on a scratch tag.
 - Merge to `main` and cut the first userspace release.
+
+### Remediation Progress (2026-12-13, third pass)
+
+Remaining gaps from the second pass are now closed:
+
+| Gap | Resolution |
+|-----|------------|
+| Stale docs | README, `.github/copilot-instructions.md`, `update-docs-agent.md`, `docs/CODE_QUALITY.md`, `docs/SCRIPTS.md` updated to Rust/Docker reality |
+| Dead network counters | Removed meaningless `rx_packets += 0`; documented procfs queue-only limitation |
+| Performance validation | `benches/snapshot.rs` (criterion) measures `capture_snapshot` at ~0.54ms, well under the 20ms live-tick target |
+| Security audit | `cargo audit` clean: upgraded `serde_json` to 1.0.157, `pin-project-lite` to 0.2.19, replaced unmaintained `chrono` with `time` |
+| CI coverage | Added `security-audit` (cargo-audit) and `e2e-tests` (Docker E2E) jobs |
+| Lib target | Added `src/lib.rs` so integration tests and benches can reuse modules |
+
+Validation performed:
+- `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`
+  (14 unit + 4 integration), `cargo audit` all green.
+- `cargo bench --bench snapshot`: ~0.54ms per `capture_snapshot`.
+- Docker E2E on Linux: 14/14 assertions pass.
+
+Remaining follow-ups (not blocking merge):
+- `NETLINK_SOCK_DIAG` for lifetime TCP bytes/packets/retransmits and `sk_drops`.
+- `goblin` ELF parsing for exact `.bss` bounds.
+- Merge to `main` and cut the first userspace release.

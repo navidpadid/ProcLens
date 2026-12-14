@@ -223,12 +223,10 @@ pub fn collect(pid: &str) -> (Vec<SocketInfo>, NetworkBrief) {
             ),
         };
 
+        // procfs exposes queued bytes only; lifetime packet/byte counters
+        // require NETLINK_SOCK_DIAG (tracked as a follow-up).
         brief.rx_bytes += rx_bytes;
         brief.tx_bytes += tx_bytes;
-        if proto == "TCP" {
-            brief.rx_packets += 0;
-            brief.tx_packets += 0;
-        }
 
         if let Some(e) = entry {
             if e.family == "AF_INET" || e.family == "AF_INET6" {

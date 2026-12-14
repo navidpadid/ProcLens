@@ -46,9 +46,15 @@ pub struct RingBuffer {
     pub browse_offset: usize,
 }
 
+impl Default for RingBuffer {
+    fn default() -> Self {
+        Self { buf: VecDeque::with_capacity(MAX_SNAPSHOTS), browse_offset: 0 }
+    }
+}
+
 impl RingBuffer {
     pub fn new() -> Self {
-        Self { buf: VecDeque::with_capacity(MAX_SNAPSHOTS), browse_offset: 0 }
+        Self::default()
     }
     pub fn push(&mut self, snap: Snapshot) {
         if self.buf.len() >= MAX_SNAPSHOTS {
@@ -58,6 +64,9 @@ impl RingBuffer {
     }
     pub fn len(&self) -> usize {
         self.buf.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.buf.is_empty()
     }
     pub fn get_by_offset(&self, offset: usize) -> Option<&Snapshot> {
         if offset >= self.buf.len() {
@@ -73,8 +82,11 @@ impl RingBuffer {
 }
 
 pub fn format_current_time() -> String {
-    let now = chrono::Local::now();
-    now.format("%y/%m/%d %H:%M:%S").to_string()
+    let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+    let format = time::macros::format_description!(
+        "[year repr:last_two]/[month]/[day] [hour]:[minute]:[second]"
+    );
+    now.format(&format).unwrap_or_else(|_| "00/00/00 00:00:00".to_string())
 }
 
 fn print_live_header(snap: &Snapshot, ring: &RingBuffer) {

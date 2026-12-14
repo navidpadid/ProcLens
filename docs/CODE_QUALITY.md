@@ -18,7 +18,7 @@ Configuration: `rustfmt.toml`
 Linter for common mistakes and style issues.
 
 ```bash
-cargo clippy
+cargo clippy --all-targets -- -D warnings
 ```
 
 ### cargo test
@@ -56,5 +56,5 @@ GitHub Actions runs on every push/PR:
 
 - `cargo build --release` — build verification
 - `cargo fmt -- --check` — formatting
-- `cargo clippy` — linting
+- `cargo clippy --all-targets -- -D warnings` — linting (warnings are errors)
 - `cargo test` — unit tests
