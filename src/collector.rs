@@ -1,3 +1,4 @@
+use crate::config::proc_root;
 use crate::procfs;
 use crate::util;
 use anyhow::Result;
@@ -207,8 +208,13 @@ pub fn capture_snapshot(pid: &str, view: View) -> Result<Snapshot> {
             layout.stack_end = m.start;
         }
     }
-    // BSS: try to infer as gap between data_end and heap_start, or 0
-    if layout.data_end != 0 && layout.heap_start != 0 && layout.heap_start >= layout.data_end {
+    let exe_link = proc_root().join(pid).join("exe");
+    if let Some((bss_start, bss_end)) = crate::elf::exact_bss_range(&exe_link, &maps) {
+        layout.bss_start = bss_start;
+        layout.bss_end = bss_end;
+    } else if layout.data_end != 0 && layout.heap_start != 0 && layout.heap_start >= layout.data_end
+    {
+        // BSS fallback: infer the gap between data and heap from maps.
         layout.bss_start = layout.data_end;
         layout.bss_end = layout.heap_start;
     }

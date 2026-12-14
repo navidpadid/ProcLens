@@ -750,3 +750,24 @@ Remaining follow-ups (not blocking merge):
 - `NETLINK_SOCK_DIAG` for lifetime TCP bytes/packets/retransmits and `sk_drops`.
 - `goblin` ELF parsing for exact `.bss` bounds.
 - Merge to `main` and cut the first userspace release.
+
+### Remediation Progress (2026-12-14, fourth pass)
+
+The two optional post-merge collectors are now implemented on this branch:
+
+| Gap | Resolution |
+|-----|------------|
+| Lifetime TCP counters | `src/netlink.rs` queries `NETLINK_SOCK_DIAG` for `tcp_info`, parses bytes/segments/retransmits by inode, and joins them to socket FDs; procfs queue bytes remain the fallback |
+| Exact BSS bounds | `src/elf.rs` parses `/proc/<pid>/exe` with `goblin`, resolves `.bss` through the PIE load bias, and falls back to the maps heuristic |
+| MSRV preservation | Removed the unused `time` dependency (`time 0.3.47` requires edition2024/Rust 1.88) in favor of `libc::localtime_r`; locked newer dev/test dependencies back to Rust 1.75-compatible versions |
+
+Validation performed:
+- `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`
+  (16 unit + 4 integration), `cargo audit` all green.
+- Docker `rust:1.75-bookworm` `cargo test --locked`: all tests pass.
+- Manual netlink check against a live TCP connection reported nonzero lifetime
+  RX/TX packet and byte counters.
+
+Remaining follow-ups (not blocking merge):
+- Merge to `main` and cut the first userspace release.
+- Optionally exercise the release workflow on a scratch tag.

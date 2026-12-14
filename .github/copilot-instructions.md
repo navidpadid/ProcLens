@@ -22,7 +22,9 @@ ProcLens is a pure userspace Rust application that inspects running processes vi
 | `src/live.rs` | Live dashboard with raw terminal mode |
 | `src/config.rs` | Proc root and color configuration |
 | `src/util.rs` | Pure helpers (formatting, calculations) |
-| `src/net.rs` | Socket inode mapping and `/proc/net` parsing |
+| `src/net.rs` | Socket inode mapping, `/proc/net` parsing, protocol/queue counters |
+| `src/netlink.rs` | Linux `NETLINK_SOCK_DIAG` lifetime TCP counters |
+| `src/elf.rs` | `goblin` ELF parsing for exact `.bss` bounds |
 | `src/bin/test_multithread.rs` | Rust helper for multi-thread testing |
 
 ### Dev Environment

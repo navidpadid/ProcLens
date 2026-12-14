@@ -256,21 +256,24 @@ flowchart TB
         CLI["<b>proclens</b> CLI<br/>one-shot · live dashboard"]
         Collect["<b>Collector</b><br/>Snapshot assembly"]
         ProcFS["<b>ProcFS Reader</b><br/>status · stat · maps · io · cmdline · task"]
-        NetDiag["<b>Socket Reader</b><br/>fd inode + /proc/net tables"]
+        NetDiag["<b>Socket Reader</b><br/>fd inode + /proc/net + NETLINK_SOCK_DIAG"]
+        Elf["<b>ELF Reader</b><br/>goblin .bss bounds"]
         Render["<b>Render</b><br/>section filtering · overview · sparklines"]
     end
 
     subgraph KernelProvided[Kernel-Provided Interfaces]
         ProcFiles["<b>/proc filesystem</b><br/>standard procfs"]
-        NetlinkSock["<b>/proc/net</b><br/>tcp · udp · unix"]
+        NetlinkSock["<b>Socket interfaces</b><br/>/proc/net · NETLINK_SOCK_DIAG"]
         ExeLink["<b>/proc/pid/exe</b><br/>ELF binary"]
     end
 
     CLI --> Collect
     Collect --> ProcFS
     Collect --> NetDiag
+    Collect --> Elf
     ProcFS --> ProcFiles
     NetDiag --> NetlinkSock
+    Elf --> ExeLink
     Collect --> Render
     Render -->|formatted output| CLI
 ```
@@ -295,10 +298,10 @@ ProcLens/
 - **Memory Visualization**: Each region's bar length is proportional to its actual size
 - Sizes are automatically displayed in appropriate units (B, KB, or MB)
 - Low/High addresses show the memory address range of the process
-- BSS_START and BSS_END may be equal (zero-length BSS) in modern ELF binaries. This is normal.
+- BSS bounds come from the executable's `.bss` section via `goblin`, with a maps-based fallback when ELF data is unavailable. BSS_START and BSS_END may be equal (zero-length BSS) in modern ELF binaries.
 - **Open Sockets**: Shows file descriptor, socket family, type, state, protocol, addresses, and traffic stats for TCP/UDP sockets
 - Socket families: AF_INET (IPv4), AF_INET6 (IPv6), AF_UNIX (Unix domain), AF_NETLINK (Netlink)
-- UDP traffic values are queue-based (current queued packets/bytes), while TCP traffic values are lifetime socket counters.
+- UDP traffic values are queue-based (current queued packets/bytes). TCP traffic uses lifetime counters from `NETLINK_SOCK_DIAG` when available, falling back to procfs queue bytes otherwise.
 - **Top Talkers**: The `[network]` section includes up to three sockets ranked by total bytes (`RX + TX`) at read time.
 - **I/O Stats**: The `[io]` section includes syscall bytes/counters, storage bytes, derived average bytes per syscall, and `io_intensity` (`read_bytes + write_bytes`). All byte-count fields are displayed with human-readable units (B, KB, MB, GB).
 - If the running kernel disables task I/O accounting (`CONFIG_TASK_XACCT`), the I/O section prints a clear `status: unavailable` line instead of counters.

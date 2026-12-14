@@ -88,4 +88,6 @@ behavior, and `status: unavailable` handling.
 - `util.rs` — pure helpers (CPU, formatting, sparklines)
 - `procfs.rs` — status/stat/io/maps parsing with fake proc fixtures
 - `net.rs` — socket inode mapping, address parsing, protocol counts
+- `netlink.rs` — `tcp_info` lifetime counter parsing
+- `elf.rs` — synthetic ELF `.bss` extraction, including PIE load bias
 - `tests/integration.rs` — end-to-end output anchors via `assert_cmd`

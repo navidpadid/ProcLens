@@ -168,6 +168,7 @@ pub struct MapEntry {
     pub start: u64,
     pub end: u64,
     pub perms: String,
+    pub offset: u64,
     pub pathname: String,
 }
 
@@ -181,15 +182,14 @@ pub fn read_maps(pid: &str) -> Result<Vec<MapEntry>> {
         let mut parts = line.split_whitespace();
         let range = parts.next().unwrap_or("");
         let perms = parts.next().unwrap_or("").to_string();
-        // skip offset, dev, inode
-        parts.next();
+        let offset = u64::from_str_radix(parts.next().unwrap_or("0"), 16).unwrap_or(0);
         parts.next();
         parts.next();
         let pathname = parts.next().unwrap_or("").to_string();
         if let Some(dash) = range.find('-') {
             let start = u64::from_str_radix(&range[..dash], 16).unwrap_or(0);
             let end = u64::from_str_radix(&range[dash + 1..], 16).unwrap_or(0);
-            entries.push(MapEntry { start, end, perms, pathname });
+            entries.push(MapEntry { start, end, perms, offset, pathname });
         }
     }
     Ok(entries)

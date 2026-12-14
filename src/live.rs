@@ -82,11 +82,23 @@ impl RingBuffer {
 }
 
 pub fn format_current_time() -> String {
-    let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
-    let format = time::macros::format_description!(
-        "[year repr:last_two]/[month]/[day] [hour]:[minute]:[second]"
-    );
-    now.format(&format).unwrap_or_else(|_| "00/00/00 00:00:00".to_string())
+    let now =
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let seconds = now.as_secs() as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let ok = unsafe { !libc::localtime_r(&seconds, &mut tm).is_null() };
+    if !ok {
+        return "00/00/00 00:00:00".to_string();
+    }
+    format!(
+        "{:02}/{:02}/{:02} {:02}:{:02}:{:02}",
+        (tm.tm_year + 1900) % 100,
+        tm.tm_mon + 1,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min,
+        tm.tm_sec
+    )
 }
 
 fn print_live_header(snap: &Snapshot, ring: &RingBuffer) {

@@ -1,9 +1,9 @@
-//! Userspace socket inspection via procfs.
+//! Userspace socket inspection via procfs and NETLINK_SOCK_DIAG.
 //!
 //! Maps `/proc/<pid>/fd` socket inodes to entries in `/proc/<pid>/net/*`
-//! to recover family, type, state, addresses, and queue sizes without a
-//! kernel module. Lifetime TCP byte counters require NETLINK_SOCK_DIAG and
-//! are tracked as a follow-up; procfs exposes queued bytes only.
+//! to recover family, type, state, and addresses. On Linux, lifetime TCP
+//! byte/packet counters come from NETLINK_SOCK_DIAG; procfs queue sizes
+//! remain the fallback when netlink is unavailable.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -175,6 +175,13 @@ fn build_index(entries: Vec<NetEntry>) -> HashMap<u64, NetEntry> {
     entries.into_iter().map(|e| (e.inode, e)).collect()
 }
 
+fn netlink_allowed() -> bool {
+    match std::env::var("PROCLENS_PROC_DIR") {
+        Ok(value) => value.is_empty() || value == "/proc",
+        Err(_) => true,
+    }
+}
+
 pub fn collect(pid: &str) -> (Vec<SocketInfo>, NetworkBrief) {
     let net_dir = proc_root().join(pid).join("net");
     let mut index = HashMap::new();
@@ -184,15 +191,20 @@ pub fn collect(pid: &str) -> (Vec<SocketInfo>, NetworkBrief) {
     index.extend(build_index(parse_inet_table(&net_dir.join("udp6"), "AF_INET6", "UDP")));
     index.extend(build_index(parse_unix_table(&net_dir.join("unix"))));
 
+    let fd_inodes = socket_inodes(pid);
+    let need_netlink = netlink_allowed()
+        && fd_inodes.iter().any(|(_, inode)| index.get(inode).is_some_and(|e| e.proto == "TCP"));
+    let tcp_diag = if need_netlink { crate::netlink::tcp_stats() } else { HashMap::new() };
+
     let mut sockets = Vec::new();
     let mut brief = NetworkBrief::default();
     let mut netdevs: Vec<(String, usize)> = Vec::new();
     let default_dev = default_interface();
 
-    for (fd, inode) in socket_inodes(pid) {
+    for (fd, inode) in fd_inodes {
         brief.sockets_total += 1;
         let entry = index.get(&inode);
-        let (family, sock_type, proto, state, local, remote, rx_bytes, tx_bytes) = match entry {
+        let (family, sock_type, proto, state, local, remote, queued_rx, queued_tx) = match entry {
             Some(e) => {
                 match e.proto.as_str() {
                     "TCP" => brief.tcp_count += 1,
@@ -223,10 +235,18 @@ pub fn collect(pid: &str) -> (Vec<SocketInfo>, NetworkBrief) {
             ),
         };
 
-        // procfs exposes queued bytes only; lifetime packet/byte counters
-        // require NETLINK_SOCK_DIAG (tracked as a follow-up).
+        let diag = if proto == "TCP" { tcp_diag.get(&inode) } else { None };
+        let rx_packets = diag.map(|d| d.rx_packets).unwrap_or(0);
+        let tx_packets = diag.map(|d| d.tx_packets).unwrap_or(0);
+        let rx_bytes = diag.map(|d| d.rx_bytes).unwrap_or(queued_rx);
+        let tx_bytes = diag.map(|d| d.tx_bytes).unwrap_or(queued_tx);
+        let retransmits = diag.map(|d| d.retransmits).unwrap_or(0);
+
+        brief.rx_packets += rx_packets;
+        brief.tx_packets += tx_packets;
         brief.rx_bytes += rx_bytes;
         brief.tx_bytes += tx_bytes;
+        brief.tcp_retransmits += retransmits;
 
         if let Some(e) = entry {
             if e.family == "AF_INET" || e.family == "AF_INET6" {
@@ -249,9 +269,9 @@ pub fn collect(pid: &str) -> (Vec<SocketInfo>, NetworkBrief) {
             sock_type,
             state,
             proto,
-            rx_packets: 0,
+            rx_packets,
             rx_bytes,
-            tx_packets: 0,
+            tx_packets,
             tx_bytes,
             local,
             remote,
