@@ -11,9 +11,11 @@ removed. The Rust binary builds, all tests pass, clippy is clean with
 `-D warnings`, `cargo audit` is clean, and Docker E2E passes on real Linux.
 Post-migration accuracy gaps are tracked in `docs/KNOWN_ISSUES.md`. Phase 1
 numeric-correctness, Phase 2 robustness, and Phase 3 final hardening work are
-implemented. Live failures surface correctly, input/UTF-8 and terminal output
-are hardened, snapshots distinguish start/end times, and I/O errors retain
-their actual cause.
+implemented. A subsequent independent audit found 22 additional issues
+(`PL-014` through `PL-035`: 2 High, 8 Medium, 12 Low), including live-mode
+PID reuse, redirected-PTY behavior, UDP accounting, and malformed-input
+robustness. These are open; the branch should not be considered release-ready
+until the new phased remediation plan is complete.
 
 ## Completed
 
@@ -45,13 +47,22 @@ their actual cause.
 
 ## Next Steps
 
-1. **Merge to `main`** — open a PR from `rust-userspace-migration`, review,
-   and merge.
-2. **Cut the first userspace release** — apply a `release:minor` label (or
-   manual dispatch) to produce `proclens-vX.Y.Z-linux.tar.gz`.
-3. **Release dry-run** — local packaging script validation is complete;
-   optionally push a scratch tag and exercise workflow dispatch before the
-   first real release.
+1. **Phase 4 — live correctness** — fix redirected PTY behavior, PID-reuse
+   sampler identity, signal cleanup, validity-aware charts, and prompt/history
+   transitions (`PL-014`, `PL-015`, `PL-022`, `PL-023`, `PL-025`–`PL-027`).
+2. **Phase 5 — network accuracy** — fix UDP drops/rate scope, Unix socket
+   parsing/state, queue semantics, partial netlink results, mapped loopback,
+   and device truncation (`PL-016`–`PL-018`, `PL-020`–`PL-021`,
+   `PL-028`–`PL-030`).
+3. **Phase 6 — ELF/procfs robustness** — fix multi-segment ELF ranges, thread
+   fallback, escaped maps paths, truncated stat/partial I/O, uptime failure,
+   and overflow handling (`PL-019`, `PL-024`, `PL-031`–`PL-035`).
+4. **Phase 7 — full verification** — rerun the audit reproductions, MSRV/stable
+   tests, clippy, audit, benchmark, Docker E2E, and a fresh independent
+   review; update issue statuses before merging to `main`.
+5. **Cut the first userspace release** — apply a `release:minor` label (or
+   manual dispatch) to produce `proclens-vX.Y.Z-linux.tar.gz` after the
+   remediation phases are complete.
 
 ## Toolchain Notes
 
