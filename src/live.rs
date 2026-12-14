@@ -5,7 +5,7 @@ use crate::config::{
 };
 use crate::render;
 use crate::util;
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use std::collections::VecDeque;
@@ -152,6 +152,26 @@ fn print_live_footer(captured_at: &str) {
     );
 }
 
+fn print_live_error(pid: &str, view: View, error: &str) {
+    if crossterm::tty::IsTty::is_tty(&io::stdout()) {
+        print!("\x1b[H\x1b[2J");
+        let _ = io::stdout().flush();
+    }
+    println!(
+        "{}===============================================================",
+        color_code(C_GREEN)
+    );
+    println!("PROC LENS - LIVE VIEW (refresh: 1s)");
+    println!(
+        "==============================================================={}",
+        color_code(C_RESET)
+    );
+    println!("PID: {pid}");
+    println!("Current section: {}", view.name());
+    println!("capture error: {error}");
+    println!("Commands: 1/2/3/4/5 switch view, 0 change PID, Ctrl+C exit");
+}
+
 fn print_live_snapshot(snap: &Snapshot, ring: &RingBuffer) {
     println!(
         "{}===============================================================",
@@ -175,19 +195,19 @@ fn print_live_snapshot(snap: &Snapshot, ring: &RingBuffer) {
     match snap.view {
         View::Overview => {
             print_overview(snap, ring);
-            print_live_footer(&snap.captured_at);
+            print_live_footer(&snap.capture_finished_at);
         }
         View::Memory => {
             render::print_memory_view(snap);
-            print_live_footer(&snap.captured_at);
+            print_live_footer(&snap.capture_finished_at);
         }
         View::Network => {
             render::print_network_view(snap);
-            print_live_footer(&snap.captured_at);
+            print_live_footer(&snap.capture_finished_at);
         }
         View::Io => {
             render::print_io_view(snap);
-            print_live_footer(&snap.captured_at);
+            print_live_footer(&snap.capture_finished_at);
         }
         View::Threads => {
             println!(
@@ -200,7 +220,7 @@ fn print_live_snapshot(snap: &Snapshot, ring: &RingBuffer) {
                 color_code(C_RESET)
             );
             render::print_threads_view(snap);
-            print_live_footer(&snap.captured_at);
+            print_live_footer(&snap.capture_finished_at);
         }
     }
 }
@@ -398,8 +418,9 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
     println!("{}I/O SNAPSHOT{}", color_code(C_GREEN), color_code(C_RESET));
     if !snap.io_stats.available {
         println!(
-            "{}status: unavailable (CONFIG_TASK_XACCT disabled){}",
+            "{}status: unavailable ({}){}",
             color_code(C_CYAN),
+            render::io_unavailable_reason(snap.io_stats.error.as_ref()),
             color_code(C_RESET)
         );
     } else {
@@ -495,33 +516,34 @@ fn collect_overview_series(ring: &RingBuffer) -> OverviewSeries {
     (cpu, rss, rx_rate, tx_rate, rd_rate, wr_rate)
 }
 
-fn prompt_for_pid() -> Option<String> {
+fn prompt_for_pid() -> Result<Option<String>, String> {
     print!(">> Enter process ID: ");
     let _ = io::stdout().flush();
     let mut line = String::new();
     match io::stdin().read_line(&mut line) {
-        Ok(0) => return None, // EOF
+        Ok(0) => return Ok(None),
         Ok(_) => {}
-        Err(_) => return None,
+        Err(error) => return Err(format!("failed to read PID: {error}")),
     }
-    let pid = line.trim().to_string();
+    let pid = line.trim();
     if !crossterm::tty::IsTty::is_tty(&io::stdin()) {
         println!();
     }
     if pid.is_empty() {
-        None
+        Ok(None)
     } else {
-        Some(pid)
+        crate::config::parse_pid(pid).map(Some)
     }
 }
 
 pub fn run_live() -> Result<()> {
     let mut pid = match prompt_for_pid() {
-        Some(p) => p,
-        None => {
+        Ok(Some(pid)) => pid,
+        Ok(None) => {
             eprintln!("invalid input");
             return Ok(());
         }
+        Err(error) => return Err(anyhow!(error)),
     };
     let mut view = View::Overview;
     let mut ring = RingBuffer::new();
@@ -538,7 +560,7 @@ pub fn run_live() -> Result<()> {
                         print_live_snapshot(current, &ring);
                     }
                 }
-                Err(e) => eprintln!("error: failed to capture snapshot: {e:#}"),
+                Err(e) => return Err(anyhow!("failed to capture snapshot: {e:#}")),
             }
             return Ok(());
         }
@@ -572,8 +594,10 @@ pub fn run_live() -> Result<()> {
                     println!("capture error: {err}");
                 }
                 print_live_snapshot(current, &ring);
-                let _ = io::stdout().flush();
+            } else if let Some(err) = &capture_error {
+                print_live_error(&pid, view, err);
             }
+            let _ = io::stdout().flush();
 
             let timeout = if ring.browse_offset == 0 {
                 last_capture.map_or(refresh, |last| refresh.saturating_sub(last.elapsed()))
@@ -632,11 +656,13 @@ pub fn run_live() -> Result<()> {
                 }
                 KeyCode::Char('0') => {
                     disable_raw_mode()?;
-                    if let Some(new_pid) = prompt_for_pid() {
-                        pid = new_pid;
-                        sampler = Sampler::new();
-                    } else {
-                        eprintln!("invalid PID");
+                    match prompt_for_pid() {
+                        Ok(Some(new_pid)) => {
+                            pid = new_pid;
+                            sampler = Sampler::new();
+                        }
+                        Ok(None) => eprintln!("invalid input"),
+                        Err(error) => eprintln!("error: {error}"),
                     }
                     enable_raw_mode()?;
                     fix_raw_output();

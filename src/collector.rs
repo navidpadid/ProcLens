@@ -10,6 +10,7 @@ pub struct Snapshot {
     pub pid: String,
     pub view: View,
     pub captured_at: String,
+    pub capture_finished_at: String,
     pub basic: BasicInfo,
     pub memory_pressure: MemoryPressure,
     pub memory_layout: MemoryLayout,
@@ -158,6 +159,7 @@ pub struct IoStats {
     pub write_bps: u64,
     pub rates_valid: bool,
     pub available: bool,
+    pub error: Option<procfs::IoReadError>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -412,6 +414,7 @@ fn capture_snapshot_inner(
     } else {
         IoStats { available: false, ..Default::default() }
     };
+    io_stats.error = io_raw.error.clone();
 
     // Sockets & network brief
     let (sockets, mut network_brief) = crate::net::collect(pid);
@@ -426,11 +429,13 @@ fn capture_snapshot_inner(
 
     // Threads
     let threads = collect_threads(pid, &stat, clk, uptime, sampler);
+    let capture_finished_at = crate::live::format_current_time();
 
     Ok(Snapshot {
         pid: pid.to_string(),
         view,
         captured_at,
+        capture_finished_at,
         basic,
         memory_pressure,
         memory_layout: layout,

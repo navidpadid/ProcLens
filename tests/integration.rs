@@ -97,7 +97,43 @@ fn missing_io_reports_unavailable() {
         .arg("123")
         .assert()
         .success()
-        .stdout(predicate::str::contains("status: unavailable"));
+        .stdout(predicate::str::contains("status: unavailable"))
+        .stdout(predicate::str::contains("/proc/<pid>/io not found"))
+        .stdout(predicate::str::contains("CONFIG_TASK_IO_ACCOUNTING").not());
+}
+
+#[test]
+fn invalid_pid_is_rejected_before_proc_lookup() {
+    let proc = fake_proc();
+    for pid in ["../123", "12/34", "+123", "１２３"] {
+        Command::cargo_bin("proclens")
+            .unwrap()
+            .env("PROCLENS_PROC_DIR", proc.path())
+            .arg(pid)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("invalid PID"));
+    }
+
+    Command::cargo_bin("proclens")
+        .unwrap()
+        .env("PROCLENS_PROC_DIR", proc.path())
+        .write_stdin("../123\n")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("invalid PID"));
+}
+
+#[test]
+fn non_tty_live_capture_failure_is_nonzero() {
+    let proc = fake_proc();
+    Command::cargo_bin("proclens")
+        .unwrap()
+        .env("PROCLENS_PROC_DIR", proc.path())
+        .write_stdin("999\n")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("failed to capture snapshot"));
 }
 
 #[test]

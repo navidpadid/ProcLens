@@ -304,7 +304,7 @@ ProcLens/
 - UDP traffic values are current queue occupancy. TCP traffic uses lifetime counters from `NETLINK_SOCK_DIAG` when available, with queue occupancy reported separately; socket counters are deduplicated by inode and labelled with their source.
 - **Top Talkers**: The `[network]` section includes up to three TCP sockets ranked by lifetime `RX + TX` bytes. `net_devices` uses the socket interface index when available, then the target namespace route table, and otherwise reports `unknown`.
 - **I/O Stats**: The `[io]` section includes syscall bytes/counters, storage bytes, derived average bytes per syscall, and `io_intensity` (`read_bytes + write_bytes`). All byte-count fields are displayed with human-readable units (B, KB, MB, GB).
-- If the running kernel disables task I/O accounting (`CONFIG_TASK_XACCT`), the I/O section prints a clear `status: unavailable` line instead of counters.
+- If `/proc/<pid>/io` cannot be read, the I/O section prints `status: unavailable` with the specific reason (unsupported accounting, permissions, missing file, or invalid data) instead of guessing.
 - Thread STATE: R=Running, S=Sleeping, D=Uninterruptible, T=Stopped, t=Traced, Z=Zombie, X=Dead
 - PRIORITY: Shown as nice value (-20 to 19, where lower is higher priority)
 - CPU_AFFINITY: Shows which CPUs the thread can run on

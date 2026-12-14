@@ -105,6 +105,15 @@ pub fn read_stat(pid: &str) -> Result<Stat> {
 }
 
 // ── IO ──
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IoReadError {
+    Unsupported,
+    InvalidData,
+    PermissionDenied,
+    NotFound,
+    Other(std::io::ErrorKind),
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct IoStats {
     pub rchar: u64,
@@ -115,30 +124,69 @@ pub struct IoStats {
     pub write_bytes: u64,
     pub cancelled_write_bytes: u64,
     pub available: bool,
+    pub error: Option<IoReadError>,
 }
 
 pub fn read_io(pid: &str) -> IoStats {
     let path = proc_file(pid, "io");
     let content = match std::fs::read_to_string(&path) {
-        Ok(c) => c,
-        Err(_) => return IoStats { available: false, ..Default::default() },
+        Ok(content) => content,
+        Err(error) => {
+            let error = match error.kind() {
+                std::io::ErrorKind::NotFound => IoReadError::NotFound,
+                std::io::ErrorKind::PermissionDenied => IoReadError::PermissionDenied,
+                kind => IoReadError::Other(kind),
+            };
+            return IoStats { available: false, error: Some(error), ..Default::default() };
+        }
     };
+
     let mut io = IoStats { available: true, ..Default::default() };
+    let mut recognized_field = false;
     for line in content.lines() {
         let mut parts = line.splitn(2, ':');
         let key = parts.next().unwrap_or("").trim();
         let val = parts.next().unwrap_or("").trim();
-        let v: u64 = val.parse().unwrap_or(0);
+        let value: u64 = val.parse().unwrap_or(0);
         match key {
-            "rchar" => io.rchar = v,
-            "wchar" => io.wchar = v,
-            "syscr" => io.syscr = v,
-            "syscw" => io.syscw = v,
-            "read_bytes" => io.read_bytes = v,
-            "write_bytes" => io.write_bytes = v,
-            "cancelled_write_bytes" => io.cancelled_write_bytes = v,
+            "rchar" => {
+                io.rchar = value;
+                recognized_field = true;
+            }
+            "wchar" => {
+                io.wchar = value;
+                recognized_field = true;
+            }
+            "syscr" => {
+                io.syscr = value;
+                recognized_field = true;
+            }
+            "syscw" => {
+                io.syscw = value;
+                recognized_field = true;
+            }
+            "read_bytes" => {
+                io.read_bytes = value;
+                recognized_field = true;
+            }
+            "write_bytes" => {
+                io.write_bytes = value;
+                recognized_field = true;
+            }
+            "cancelled_write_bytes" => {
+                io.cancelled_write_bytes = value;
+                recognized_field = true;
+            }
             _ => {}
         }
+    }
+    if !recognized_field {
+        io.available = false;
+        io.error = Some(if content.trim().is_empty() {
+            IoReadError::Unsupported
+        } else {
+            IoReadError::InvalidData
+        });
     }
     io
 }
@@ -148,15 +196,7 @@ pub fn read_cmdline(pid: &str) -> String {
     let path = proc_file(pid, "cmdline");
     match std::fs::read(&path) {
         Ok(bytes) if !bytes.is_empty() => {
-            let mut s = String::new();
-            for b in bytes {
-                if b == 0 {
-                    s.push(' ');
-                } else {
-                    s.push(b as char);
-                }
-            }
-            s.trim().to_string()
+            String::from_utf8_lossy(&bytes).replace('\0', " ").trim().to_string()
         }
         _ => String::new(),
     }
@@ -358,6 +398,31 @@ mod tests {
         std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
         let io = read_io("999");
         assert!(!io.available);
+        assert_eq!(io.error, Some(IoReadError::NotFound));
+        std::env::remove_var("PROCLENS_PROC_DIR");
+    }
+
+    #[test]
+    fn test_read_io_unsupported_and_invalid() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = setup_fake_proc(&[("123/io", "")]);
+        std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
+        let io = read_io("123");
+        assert_eq!(io.error, Some(IoReadError::Unsupported));
+        fs::write(dir.path().join("123/io"), "not an io file\n").unwrap();
+        let io = read_io("123");
+        assert_eq!(io.error, Some(IoReadError::InvalidData));
+        std::env::remove_var("PROCLENS_PROC_DIR");
+    }
+
+    #[test]
+    fn test_read_cmdline_uses_utf8_lossy_decoding() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = setup_fake_proc(&[("123/cmdline", "café ✓\0")]);
+        std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
+        assert_eq!(read_cmdline("123"), "café ✓");
+        fs::write(dir.path().join("123/cmdline"), b"bad:\xff\0").unwrap();
+        assert_eq!(read_cmdline("123"), "bad:\u{fffd}");
         std::env::remove_var("PROCLENS_PROC_DIR");
     }
 

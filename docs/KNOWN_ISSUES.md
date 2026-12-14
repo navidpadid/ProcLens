@@ -16,12 +16,12 @@ Status values: `Open`, `In progress`, `Fixed`, `Accepted limitation`.
 | PL-004 | High | Live overview | Rates are per-sample deltas, not per-second rates | Fixed |
 | PL-005 | High | Memory | Code/data/ELF-base/BSS identification can select wrong mappings or ranges | Fixed |
 | PL-006 | Medium | Network | `net_devices` is inferred rather than observed and can use the wrong namespace | Fixed |
-| PL-007 | Medium | Live mode | Initial capture failures are invisible; non-TTY failures exit successfully | Open |
-| PL-008 | Low | Live rendering | Memory view prints the process preamble twice | Open |
-| PL-009 | Low | Live rendering | Snapshot start and end timestamps are identical | Open |
+| PL-007 | Medium | Live mode | Initial capture failures are invisible; non-TTY failures exit successfully | Fixed |
+| PL-008 | Low | Live rendering | Memory view prints the process preamble twice | Fixed |
+| PL-009 | Low | Live rendering | Snapshot start and end timestamps are identical | Fixed |
 | PL-010 | Low | Network | Unix socket type/state are hardcoded | Fixed |
-| PL-011 | Medium | Parsing | cmdline, maps paths, and PID input have correctness/robustness bugs | In progress |
-| PL-012 | Low | I/O | Every `/proc/<pid>/io` read failure is blamed on `CONFIG_TASK_XACCT` | Open |
+| PL-011 | Medium | Parsing | cmdline, maps paths, and PID input have correctness/robustness bugs | Fixed |
+| PL-012 | Low | I/O | Every `/proc/<pid>/io` read failure is blamed on `CONFIG_TASK_XACCT` | Fixed |
 | PL-013 | Medium | Netlink | A fixed 50 ms deadline can silently return partial TCP statistics | Fixed |
 
 ## PL-001 — CPU metrics are lifetime averages
@@ -150,6 +150,9 @@ returns `Ok(())`, producing exit status 0.
 **Expected:** always render capture errors, and return an error from non-TTY
 live mode so the process exits nonzero.
 
+**Implemented:** capture errors now render even when the live ring buffer is
+empty, and non-TTY live failures return an error so the process exits nonzero.
+
 ## PL-008 — Memory view duplicates process information
 
 **Files:** `src/live.rs:173`, `src/live.rs:181`, `src/render.rs:274-276`
@@ -160,6 +163,9 @@ Memory view.
 
 **Expected:** each view prints the preamble exactly once.
 
+**Implemented:** the live memory view no longer prints the process preamble a
+second time; the shared live header owns that information.
+
 ## PL-009 — Snapshot end is not an end timestamp
 
 **Files:** `src/live.rs:115`, `src/live.rs:145-148`, `src/collector.rs`
@@ -169,6 +175,9 @@ that same value as both `Snapshot start` and `Snapshot end`.
 
 **Expected:** record a completion timestamp after all collectors finish and use
 it for `Snapshot end`, or remove the misleading label.
+
+**Implemented:** snapshots record a completion timestamp after all collectors
+finish; the live footer uses it instead of repeating the start timestamp.
 
 ## PL-010 — Unix socket metadata is hardcoded
 
@@ -197,8 +206,9 @@ seqpacket sockets.
 **Expected:** decode cmdline with `String::from_utf8_lossy`, preserve full maps
 paths, and validate PIDs as numeric `u32` values before any filesystem access.
 
-**Partially addressed:** maps pathnames are no longer truncated. Cmdline UTF-8
-decoding and strict PID validation remain open.
+**Implemented:** maps pathnames are preserved, cmdline uses lossy UTF-8
+decoding, and CLI/live PID inputs are validated as numeric `u32` values before
+filesystem access.
 
 ## PL-012 — I/O unavailable reason is misleading
 
@@ -210,6 +220,10 @@ missing accounting feature all produce the same explanation.
 
 **Expected:** retain the read error category and distinguish unsupported I/O
 accounting from permission/not-found/transient failures.
+
+**Implemented:** I/O reads retain an error category (unsupported, invalid data,
+permission denied, not found, or another OS error); rendering reports that
+reason instead of blaming every failure on kernel configuration.
 
 ## PL-013 — Netlink collection can be silently partial
 

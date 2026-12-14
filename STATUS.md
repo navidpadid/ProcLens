@@ -10,9 +10,9 @@ The kernel module, C CLI, C tests, Kbuild, QEMU harness, and devcontainer are
 removed. The Rust binary builds, all tests pass, clippy is clean with
 `-D warnings`, `cargo audit` is clean, and Docker E2E passes on real Linux.
 Post-migration accuracy gaps are tracked in `docs/KNOWN_ISSUES.md`. Phase 1
-numeric-correctness work is implemented: sampled live CPU, IPv6 decoding,
-separate network counters/rates, ELF program-header layout, and strict netlink
-completion checks. Remaining findings stay tracked there.
+numeric-correctness and Phase 2 robustness work are implemented. Live failures
+now surface correctly, input/UTF-8 handling is strict, snapshots distinguish
+start/end times, and I/O errors retain their actual cause.
 
 ## Completed
 
@@ -36,17 +36,15 @@ completion checks. Remaining findings stay tracked there.
       userspace install/uninstall scripts
 - [x] Devbox, Makefile shim, Docker E2E with optional corporate CA bundle
 - [x] CI: build, fmt, clippy `-D warnings`, test, cargo-audit, Docker E2E
-- [x] Tests: 26 unit + 4 integration + 14 Docker E2E assertions
+- [x] Tests: 29 unit + 6 integration + 14 Docker E2E assertions
 - [x] Benchmark: `capture_snapshot` ~0.54ms (target <20ms)
 - [x] Docs: README, TECHNICAL, TESTING, CODE_QUALITY, SCRIPTS, RELEASE,
       copilot-instructions, update-docs-agent
 
 ## Next Steps
 
-1. **Address remaining accuracy gaps** — Phase 1 CPU, IPv6, network metric,
-   rate, memory-layout, and netlink fixes are implemented; continue with the
-   open live-mode, timestamp, I/O error-reporting, and input-validation items
-   in `docs/KNOWN_ISSUES.md`.
+1. **Final hardening** — complete the remaining Phase 3/final review work and
+   confirm all documented accuracy gaps are resolved before merge/release.
 2. **Merge to `main`** — open a PR from `rust-userspace-migration`, review,
    and merge.
 3. **Cut the first userspace release** — apply a `release:minor` label (or

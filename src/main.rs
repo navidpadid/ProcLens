@@ -17,11 +17,13 @@ fn main() {
 
     // Handle --help / --version via clap automatically
     if let Some(pid_str) = args.pid {
-        // Validate PID
-        let pid = if pid_str.len() >= config::PID_INPUT_MAX {
-            pid_str[..config::PID_INPUT_MAX - 1].to_string()
-        } else {
-            pid_str.clone()
+        let pid = match config::parse_pid(&pid_str) {
+            Ok(pid) => pid,
+            Err(error) => {
+                eprintln!("error: {error}");
+                eprintln!("hint: pass a numeric PID such as 123");
+                std::process::exit(1);
+            }
         };
 
         // Check process exists

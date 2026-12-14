@@ -73,7 +73,7 @@ monotonic elapsed interval; the first live sample is `N/A`.
 | **avg per syscall** | Average payload | rchar/syscr, wchar/syscw |
 | **io_intensity** | Total storage traffic | read_bytes + write_bytes |
 
-If `CONFIG_TASK_XACCT` is disabled, shows `status: unavailable`.
+If `/proc/<pid>/io` is unavailable, output includes the read-error category rather than assuming `CONFIG_TASK_IO_ACCOUNTING` is disabled.
 
 ## Network Stats
 

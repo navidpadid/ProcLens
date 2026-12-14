@@ -1,5 +1,6 @@
 use crate::collector::Snapshot;
 use crate::config::{color_code, C_BOLD, C_CYAN, C_MAGENTA, C_RESET, C_YELLOW};
+use crate::procfs::IoReadError;
 use crate::util;
 
 pub fn print_logo() {
@@ -236,11 +237,28 @@ fn print_sockets(snap: &Snapshot) {
     println!("-----------------------------------------------------------------");
 }
 
+pub fn io_unavailable_reason(error: Option<&IoReadError>) -> String {
+    match error {
+        Some(IoReadError::Unsupported) => {
+            "I/O accounting unsupported (CONFIG_TASK_IO_ACCOUNTING disabled)".to_string()
+        }
+        Some(IoReadError::InvalidData) => "invalid /proc/<pid>/io contents".to_string(),
+        Some(IoReadError::PermissionDenied) => {
+            "permission denied reading /proc/<pid>/io".to_string()
+        }
+        Some(IoReadError::NotFound) => "/proc/<pid>/io not found".to_string(),
+        Some(IoReadError::Other(kind)) => {
+            format!("failed to read /proc/<pid>/io ({kind:?})")
+        }
+        None => "unknown reason".to_string(),
+    }
+}
+
 fn print_io(snap: &Snapshot) {
     println!();
     println!("[io]");
     if !snap.io_stats.available {
-        println!("status: unavailable (CONFIG_TASK_XACCT disabled)");
+        println!("status: unavailable ({})", io_unavailable_reason(snap.io_stats.error.as_ref()));
         return;
     }
     let io = &snap.io_stats;
@@ -314,7 +332,6 @@ pub fn print_det_preamble(snap: &Snapshot) {
 }
 
 pub fn print_memory_view(snap: &Snapshot) {
-    print_det_preamble(snap);
     print_memory_pressure(snap);
     print_memory_layout(snap);
 }
