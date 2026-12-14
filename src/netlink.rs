@@ -3,6 +3,7 @@ use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TcpDiagStats {
+    pub if_index: u32,
     pub rx_packets: u64,
     pub rx_bytes: u64,
     pub tx_packets: u64,
@@ -22,6 +23,7 @@ fn read_u64(data: &[u8], offset: usize) -> Option<u64> {
 
 pub fn parse_tcp_info(data: &[u8]) -> Option<TcpDiagStats> {
     Some(TcpDiagStats {
+        if_index: 0,
         retransmits: read_u32(data, 100)? as u64,
         tx_bytes: read_u64(data, 120)?,
         rx_bytes: read_u64(data, 128)?,
@@ -45,6 +47,25 @@ mod imp {
     use netlink_packet_sock_diag::inet::{ExtensionFlags, InetRequest, SocketId, StateFlags};
     use netlink_packet_sock_diag::{constants, SockDiagMessage};
     use netlink_sys::{protocols::NETLINK_SOCK_DIAG, Socket, SocketAddr};
+
+    const NETLINK_TIMEOUT: Duration = Duration::from_millis(250);
+
+    pub fn available_for(pid: &str) -> bool {
+        use std::os::unix::fs::MetadataExt;
+
+        match std::env::var("PROCLENS_PROC_DIR") {
+            Ok(value) if !value.is_empty() && value != "/proc" => return false,
+            _ => {}
+        }
+        let current = std::fs::metadata("/proc/self/ns/net").ok();
+        let target = std::fs::metadata(crate::config::proc_root().join(pid).join("ns/net")).ok();
+        match (current, target) {
+            (Some(current), Some(target)) => {
+                current.dev() == target.dev() && current.ino() == target.ino()
+            }
+            _ => false,
+        }
+    }
 
     fn dump_family(family: u8) -> io::Result<HashMap<u64, TcpDiagStats>> {
         let mut socket = Socket::new(NETLINK_SOCK_DIAG)?;
@@ -73,36 +94,71 @@ mod imp {
         socket.send(&request, 0)?;
 
         let mut stats = HashMap::new();
-        let deadline = Instant::now() + Duration::from_millis(50);
+        let deadline = Instant::now() + NETLINK_TIMEOUT;
         let mut buffer = vec![0u8; 65_536];
         loop {
             if Instant::now() >= deadline {
-                break;
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "netlink sock_diag dump timed out",
+                ));
             }
             match socket.recv(&mut &mut buffer[..], 0) {
-                Ok(0) => break,
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "netlink sock_diag socket closed early",
+                    ));
+                }
                 Ok(size) => {
                     let mut offset = 0usize;
                     while offset < size {
                         let bytes = &buffer[offset..size];
-                        let response = match <NetlinkMessage<SockDiagMessage>>::deserialize(bytes) {
-                            Ok(response) => response,
-                            Err(_) => break,
-                        };
+                        let response = <NetlinkMessage<SockDiagMessage>>::deserialize(bytes)
+                            .map_err(|error| {
+                                io::Error::new(
+                                    io::ErrorKind::InvalidData,
+                                    format!("invalid netlink sock_diag response: {error}"),
+                                )
+                            })?;
                         let len = response.header.length as usize;
                         if len == 0 || len > size - offset {
-                            break;
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "invalid netlink message length",
+                            ));
                         }
                         match response.payload {
                             NetlinkPayload::Done(_) => return Ok(stats),
+                            NetlinkPayload::Error(error) => {
+                                return Err(io::Error::other(format!(
+                                    "netlink sock_diag error: {error:?}"
+                                )));
+                            }
+                            NetlinkPayload::Overrun(_) => {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::InvalidData,
+                                    "netlink sock_diag overrun",
+                                ));
+                            }
                             NetlinkPayload::InnerMessage(SockDiagMessage::InetResponse(
                                 response,
                             )) => {
                                 for nla in &response.nlas {
                                     if let Nla::TcpInfo(data) = nla {
-                                        if let Some(tcp) = parse_tcp_info(data) {
-                                            stats.insert(response.header.inode as u64, tcp);
-                                        }
+                                        let tcp = parse_tcp_info(data).ok_or_else(|| {
+                                            io::Error::new(
+                                                io::ErrorKind::InvalidData,
+                                                "truncated TCP_INFO attribute",
+                                            )
+                                        })?;
+                                        stats.insert(
+                                            response.header.inode as u64,
+                                            TcpDiagStats {
+                                                if_index: response.header.socket_id.interface_id,
+                                                ..tcp
+                                            },
+                                        );
                                     }
                                 }
                             }
@@ -115,30 +171,35 @@ mod imp {
                     thread::sleep(Duration::from_millis(1));
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
+                Err(e) => return Err(e),
             }
         }
-        Ok(stats)
     }
 
-    pub fn tcp_stats() -> HashMap<u64, TcpDiagStats> {
-        let mut all = match dump_family(constants::AF_INET) {
-            Ok(stats) => stats,
-            Err(_) => return HashMap::new(),
-        };
-        if let Ok(stats) = dump_family(constants::AF_INET6) {
-            all.extend(stats);
-        }
-        all
+    pub fn tcp_stats() -> io::Result<HashMap<u64, TcpDiagStats>> {
+        let mut all = dump_family(constants::AF_INET)?;
+        let ipv6 = dump_family(constants::AF_INET6)?;
+        all.extend(ipv6);
+        Ok(all)
     }
+}
+
+#[cfg(target_os = "linux")]
+pub fn available_for(pid: &str) -> bool {
+    imp::available_for(pid)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn available_for(_pid: &str) -> bool {
+    false
 }
 
 #[cfg(target_os = "linux")]
 pub use imp::tcp_stats;
 
 #[cfg(not(target_os = "linux"))]
-pub fn tcp_stats() -> HashMap<u64, TcpDiagStats> {
-    HashMap::new()
+pub fn tcp_stats() -> std::io::Result<HashMap<u64, TcpDiagStats>> {
+    Ok(HashMap::new())
 }
 
 #[cfg(test)]
@@ -156,6 +217,7 @@ mod tests {
         assert_eq!(
             parse_tcp_info(&data),
             Some(TcpDiagStats {
+                if_index: 0,
                 rx_packets: 20,
                 rx_bytes: 2_000,
                 tx_packets: 10,

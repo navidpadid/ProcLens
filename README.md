@@ -34,13 +34,13 @@
 - **Memory Pressure Monitoring**: RSS, VSZ, swap usage, page faults (major/minor), and OOM score adjustment
 - **Visual Memory Map**: Proportional bar chart visualization of memory regions
 - **Open Sockets**: List all open sockets with family, type, state, protocol, addresses, and per-socket traffic stats
-- **Network Stats (Brief)**: Per-process TCP counters, socket counts (TCP/UDP/UNIX), drops, net devices, and top talkers
+- **Network Stats (Brief)**: Per-process lifetime TCP counters, separate TCP/UDP queue occupancy, socket counts, net devices, and top talkers
 - **I/O Stats**: Per-process I/O accounting (`rchar`, `wchar`, `syscr`, `syscw`, storage bytes) with averages and intensity
 - **Thread Information**: List all threads with TID, state, CPU usage, priority, and CPU affinity
-- **CPU Usage Tracking**: Real-time CPU percentage calculation per process and thread
+- **CPU Usage Tracking**: Live CPU percentage per process and thread from tick deltas; one-shot output is labelled as a lifetime average
 - **ELF Section Analysis**: Binary base address and section boundaries
 - **Pure Userspace**: No kernel module — reads directly from `/proc` (status, stat, maps, io, task, fd, net)
-- **Live Dashboard Mode**: No-arg mode refreshes every 1s with a condensed Overview page, recent trend plots, and switchable Memory, Network, Threads, and I/O sections
+- **Live Dashboard Mode**: No-arg mode samples on a monotonic 1s timer with per-second network/I/O rates, recent trend plots, and switchable Memory, Network, Threads, and I/O sections
 - **Comprehensive Testing**: Unit tests with Devbox
 - **Code Quality**: `cargo fmt` + `cargo clippy` with CI enforcement
 
@@ -298,11 +298,11 @@ ProcLens/
 - **Memory Visualization**: Each region's bar length is proportional to its actual size
 - Sizes are automatically displayed in appropriate units (B, KB, or MB)
 - Low/High addresses show the memory address range of the process
-- BSS bounds come from the executable's `.bss` section via `goblin`, with a maps-based fallback when ELF data is unavailable. BSS_START and BSS_END may be equal (zero-length BSS) in modern ELF binaries.
+- Code, data, and ELF load bias come from ELF `PT_LOAD` headers; BSS bounds come from `.bss` via `goblin`. Regions that cannot be established are shown as `unavailable` rather than inferred from unrelated mappings.
 - **Open Sockets**: Shows file descriptor, socket family, type, state, protocol, addresses, and traffic stats for TCP/UDP sockets
 - Socket families: AF_INET (IPv4), AF_INET6 (IPv6), AF_UNIX (Unix domain), AF_NETLINK (Netlink)
-- UDP traffic values are queue-based (current queued packets/bytes). TCP traffic uses lifetime counters from `NETLINK_SOCK_DIAG` when available, falling back to procfs queue bytes otherwise.
-- **Top Talkers**: The `[network]` section includes up to three sockets ranked by total bytes (`RX + TX`) at read time.
+- UDP traffic values are current queue occupancy. TCP traffic uses lifetime counters from `NETLINK_SOCK_DIAG` when available, with queue occupancy reported separately; socket counters are deduplicated by inode and labelled with their source.
+- **Top Talkers**: The `[network]` section includes up to three TCP sockets ranked by lifetime `RX + TX` bytes. `net_devices` uses the socket interface index when available, then the target namespace route table, and otherwise reports `unknown`.
 - **I/O Stats**: The `[io]` section includes syscall bytes/counters, storage bytes, derived average bytes per syscall, and `io_intensity` (`read_bytes + write_bytes`). All byte-count fields are displayed with human-readable units (B, KB, MB, GB).
 - If the running kernel disables task I/O accounting (`CONFIG_TASK_XACCT`), the I/O section prints a clear `status: unavailable` line instead of counters.
 - Thread STATE: R=Running, S=Sleeping, D=Uninterruptible, T=Stopped, t=Traced, Z=Zombie, X=Dead

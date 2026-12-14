@@ -57,14 +57,7 @@ pub fn print_process_info(snap: &Snapshot) {
 }
 
 fn print_det_content(snap: &Snapshot) {
-    // Basic
-    println!("Process ID:      {}", snap.basic.pid);
-    println!("Name:            {}", snap.basic.comm);
-    println!(
-        "CPU Usage:       {}.{:02}%",
-        snap.basic.cpu_permyriad / 100,
-        snap.basic.cpu_permyriad % 100
-    );
+    print_det_preamble(snap);
 
     // Memory pressure
     print_memory_pressure(snap);
@@ -97,17 +90,29 @@ fn print_memory_pressure(snap: &Snapshot) {
     println!("-----------------------------------------------------------------");
 }
 
+fn print_layout_line(label: &str, start: u64, end: u64) {
+    if end > start {
+        println!("  {:<17} 0x{:016x} - 0x{:016x}", label, start, end);
+    } else {
+        println!("  {:<17} unavailable", label);
+    }
+}
+
 fn print_memory_layout(snap: &Snapshot) {
     let ml = &snap.memory_layout;
     println!();
     println!("Memory Layout:");
     println!("-----------------------------------------------------------------");
-    println!("  Code Section:    0x{:016x} - 0x{:016x}", ml.code_start, ml.code_end);
-    println!("  Data Section:    0x{:016x} - 0x{:016x}", ml.data_start, ml.data_end);
-    println!("  BSS Section:     0x{:016x} - 0x{:016x}", ml.bss_start, ml.bss_end);
-    println!("  Heap:            0x{:016x} - 0x{:016x}", ml.heap_start, ml.heap_end);
-    println!("  Stack:           0x{:016x} - 0x{:016x}", ml.stack_start, ml.stack_end);
-    println!("  ELF Base:        0x{:016x}", ml.elf_base);
+    print_layout_line("Code Section:", ml.code_start, ml.code_end);
+    print_layout_line("Data Section:", ml.data_start, ml.data_end);
+    print_layout_line("BSS Section:", ml.bss_start, ml.bss_end);
+    print_layout_line("Heap:", ml.heap_start, ml.heap_end);
+    print_layout_line("Stack:", ml.stack_end, ml.stack_start);
+    if ml.elf_base != 0 {
+        println!("  {:<17} 0x{:016x}", "ELF Base:", ml.elf_base);
+    } else {
+        println!("  {:<17} unavailable", "ELF Base:");
+    }
 
     // Visualization
     let regions = [
@@ -163,11 +168,14 @@ fn print_network(snap: &Snapshot) {
         "sockets_total: {} (tcp: {}, udp: {}, unix: {})",
         nb.sockets_total, nb.tcp_count, nb.udp_count, nb.unix_count
     );
-    println!("rx_packets: {}", nb.rx_packets);
-    println!("tx_packets: {}", nb.tx_packets);
-    println!("rx_bytes: {}", nb.rx_bytes);
-    println!("tx_bytes: {}", nb.tx_bytes);
+    println!("rx_packets: {} (TCP lifetime segments)", nb.rx_packets);
+    println!("tx_packets: {} (TCP lifetime segments)", nb.tx_packets);
+    println!("rx_bytes: {} (TCP lifetime)", nb.rx_bytes);
+    println!("tx_bytes: {} (TCP lifetime)", nb.tx_bytes);
     println!("tcp_retransmits: {}", nb.tcp_retransmits);
+    println!("tcp_queue_bytes: rx={} tx={} (queued)", nb.tcp_queue_rx_bytes, nb.tcp_queue_tx_bytes);
+    println!("tcp_counters_complete: {}", nb.tcp_counters_complete);
+    println!("udp_queue_bytes: rx={} tx={} (queued)", nb.udp_queue_rx_bytes, nb.udp_queue_tx_bytes);
     println!("drops: {}", nb.drops);
     if nb.net_devices.is_empty() {
         println!("net_devices: none");
@@ -176,7 +184,7 @@ fn print_network(snap: &Snapshot) {
             nb.net_devices.iter().map(|(n, c)| format!("{}={}", n, c)).collect();
         println!("net_devices: {}", devs.join(" "));
     }
-    println!("top_talkers:");
+    println!("top_talkers (TCP lifetime):");
     if nb.top_talkers.is_empty() {
         println!("  none");
     } else {
@@ -201,12 +209,26 @@ fn print_sockets(snap: &Snapshot) {
                 "  [FD {}] Family: {:<10} Type: {:<8} State: {:<12} Proto: {:<5}",
                 s.fd, s.family, s.sock_type, s.state, s.proto
             );
-            if s.proto == "TCP" || s.proto == "UDP" {
-                let queued = if s.proto == "UDP" { " (queued)" } else { "" };
-                println!(
-                    "          Traffic: RX pkts={} bytes={}  TX pkts={} bytes={}{}",
-                    s.rx_packets, s.rx_bytes, s.tx_packets, s.tx_bytes, queued
-                );
+            match s.traffic_source {
+                crate::collector::TrafficSource::TcpLifetime => {
+                    println!(
+                        "          Traffic: RX segments={} bytes={}  TX segments={} bytes={} (lifetime)",
+                        s.rx_packets, s.rx_bytes, s.tx_packets, s.tx_bytes
+                    );
+                    println!(
+                        "          Queue: RX={} bytes  TX={} bytes (queued)",
+                        s.queued_rx_bytes, s.queued_tx_bytes
+                    );
+                }
+                crate::collector::TrafficSource::Queue => println!(
+                    "          Traffic: RX queue={} bytes  TX queue={} bytes (queued)",
+                    s.queued_rx_bytes, s.queued_tx_bytes
+                ),
+                crate::collector::TrafficSource::Unavailable => {
+                    if s.proto != "OTHER" {
+                        println!("          Traffic: unavailable");
+                    }
+                }
             }
             println!("          Local:  {}  Remote: {}", s.local, s.remote);
         }
@@ -240,16 +262,23 @@ fn print_io(snap: &Snapshot) {
     println!("io_intensity: {}", util::format_size_with_unit(io.io_intensity));
 }
 
+pub fn format_cpu_value(valid: bool, permyriad: u64) -> String {
+    if !valid {
+        return "N/A".to_string();
+    }
+    format!("{:>4}.{:02}", permyriad / 100, permyriad % 100)
+}
+
 fn print_threads(snap: &Snapshot) {
     println!("TID    NAME             CPU(%)   STATE  PRIORITY  NICE  CPU_AFFINITY");
     println!("-----  ---------------  -------  -----  --------  ----  ----------------");
     for t in &snap.threads {
+        let name: String = t.name.chars().take(15).collect();
         println!(
-            "{:<5}  {:<15}  {:>4}.{:02}   {}      {:>4}      {:>4}  {}",
+            "{:<5}  {:<15}  {:>7}   {}      {:>4}      {:>4}  {}",
             t.tid,
-            &t.name[..t.name.len().min(15)],
-            t.cpu_permyriad / 100,
-            t.cpu_permyriad % 100,
+            name,
+            format_cpu_value(t.cpu_valid, t.cpu_permyriad),
             t.state,
             t.priority,
             t.nice,
@@ -258,17 +287,30 @@ fn print_threads(snap: &Snapshot) {
     }
     println!("-----------------------------------------------------------------");
     println!("Total threads: {}", snap.threads.len());
+    if snap.basic.cpu_lifetime_average {
+        println!("CPU values are lifetime averages.");
+    }
 }
 
 // ── Live helpers ──
 pub fn print_det_preamble(snap: &Snapshot) {
     println!("Process ID:      {}", snap.basic.pid);
     println!("Name:            {}", snap.basic.comm);
-    println!(
-        "CPU Usage:       {}.{:02}%",
-        snap.basic.cpu_permyriad / 100,
-        snap.basic.cpu_permyriad % 100
-    );
+    if !snap.basic.cpu_valid {
+        println!("CPU Usage:       N/A");
+    } else if snap.basic.cpu_lifetime_average {
+        println!(
+            "CPU Usage (lifetime avg): {}.{:02}%",
+            snap.basic.cpu_permyriad / 100,
+            snap.basic.cpu_permyriad % 100
+        );
+    } else {
+        println!(
+            "CPU Usage:       {}.{:02}%",
+            snap.basic.cpu_permyriad / 100,
+            snap.basic.cpu_permyriad % 100
+        );
+    }
 }
 
 pub fn print_memory_view(snap: &Snapshot) {

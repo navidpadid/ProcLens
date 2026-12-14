@@ -5,10 +5,11 @@
 //! byte/packet counters come from NETLINK_SOCK_DIAG; procfs queue sizes
 //! remain the fallback when netlink is unavailable.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 
-use crate::collector::{NetworkBrief, SocketInfo, TopTalker};
+use crate::collector::{NetworkBrief, SocketInfo, TopTalker, TrafficSource};
 use crate::config::proc_root;
 use crate::util;
 
@@ -34,20 +35,22 @@ fn hex_u64(s: &str) -> u64 {
 
 fn parse_ipv4(hex: &str) -> String {
     let raw = hex_u64(hex) as u32;
-    let b = raw.to_le_bytes();
-    format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3])
+    Ipv4Addr::from(raw.to_le_bytes()).to_string()
 }
 
 fn parse_ipv6(hex: &str) -> String {
     if hex.len() != 32 {
-        return "::".to_string();
+        return Ipv6Addr::UNSPECIFIED.to_string();
     }
-    let mut groups = Vec::with_capacity(8);
-    for i in 0..8 {
-        let word = hex_u64(&hex[i * 4..i * 4 + 4]) as u16;
-        groups.push(format!("{:x}", word.swap_bytes()));
+    let mut bytes = [0u8; 16];
+    for (index, chunk) in hex.as_bytes().chunks(8).enumerate() {
+        let word = std::str::from_utf8(chunk)
+            .ok()
+            .and_then(|part| u32::from_str_radix(part, 16).ok())
+            .unwrap_or(0);
+        bytes[index * 4..index * 4 + 4].copy_from_slice(&word.to_le_bytes());
     }
-    groups.join(":")
+    Ipv6Addr::from(bytes).to_string()
 }
 
 fn parse_addr(raw: &str, family: &str) -> String {
@@ -106,6 +109,37 @@ fn parse_inet_table(path: &Path, family: &str, proto: &str) -> Vec<NetEntry> {
     entries
 }
 
+fn next_net_field<'a>(rest: &mut &'a str) -> &'a str {
+    let trimmed = rest.trim_start();
+    if trimmed.is_empty() {
+        *rest = "";
+        return "";
+    }
+    let end = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
+    let field = &trimmed[..end];
+    *rest = &trimmed[end..];
+    field
+}
+
+fn unix_socket_type(value: &str) -> &'static str {
+    match value {
+        "0001" => "STREAM",
+        "0002" => "DGRAM",
+        "0005" => "SEQPACKET",
+        _ => "UNKNOWN",
+    }
+}
+
+fn unix_socket_state(value: &str) -> &'static str {
+    match value {
+        "01" => "UNCONNECTED",
+        "02" => "CONNECTING",
+        "03" => "CONNECTED",
+        "04" => "DISCONNECTING",
+        _ => "UNKNOWN",
+    }
+}
+
 fn parse_unix_table(path: &Path) -> Vec<NetEntry> {
     let content = match std::fs::read_to_string(path) {
         Ok(c) => c,
@@ -113,17 +147,23 @@ fn parse_unix_table(path: &Path) -> Vec<NetEntry> {
     };
     let mut entries = Vec::new();
     for line in content.lines().skip(1) {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        if fields.len() < 7 {
+        let mut rest = line;
+        let _num = next_net_field(&mut rest);
+        let _ref_count = next_net_field(&mut rest);
+        let _protocol = next_net_field(&mut rest);
+        let _flags = next_net_field(&mut rest);
+        let sock_type = unix_socket_type(next_net_field(&mut rest));
+        let state = unix_socket_state(next_net_field(&mut rest));
+        let inode = next_net_field(&mut rest).parse().unwrap_or(0);
+        let path_name = rest.trim_start().to_string();
+        if inode == 0 {
             continue;
         }
-        let inode = fields[6].parse().unwrap_or(0);
-        let path_name = fields.get(7).copied().unwrap_or("").to_string();
         entries.push(NetEntry {
             family: "AF_UNIX".to_string(),
-            sock_type: "STREAM".to_string(),
+            sock_type: sock_type.to_string(),
             proto: "OTHER".to_string(),
-            state: "UNKNOWN".to_string(),
+            state: state.to_string(),
             local: path_name,
             remote: String::new(),
             rx_bytes: 0,
@@ -134,17 +174,132 @@ fn parse_unix_table(path: &Path) -> Vec<NetEntry> {
     entries
 }
 
-fn default_interface() -> String {
-    let route = proc_root().join("net/route");
-    if let Ok(content) = std::fs::read_to_string(route) {
-        for line in content.lines().skip(1) {
-            let fields: Vec<&str> = line.split_whitespace().collect();
-            if fields.len() > 1 && fields[1] == "00000000" {
-                return fields[0].to_string();
+fn socket_ip(local: &str, family: &str) -> Option<IpAddr> {
+    if family == "AF_INET" {
+        let (address, _) = local.rsplit_once(':')?;
+        return address.parse::<Ipv4Addr>().ok().map(IpAddr::V4);
+    }
+    if family == "AF_INET6" {
+        let rest = local.strip_prefix('[')?;
+        let (address, _) = rest.split_once("]:")?;
+        return address.parse::<Ipv6Addr>().ok().map(IpAddr::V6);
+    }
+    None
+}
+
+fn classify_interface(ip: IpAddr, routed_name: Option<String>) -> String {
+    match ip {
+        IpAddr::V4(ip) => {
+            if ip.is_loopback() {
+                "lo".to_string()
+            } else if ip.is_unspecified() || ip.is_multicast() || ip.is_link_local() {
+                "unknown".to_string()
+            } else {
+                routed_name.unwrap_or_else(|| "unknown".to_string())
+            }
+        }
+        IpAddr::V6(ip) => {
+            if ip.is_loopback() {
+                "lo".to_string()
+            } else if ip.is_unspecified()
+                || ip.is_multicast()
+                || (ip.segments()[0] & 0xffc0) == 0xfe80
+            {
+                "unknown".to_string()
+            } else {
+                routed_name.unwrap_or_else(|| "unknown".to_string())
             }
         }
     }
-    "eth0".to_string()
+}
+
+fn ipv6_network_addr(hex: &str) -> Option<Ipv6Addr> {
+    if hex.len() != 32 {
+        return None;
+    }
+    let mut bytes = [0u8; 16];
+    for (index, chunk) in hex.as_bytes().chunks(2).enumerate() {
+        let part = std::str::from_utf8(chunk).ok()?;
+        bytes[index] = u8::from_str_radix(part, 16).ok()?;
+    }
+    Some(Ipv6Addr::from(bytes))
+}
+
+fn route_interface(pid: &str, ip: IpAddr) -> Option<String> {
+    let net_dir = proc_root().join(pid).join("net");
+    match ip {
+        IpAddr::V4(ip) => {
+            let content = std::fs::read_to_string(net_dir.join("route")).ok()?;
+            let address = u32::from(ip);
+            let mut best: Option<(u32, u32, String)> = None;
+            for line in content.lines().skip(1) {
+                let fields: Vec<&str> = line.split_whitespace().collect();
+                if fields.len() < 8 {
+                    continue;
+                }
+                let flags = u32::from_str_radix(fields[3], 16).unwrap_or(0);
+                if flags & 0x1 == 0 {
+                    continue;
+                }
+                let destination = u32::from_str_radix(fields[1], 16).unwrap_or(0);
+                let destination = u32::from(Ipv4Addr::from(destination.to_le_bytes()));
+                let mask = u32::from_str_radix(fields[7], 16).unwrap_or(0);
+                let mask = u32::from(Ipv4Addr::from(mask.to_le_bytes()));
+                if address & mask != destination & mask {
+                    continue;
+                }
+                let prefix = mask.count_ones();
+                let metric = fields[6].parse().unwrap_or(u32::MAX);
+                if best.as_ref().map_or(true, |(best_prefix, best_metric, _)| {
+                    prefix > *best_prefix || (prefix == *best_prefix && metric < *best_metric)
+                }) {
+                    best = Some((prefix, metric, fields[0].to_string()));
+                }
+            }
+            best.map(|(_, _, name)| name)
+        }
+        IpAddr::V6(ip) => {
+            let content = std::fs::read_to_string(net_dir.join("ipv6_route")).ok()?;
+            let address = u128::from(ip);
+            let mut best: Option<(u8, u32, String)> = None;
+            for line in content.lines() {
+                let fields: Vec<&str> = line.split_whitespace().collect();
+                if fields.len() < 10 {
+                    continue;
+                }
+                let flags = u32::from_str_radix(fields[8], 16).unwrap_or(0);
+                if flags & 0x1 == 0 {
+                    continue;
+                }
+                let destination = match ipv6_network_addr(fields[0]) {
+                    Some(destination) => u128::from(destination),
+                    None => continue,
+                };
+                let prefix = u8::from_str_radix(fields[1], 16).unwrap_or(u8::MAX);
+                if prefix > 128 {
+                    continue;
+                }
+                let mask = if prefix == 0 { 0 } else { u128::MAX << (128 - prefix) };
+                if address & mask != destination & mask {
+                    continue;
+                }
+                let metric = u32::from_str_radix(fields[5], 16).unwrap_or(u32::MAX);
+                if best.as_ref().map_or(true, |(best_prefix, best_metric, _)| {
+                    prefix > *best_prefix || (prefix == *best_prefix && metric < *best_metric)
+                }) {
+                    best = Some((prefix, metric, fields[9].to_string()));
+                }
+            }
+            best.map(|(_, _, name)| name)
+        }
+    }
+}
+
+fn inferred_interface(pid: &str, local: &str, family: &str) -> String {
+    match socket_ip(local, family) {
+        Some(ip) => classify_interface(ip, route_interface(pid, ip)),
+        None => "unknown".to_string(),
+    }
 }
 
 fn socket_inodes(pid: &str) -> Vec<(u32, u64)> {
@@ -175,10 +330,27 @@ fn build_index(entries: Vec<NetEntry>) -> HashMap<u64, NetEntry> {
     entries.into_iter().map(|e| (e.inode, e)).collect()
 }
 
-fn netlink_allowed() -> bool {
-    match std::env::var("PROCLENS_PROC_DIR") {
-        Ok(value) => value.is_empty() || value == "/proc",
-        Err(_) => true,
+#[cfg(target_os = "linux")]
+fn interface_name(if_index: u32) -> Option<String> {
+    let mut buffer = [0 as libc::c_char; libc::IF_NAMESIZE];
+    let result = unsafe { libc::if_indextoname(if_index, buffer.as_mut_ptr()) };
+    if result.is_null() {
+        None
+    } else {
+        Some(unsafe { std::ffi::CStr::from_ptr(result) }.to_string_lossy().into_owned())
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn interface_name(_if_index: u32) -> Option<String> {
+    None
+}
+
+fn add_netdev(netdevs: &mut Vec<(String, usize)>, name: String) {
+    if let Some(slot) = netdevs.iter_mut().find(|(existing, _)| *existing == name) {
+        slot.1 += 1;
+    } else if netdevs.len() < MAX_NET_DEVICES {
+        netdevs.push((name, 1));
     }
 }
 
@@ -192,37 +364,28 @@ pub fn collect(pid: &str) -> (Vec<SocketInfo>, NetworkBrief) {
     index.extend(build_index(parse_unix_table(&net_dir.join("unix"))));
 
     let fd_inodes = socket_inodes(pid);
-    let need_netlink = netlink_allowed()
+    let need_netlink = crate::netlink::available_for(pid)
         && fd_inodes.iter().any(|(_, inode)| index.get(inode).is_some_and(|e| e.proto == "TCP"));
-    let tcp_diag = if need_netlink { crate::netlink::tcp_stats() } else { HashMap::new() };
-
+    let tcp_diag = if need_netlink { crate::netlink::tcp_stats().ok() } else { None };
     let mut sockets = Vec::new();
+    let mut unique_sockets = Vec::new();
+    let mut seen_inodes = HashSet::new();
     let mut brief = NetworkBrief::default();
-    let mut netdevs: Vec<(String, usize)> = Vec::new();
-    let default_dev = default_interface();
 
     for (fd, inode) in fd_inodes {
         brief.sockets_total += 1;
         let entry = index.get(&inode);
         let (family, sock_type, proto, state, local, remote, queued_rx, queued_tx) = match entry {
-            Some(e) => {
-                match e.proto.as_str() {
-                    "TCP" => brief.tcp_count += 1,
-                    "UDP" => brief.udp_count += 1,
-                    _ if e.family == "AF_UNIX" => brief.unix_count += 1,
-                    _ => {}
-                }
-                (
-                    e.family.clone(),
-                    e.sock_type.clone(),
-                    e.proto.clone(),
-                    e.state.clone(),
-                    e.local.clone(),
-                    e.remote.clone(),
-                    e.rx_bytes,
-                    e.tx_bytes,
-                )
-            }
+            Some(e) => (
+                e.family.clone(),
+                e.sock_type.clone(),
+                e.proto.clone(),
+                e.state.clone(),
+                e.local.clone(),
+                e.remote.clone(),
+                e.rx_bytes,
+                e.tx_bytes,
+            ),
             None => (
                 "UNKNOWN".to_string(),
                 "UNKNOWN".to_string(),
@@ -235,68 +398,116 @@ pub fn collect(pid: &str) -> (Vec<SocketInfo>, NetworkBrief) {
             ),
         };
 
-        let diag = if proto == "TCP" { tcp_diag.get(&inode) } else { None };
+        let diag = if proto == "TCP" {
+            tcp_diag.as_ref().and_then(|stats| stats.get(&inode))
+        } else {
+            None
+        };
+        let traffic_source = if diag.is_some() {
+            TrafficSource::TcpLifetime
+        } else if entry.is_some() && (proto == "TCP" || proto == "UDP") {
+            TrafficSource::Queue
+        } else {
+            TrafficSource::Unavailable
+        };
         let rx_packets = diag.map(|d| d.rx_packets).unwrap_or(0);
         let tx_packets = diag.map(|d| d.tx_packets).unwrap_or(0);
         let rx_bytes = diag.map(|d| d.rx_bytes).unwrap_or(queued_rx);
         let tx_bytes = diag.map(|d| d.tx_bytes).unwrap_or(queued_tx);
-        let retransmits = diag.map(|d| d.retransmits).unwrap_or(0);
+        let tcp_retransmits = diag.map(|d| d.retransmits).unwrap_or(0);
+        let if_index = diag.map(|d| d.if_index).unwrap_or(0);
 
-        brief.rx_packets += rx_packets;
-        brief.tx_packets += tx_packets;
-        brief.rx_bytes += rx_bytes;
-        brief.tx_bytes += tx_bytes;
-        brief.tcp_retransmits += retransmits;
-
-        if let Some(e) = entry {
-            if e.family == "AF_INET" || e.family == "AF_INET6" {
-                let dev = if e.local.starts_with("127.") || e.local.starts_with("[::1]") {
-                    "lo".to_string()
-                } else {
-                    default_dev.clone()
-                };
-                if let Some(slot) = netdevs.iter_mut().find(|(n, _)| *n == dev) {
-                    slot.1 += 1;
-                } else if netdevs.len() < MAX_NET_DEVICES {
-                    netdevs.push((dev, 1));
-                }
-            }
-        }
-
-        sockets.push(SocketInfo {
+        let socket = SocketInfo {
             fd,
+            inode,
+            if_index,
             family,
             sock_type,
             state,
             proto,
+            traffic_source,
             rx_packets,
             rx_bytes,
             tx_packets,
             tx_bytes,
+            queued_rx_bytes: queued_rx,
+            queued_tx_bytes: queued_tx,
+            tcp_retransmits,
             local,
             remote,
-        });
+        };
+        sockets.push(socket.clone());
+        if seen_inodes.insert(inode) {
+            unique_sockets.push(socket);
+        }
     }
 
-    brief.net_devices = netdevs;
-    let mut talkers: Vec<TopTalker> = sockets
-        .iter()
-        .filter(|s| s.rx_bytes + s.tx_bytes > 0)
-        .map(|s| TopTalker {
-            rank: 0,
-            fd: s.fd,
-            proto: s.proto.clone(),
-            family: s.family.clone(),
-            rx_bytes: s.rx_bytes,
-            tx_bytes: s.tx_bytes,
-            total_bytes: s.rx_bytes + s.tx_bytes,
-        })
-        .collect();
-    talkers.sort_by_key(|t| std::cmp::Reverse(t.total_bytes));
-    talkers.truncate(MAX_TOP_TALKERS);
-    for (i, t) in talkers.iter_mut().enumerate() {
-        t.rank = i + 1;
+    let mut netdevs = Vec::new();
+    let mut tcp_counters_complete = true;
+    let mut talkers = Vec::new();
+
+    for socket in &unique_sockets {
+        match socket.proto.as_str() {
+            "TCP" => brief.tcp_count += 1,
+            "UDP" => brief.udp_count += 1,
+            _ if socket.family == "AF_UNIX" => brief.unix_count += 1,
+            _ => {}
+        }
+
+        if socket.traffic_source == TrafficSource::TcpLifetime {
+            brief.rx_packets = brief.rx_packets.saturating_add(socket.rx_packets);
+            brief.tx_packets = brief.tx_packets.saturating_add(socket.tx_packets);
+            brief.rx_bytes = brief.rx_bytes.saturating_add(socket.rx_bytes);
+            brief.tx_bytes = brief.tx_bytes.saturating_add(socket.tx_bytes);
+            brief.tcp_retransmits = brief.tcp_retransmits.saturating_add(socket.tcp_retransmits);
+            let total_bytes = socket.rx_bytes.saturating_add(socket.tx_bytes);
+            if total_bytes > 0 {
+                talkers.push(TopTalker {
+                    rank: 0,
+                    fd: socket.fd,
+                    proto: socket.proto.clone(),
+                    family: socket.family.clone(),
+                    rx_bytes: socket.rx_bytes,
+                    tx_bytes: socket.tx_bytes,
+                    total_bytes,
+                });
+            }
+        }
+
+        match socket.proto.as_str() {
+            "TCP" => {
+                brief.tcp_queue_rx_bytes =
+                    brief.tcp_queue_rx_bytes.saturating_add(socket.queued_rx_bytes);
+                brief.tcp_queue_tx_bytes =
+                    brief.tcp_queue_tx_bytes.saturating_add(socket.queued_tx_bytes);
+            }
+            "UDP" => {
+                brief.udp_queue_rx_bytes =
+                    brief.udp_queue_rx_bytes.saturating_add(socket.queued_rx_bytes);
+                brief.udp_queue_tx_bytes =
+                    brief.udp_queue_tx_bytes.saturating_add(socket.queued_tx_bytes);
+            }
+            _ => {}
+        }
+
+        if socket.proto == "TCP" && socket.traffic_source != TrafficSource::TcpLifetime {
+            tcp_counters_complete = false;
+        }
+
+        if socket.family == "AF_INET" || socket.family == "AF_INET6" {
+            let device = if socket.if_index != 0 { interface_name(socket.if_index) } else { None }
+                .unwrap_or_else(|| inferred_interface(pid, &socket.local, &socket.family));
+            add_netdev(&mut netdevs, device);
+        }
     }
+
+    talkers.sort_by_key(|t: &TopTalker| std::cmp::Reverse(t.total_bytes));
+    talkers.truncate(MAX_TOP_TALKERS);
+    for (index, talker) in talkers.iter_mut().enumerate() {
+        talker.rank = index + 1;
+    }
+    brief.tcp_counters_complete = tcp_counters_complete;
+    brief.net_devices = netdevs;
     brief.top_talkers = talkers;
 
     (sockets, brief)
@@ -322,10 +533,59 @@ mod tests {
     }
 
     #[test]
+    fn infers_only_safe_interface_names() {
+        let eth0 = Some("eth0".to_string());
+        assert_eq!(classify_interface("127.0.0.1".parse().unwrap(), eth0.clone()), "lo");
+        assert_eq!(classify_interface("::1".parse().unwrap(), eth0.clone()), "lo");
+        assert_eq!(classify_interface("0.0.0.0".parse().unwrap(), eth0.clone()), "unknown");
+        assert_eq!(classify_interface("::".parse().unwrap(), eth0.clone()), "unknown");
+        assert_eq!(classify_interface("192.0.2.1".parse().unwrap(), eth0.clone()), "eth0");
+        assert_eq!(classify_interface("192.0.2.1".parse().unwrap(), None), "unknown");
+    }
+
+    #[test]
+    fn parses_ipv6_words_in_kernel_order() {
+        assert_eq!(parse_ipv6("00000000000000000000000001000000"), "::1");
+        assert_eq!(parse_addr("00000000000000000000000001000000:0019", "AF_INET6"), "[::1]:25");
+        assert_eq!(
+            ipv6_network_addr("20010DB8000000000000000000000001"),
+            Some("2001:db8::1".parse().unwrap())
+        );
+    }
+
+    #[test]
     fn parses_tcp_states() {
         assert_eq!(tcp_state("0A"), "LISTEN");
         assert_eq!(tcp_state("01"), "ESTABLISHED");
         assert_eq!(tcp_state("FF"), "UNKNOWN");
+    }
+
+    #[test]
+    fn parses_unix_socket_types_and_states() {
+        assert_eq!(unix_socket_type("0001"), "STREAM");
+        assert_eq!(unix_socket_type("0002"), "DGRAM");
+        assert_eq!(unix_socket_type("0005"), "SEQPACKET");
+        assert_eq!(unix_socket_state("01"), "UNCONNECTED");
+        assert_eq!(unix_socket_state("03"), "CONNECTED");
+    }
+
+    #[test]
+    fn route_lookup_uses_target_network_namespace_tables() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        write(
+            &root.join("321/net/route"),
+            "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n\
+             eth0\t00000000\t00000000\t0001\t0\t0\t100\t00000000\n\
+             eth1\t0000A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\n",
+        );
+        std::env::set_var("PROCLENS_PROC_DIR", root.to_str().unwrap());
+        let lan = route_interface("321", "192.168.0.5".parse().unwrap());
+        let external = route_interface("321", "198.51.100.1".parse().unwrap());
+        std::env::remove_var("PROCLENS_PROC_DIR");
+        assert_eq!(lan, Some("eth1".to_string()));
+        assert_eq!(external, Some("eth0".to_string()));
     }
 
     #[test]
@@ -363,6 +623,6 @@ mod tests {
         assert_eq!(sockets[1].rx_bytes, 32);
         assert_eq!(sockets[1].tx_bytes, 16);
         assert_eq!(sockets[2].family, "AF_UNIX");
-        assert_eq!(brief.net_devices, vec![("lo".to_string(), 1), ("eth0".to_string(), 1)]);
+        assert_eq!(brief.net_devices, vec![("lo".to_string(), 1), ("unknown".to_string(), 1)]);
     }
 }

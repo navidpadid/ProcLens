@@ -4,7 +4,8 @@ pub fn compute_usage_permyriad(total_ns: u64, delta_ns: u64) -> u64 {
     if delta_ns == 0 {
         return 0;
     }
-    (10000u64 * total_ns) / delta_ns
+    let value = (10000u128 * total_ns as u128) / delta_ns as u128;
+    value.min(u64::MAX as u128) as u64
 }
 
 pub fn thread_state_char_from_str(s: &str) -> char {
@@ -145,6 +146,7 @@ mod tests {
         assert_eq!(compute_usage_permyriad(0, 1000000), 0);
         assert_eq!(compute_usage_permyriad(500000, 1000000), 5000);
         assert_eq!(compute_usage_permyriad(0, 0), 0);
+        assert_eq!(compute_usage_permyriad(u64::MAX, 1), u64::MAX);
     }
     #[test]
     fn test_format_size() {

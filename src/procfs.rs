@@ -169,7 +169,21 @@ pub struct MapEntry {
     pub end: u64,
     pub perms: String,
     pub offset: u64,
+    pub device: String,
+    pub inode: u64,
     pub pathname: String,
+}
+
+fn next_maps_field<'a>(rest: &mut &'a str) -> &'a str {
+    let trimmed = rest.trim_start();
+    if trimmed.is_empty() {
+        *rest = "";
+        return "";
+    }
+    let end = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
+    let field = &trimmed[..end];
+    *rest = &trimmed[end..];
+    field
 }
 
 pub fn read_maps(pid: &str) -> Result<Vec<MapEntry>> {
@@ -179,17 +193,17 @@ pub fn read_maps(pid: &str) -> Result<Vec<MapEntry>> {
     for line in content.lines() {
         // format: 00400000-0040b000 r--p 00000000 00:00 0  /usr/bin/foo
         // or:     7f...-7f... rw-p 00000000 00:00 0  [heap]
-        let mut parts = line.split_whitespace();
-        let range = parts.next().unwrap_or("");
-        let perms = parts.next().unwrap_or("").to_string();
-        let offset = u64::from_str_radix(parts.next().unwrap_or("0"), 16).unwrap_or(0);
-        parts.next();
-        parts.next();
-        let pathname = parts.next().unwrap_or("").to_string();
+        let mut rest = line;
+        let range = next_maps_field(&mut rest);
+        let perms = next_maps_field(&mut rest).to_string();
+        let offset = u64::from_str_radix(next_maps_field(&mut rest), 16).unwrap_or(0);
+        let device = next_maps_field(&mut rest).to_string();
+        let inode = next_maps_field(&mut rest).parse().unwrap_or(0);
+        let pathname = rest.trim_start().to_string();
         if let Some(dash) = range.find('-') {
             let start = u64::from_str_radix(&range[..dash], 16).unwrap_or(0);
             let end = u64::from_str_radix(&range[dash + 1..], 16).unwrap_or(0);
-            entries.push(MapEntry { start, end, perms, offset, pathname });
+            entries.push(MapEntry { start, end, perms, offset, device, inode, pathname });
         }
     }
     Ok(entries)

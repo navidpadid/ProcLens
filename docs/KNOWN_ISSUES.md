@@ -3,26 +3,26 @@
 Last reviewed: 2026-12-14
 
 This file tracks technical issues found during the post-migration implementation
-review. Existing tests mostly verify output structure; they do not yet validate
-that the displayed metrics are numerically accurate.
+review. Fixed items now have numeric regression coverage; remaining open items
+should not be assumed accurate just because structural tests pass.
 
 Status values: `Open`, `In progress`, `Fixed`, `Accepted limitation`.
 
 | ID | Severity | Area | Summary | Status |
 |----|----------|------|---------|--------|
-| PL-001 | High | CPU | Process/thread CPU is a lifetime average, not current usage | Open |
-| PL-002 | High | Network | IPv6 addresses are decoded with the wrong byte order | Open |
-| PL-003 | High | Network | Totals mix lifetime traffic with queue occupancy and double-count shared sockets | Open |
-| PL-004 | High | Live overview | Rates are per-sample deltas, not per-second rates | Open |
-| PL-005 | High | Memory | Code/data/ELF-base/BSS identification can select wrong mappings or ranges | Open |
-| PL-006 | Medium | Network | `net_devices` is inferred rather than observed and can use the wrong namespace | Open |
+| PL-001 | High | CPU | Process/thread CPU is a lifetime average, not current usage | Fixed |
+| PL-002 | High | Network | IPv6 addresses are decoded with the wrong byte order | Fixed |
+| PL-003 | High | Network | Totals mix lifetime traffic with queue occupancy and double-count shared sockets | Fixed |
+| PL-004 | High | Live overview | Rates are per-sample deltas, not per-second rates | Fixed |
+| PL-005 | High | Memory | Code/data/ELF-base/BSS identification can select wrong mappings or ranges | Fixed |
+| PL-006 | Medium | Network | `net_devices` is inferred rather than observed and can use the wrong namespace | Fixed |
 | PL-007 | Medium | Live mode | Initial capture failures are invisible; non-TTY failures exit successfully | Open |
 | PL-008 | Low | Live rendering | Memory view prints the process preamble twice | Open |
 | PL-009 | Low | Live rendering | Snapshot start and end timestamps are identical | Open |
-| PL-010 | Low | Network | Unix socket type/state are hardcoded | Open |
-| PL-011 | Medium | Parsing | cmdline, maps paths, and PID input have correctness/robustness bugs | Open |
+| PL-010 | Low | Network | Unix socket type/state are hardcoded | Fixed |
+| PL-011 | Medium | Parsing | cmdline, maps paths, and PID input have correctness/robustness bugs | In progress |
 | PL-012 | Low | I/O | Every `/proc/<pid>/io` read failure is blamed on `CONFIG_TASK_XACCT` | Open |
-| PL-013 | Medium | Netlink | A fixed 50 ms deadline can silently return partial TCP statistics | Open |
+| PL-013 | Medium | Netlink | A fixed 50 ms deadline can silently return partial TCP statistics | Fixed |
 
 ## PL-001 — CPU metrics are lifetime averages
 
@@ -38,6 +38,10 @@ fresh `/proc/uptime` read and `sysconf` call per thread.
 monotonic wall-clock elapsed time. One-shot output either takes two samples or
 explicitly labels the value as a lifetime average.
 
+**Implemented:** live CPU now uses process/thread tick deltas over a monotonic
+elapsed interval, with `N/A` for the first sample. One-shot CPU is explicitly
+labelled as a lifetime average.
+
 ## PL-002 — IPv6 address decoding is wrong
 
 **File:** `src/net.rs:41-47`
@@ -49,6 +53,9 @@ For example, the kernel representation of `::1` becomes
 
 **Expected:** decode each 32-bit word into bytes, construct an `Ipv6Addr`, and
 use typed address information for formatting and loopback detection.
+
+**Implemented:** IPv6 addresses are decoded as four little-endian 32-bit words
+and formatted through `Ipv6Addr`; loopback classification is typed.
 
 ## PL-003 — Network totals combine incompatible meanings
 
@@ -68,6 +75,10 @@ values are not process-lifetime network traffic:
 statistics by socket inode, and expose the source/availability of each metric.
 Do not present the sum as total process network traffic.
 
+**Implemented:** lifetime TCP counters, TCP queues, and UDP queues are separate
+fields. Socket statistics are deduplicated by inode; top talkers use lifetime
+TCP counters only, and renderers expose the source of each value.
+
 ## PL-004 — Overview rates are not per-second rates
 
 **File:** `src/live.rs:459-490`
@@ -80,6 +91,9 @@ counters increase or decrease for reasons unrelated to current throughput.
 **Expected:** rate calculation uses `delta / elapsed_seconds`, returns an
 unknown value for the first sample or counter resets, and is driven by a
 monotonic timer rather than key/event frequency.
+
+**Implemented:** network and I/O rates use counter deltas divided by monotonic
+elapsed time. Live capture is timer-driven, and the first sample is `N/A`.
 
 ## PL-005 — Memory layout can describe unrelated regions
 
@@ -100,6 +114,11 @@ parser.
 report exact BSS only when it can be calculated. Never label the data-to-heap
 gap as exact BSS.
 
+**Implemented:** maps retains complete pathnames; ELF `PT_LOAD` headers supply
+code/data/load bias and `.bss` supplies exact BSS bounds when available. The
+data-to-heap BSS fallback has been removed, and unavailable regions are marked
+`unavailable`.
+
 ## PL-006 — `net_devices` is inferred
 
 **Files:** `src/net.rs:137-148`, `src/net.rs:251-256`
@@ -113,6 +132,11 @@ results. IPv6 loopback is also misclassified.
 **Expected:** use the netlink `idiag_if` interface index when available, map it
 with `if_indextoname`, use typed loopback checks, and display `unknown` when the
 interface cannot be established.
+
+**Implemented:** netlink uses the socket `idiag_if` index when available and
+rejects cross-network-namespace netlink data. Interface names come from
+`if_indextoname`; fallback lookup uses the target namespace route tables with
+longest-prefix matching, otherwise `unknown`.
 
 ## PL-007 — Live failure handling is incomplete
 
@@ -157,6 +181,9 @@ first whitespace.
 **Expected:** parse type, state, and the complete path, including datagram and
 seqpacket sockets.
 
+**Implemented:** Unix socket type, state, and full path are parsed from
+`/proc/<pid>/net/unix`.
+
 ## PL-011 — Input and parser robustness
 
 **Files:** `src/procfs.rs:147-160`, `src/procfs.rs:175-188`, `src/main.rs:19-25`
@@ -169,6 +196,9 @@ seqpacket sockets.
 
 **Expected:** decode cmdline with `String::from_utf8_lossy`, preserve full maps
 paths, and validate PIDs as numeric `u32` values before any filesystem access.
+
+**Partially addressed:** maps pathnames are no longer truncated. Cmdline UTF-8
+decoding and strict PID validation remain open.
 
 ## PL-012 — I/O unavailable reason is misleading
 
@@ -193,3 +223,8 @@ fallbacks and inconsistent totals.
 **Expected:** report timeout/error explicitly and either retry with a longer
 bounded deadline or mark the entire netlink sample incomplete. Do not silently
 mix a partial netlink sample with queue fallback without an indicator.
+
+**Implemented:** netlink returns explicit errors for timeout, early EOF,
+malformed/truncated responses, overruns, and kernel error replies. The bounded
+deadline is 250 ms per family; callers fall back instead of treating a partial
+map as complete.

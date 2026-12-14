@@ -1,4 +1,4 @@
-use crate::collector::{capture_snapshot, Snapshot, View};
+use crate::collector::{capture_snapshot, capture_snapshot_with_sampler, Sampler, Snapshot, View};
 use crate::config::{
     color_code, C_BLUE, C_CYAN, C_GREEN, C_MAGENTA, C_RESET, C_YELLOW, MAX_SNAPSHOTS,
     OVERVIEW_PLOT_WIDTH,
@@ -10,7 +10,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use std::collections::VecDeque;
 use std::io::{self, Write};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn fix_raw_output() {
     // crossterm raw mode disables OPOST, so \n doesn't do \r\n.
@@ -217,15 +217,31 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
     let wr_plot = util::render_sparkline(&wr_vals);
 
     let rss_label = util::format_compact_size(snap.memory_pressure.rss_kb * 1024, None);
-    // Current rates are last delta
-    let cur_rx = rx_vals.last().copied().unwrap_or(0);
-    let cur_tx = tx_vals.last().copied().unwrap_or(0);
-    let cur_rd = rd_vals.last().copied().unwrap_or(0);
-    let cur_wr = wr_vals.last().copied().unwrap_or(0);
-    let rx_label = util::format_compact_size(cur_rx, Some("/s"));
-    let tx_label = util::format_compact_size(cur_tx, Some("/s"));
-    let rd_label = util::format_compact_size(cur_rd, Some("/s"));
-    let wr_label = util::format_compact_size(cur_wr, Some("/s"));
+    let cpu_label = if snap.basic.cpu_valid {
+        format!("{}.{:02}%", snap.basic.cpu_permyriad / 100, snap.basic.cpu_permyriad % 100)
+    } else {
+        "N/A".to_string()
+    };
+    let rx_label = if snap.network_brief.rates_valid {
+        util::format_compact_size(snap.network_brief.rx_bps, Some("/s"))
+    } else {
+        "N/A".to_string()
+    };
+    let tx_label = if snap.network_brief.rates_valid {
+        util::format_compact_size(snap.network_brief.tx_bps, Some("/s"))
+    } else {
+        "N/A".to_string()
+    };
+    let rd_label = if snap.io_stats.rates_valid {
+        util::format_compact_size(snap.io_stats.read_bps, Some("/s"))
+    } else {
+        "N/A".to_string()
+    };
+    let wr_label = if snap.io_stats.rates_valid {
+        util::format_compact_size(snap.io_stats.write_bps, Some("/s"))
+    } else {
+        "N/A".to_string()
+    };
 
     println!("{}TRENDS{}", color_code(C_CYAN), color_code(C_RESET));
     if cpu_vals.is_empty() {
@@ -233,11 +249,10 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
         println!();
     } else {
         println!(
-            "{}  CPU%     |{}|  {:>4}.{:02}%{}",
+            "{}  CPU%     |{}|  {}{}",
             color_code(C_CYAN),
             cpu_plot,
-            snap.basic.cpu_permyriad / 100,
-            snap.basic.cpu_permyriad % 100,
+            cpu_label,
             color_code(C_RESET)
         );
         println!();
@@ -437,13 +452,13 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
             color_code(C_RESET)
         );
         for t in sorted.iter().take(3) {
+            let name: String = t.name.chars().take(15).collect();
             println!(
-                "{}  {:<5}  {:<15}  {:>4}.{:02}   {}      {:>4}      {:>4}  {}{}",
+                "{}  {:<5}  {:<15}  {:>7}   {}      {:>4}      {:>4}  {}{}",
                 color_code(C_MAGENTA),
                 t.tid,
-                &t.name[..t.name.len().min(15)],
-                t.cpu_permyriad / 100,
-                t.cpu_permyriad % 100,
+                name,
+                render::format_cpu_value(t.cpu_valid, t.cpu_permyriad),
                 t.state,
                 t.priority,
                 t.nice,
@@ -468,29 +483,13 @@ fn collect_overview_series(ring: &RingBuffer) -> OverviewSeries {
     let start =
         if snaps.len() > OVERVIEW_PLOT_WIDTH { snaps.len() - OVERVIEW_PLOT_WIDTH } else { 0 };
 
-    let mut prev_rx: Option<u64> = None;
-    let mut prev_tx: Option<u64> = None;
-    let mut prev_rd: Option<u64> = None;
-    let mut prev_wr: Option<u64> = None;
-
     for snap in &snaps[start..] {
-        cpu.push(snap.basic.cpu_permyriad);
+        cpu.push(if snap.basic.cpu_valid { snap.basic.cpu_permyriad } else { 0 });
         rss.push(snap.memory_pressure.rss_kb);
-
-        let cur_rx = snap.network_brief.rx_bytes;
-        let cur_tx = snap.network_brief.tx_bytes;
-        let cur_rd = snap.io_stats.read_bytes;
-        let cur_wr = snap.io_stats.write_bytes;
-
-        rx_rate.push(prev_rx.map(|p| cur_rx.saturating_sub(p)).unwrap_or(0));
-        tx_rate.push(prev_tx.map(|p| cur_tx.saturating_sub(p)).unwrap_or(0));
-        rd_rate.push(prev_rd.map(|p| cur_rd.saturating_sub(p)).unwrap_or(0));
-        wr_rate.push(prev_wr.map(|p| cur_wr.saturating_sub(p)).unwrap_or(0));
-
-        prev_rx = Some(cur_rx);
-        prev_tx = Some(cur_tx);
-        prev_rd = Some(cur_rd);
-        prev_wr = Some(cur_wr);
+        rx_rate.push(if snap.network_brief.rates_valid { snap.network_brief.rx_bps } else { 0 });
+        tx_rate.push(if snap.network_brief.rates_valid { snap.network_brief.tx_bps } else { 0 });
+        rd_rate.push(if snap.io_stats.rates_valid { snap.io_stats.read_bps } else { 0 });
+        wr_rate.push(if snap.io_stats.rates_valid { snap.io_stats.write_bps } else { 0 });
     }
 
     (cpu, rss, rx_rate, tx_rate, rd_rate, wr_rate)
@@ -546,16 +545,25 @@ pub fn run_live() -> Result<()> {
     };
 
     let result = (|| -> Result<()> {
+        let mut sampler = Sampler::new();
         let mut capture_error: Option<String> = None;
+        let mut last_capture: Option<Instant> = None;
+        let mut force_capture = true;
+        let refresh = Duration::from_secs(1);
+
         loop {
-            if ring.browse_offset == 0 {
-                match capture_snapshot(&pid, view) {
+            if ring.browse_offset == 0
+                && (force_capture || last_capture.map_or(true, |last| last.elapsed() >= refresh))
+            {
+                match capture_snapshot_with_sampler(&pid, view, &mut sampler) {
                     Ok(snap) => {
                         ring.push(snap);
                         capture_error = None;
                     }
                     Err(e) => capture_error = Some(format!("{e:#}")),
                 }
+                last_capture = Some(Instant::now());
+                force_capture = false;
             }
 
             if let Some(current) = ring.get_by_offset(ring.browse_offset) {
@@ -567,8 +575,12 @@ pub fn run_live() -> Result<()> {
                 let _ = io::stdout().flush();
             }
 
-            // Poll for input with 1s timeout
-            if !event::poll(Duration::from_secs(1))? {
+            let timeout = if ring.browse_offset == 0 {
+                last_capture.map_or(refresh, |last| refresh.saturating_sub(last.elapsed()))
+            } else {
+                refresh
+            };
+            if !event::poll(timeout)? {
                 continue;
             }
 
@@ -582,22 +594,27 @@ pub fn run_live() -> Result<()> {
                 KeyCode::Char('1') => {
                     view = View::Memory;
                     ring.clear();
+                    force_capture = true;
                 }
                 KeyCode::Char('2') => {
                     view = View::Network;
                     ring.clear();
+                    force_capture = true;
                 }
                 KeyCode::Char('3') => {
                     view = View::Threads;
                     ring.clear();
+                    force_capture = true;
                 }
                 KeyCode::Char('4') => {
                     view = View::Io;
                     ring.clear();
+                    force_capture = true;
                 }
                 KeyCode::Char('5') => {
                     view = View::Overview;
                     ring.clear();
+                    force_capture = true;
                 }
                 KeyCode::Char('k') | KeyCode::Up => {
                     if ring.browse_offset + 1 < ring.len() {
@@ -611,17 +628,21 @@ pub fn run_live() -> Result<()> {
                 }
                 KeyCode::Char('f') => {
                     ring.browse_offset = 0;
+                    force_capture = true;
                 }
                 KeyCode::Char('0') => {
                     disable_raw_mode()?;
                     if let Some(new_pid) = prompt_for_pid() {
                         pid = new_pid;
+                        sampler = Sampler::new();
                     } else {
                         eprintln!("invalid PID");
                     }
                     enable_raw_mode()?;
                     fix_raw_output();
                     ring.clear();
+                    last_capture = None;
+                    force_capture = true;
                 }
                 KeyCode::Esc | KeyCode::Char('q') => break,
                 KeyCode::Char('c') if key_modifiers_ctrl(&ev) => break,

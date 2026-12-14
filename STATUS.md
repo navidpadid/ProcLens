@@ -9,20 +9,23 @@ The pure userspace Rust migration is functionally complete and validated.
 The kernel module, C CLI, C tests, Kbuild, QEMU harness, and devcontainer are
 removed. The Rust binary builds, all tests pass, clippy is clean with
 `-D warnings`, `cargo audit` is clean, and Docker E2E passes on real Linux.
-Post-migration accuracy gaps are tracked in `docs/KNOWN_ISSUES.md`; the passing
-test suite does not yet validate numeric correctness.
+Post-migration accuracy gaps are tracked in `docs/KNOWN_ISSUES.md`. Phase 1
+numeric-correctness work is implemented: sampled live CPU, IPv6 decoding,
+separate network counters/rates, ELF program-header layout, and strict netlink
+completion checks. Remaining findings stay tracked there.
 
 ## Completed
 
 - [x] Kernel module and C sources removed
 - [x] Procfs collectors: status, stat, maps, io, cmdline, task, fd, net
 - [x] Network collector (`src/net.rs`): fd inode → `/proc/net/*` join,
-      family/type/state/addresses, protocol counts, queue bytes, net_devices,
-      top_talkers
+      family/type/state/addresses, protocol counts, separate TCP/UDP queues,
+      inode-deduplicated lifetime TCP counters, net_devices, and top_talkers
 - [x] NETLINK_SOCK_DIAG (`src/netlink.rs`): lifetime TCP bytes/packets/
-      retransmits with procfs queue fallback
-- [x] ELF parser (`src/elf.rs`): exact `.bss` bounds via `goblin` with maps
-      fallback and PIE load-bias handling
+      retransmits with explicit timeout/error handling, same-netns validation,
+      and interface indices
+- [x] ELF parser (`src/elf.rs`): code/data/load bias from `PT_LOAD` headers and
+      exact `.bss` bounds via `goblin`
 - [x] Memory pressure, memory layout + visualization, I/O stats, threads
 - [x] Live dashboard: raw mode, 120-entry ring, 1s refresh, views 1-5,
       PID switch, history browse, follow, 32-sample sparklines, overview
@@ -33,16 +36,17 @@ test suite does not yet validate numeric correctness.
       userspace install/uninstall scripts
 - [x] Devbox, Makefile shim, Docker E2E with optional corporate CA bundle
 - [x] CI: build, fmt, clippy `-D warnings`, test, cargo-audit, Docker E2E
-- [x] Tests: 16 unit + 4 integration + 14 Docker E2E assertions
+- [x] Tests: 26 unit + 4 integration + 14 Docker E2E assertions
 - [x] Benchmark: `capture_snapshot` ~0.54ms (target <20ms)
 - [x] Docs: README, TECHNICAL, TESTING, CODE_QUALITY, SCRIPTS, RELEASE,
       copilot-instructions, update-docs-agent
 
 ## Next Steps
 
-1. **Address tracked accuracy gaps** — work through
-   `docs/KNOWN_ISSUES.md`, starting with CPU sampling, IPv6 decoding, network
-   metric semantics, and memory-layout identification.
+1. **Address remaining accuracy gaps** — Phase 1 CPU, IPv6, network metric,
+   rate, memory-layout, and netlink fixes are implemented; continue with the
+   open live-mode, timestamp, I/O error-reporting, and input-validation items
+   in `docs/KNOWN_ISSUES.md`.
 2. **Merge to `main`** — open a PR from `rust-userspace-migration`, review,
    and merge.
 3. **Cut the first userspace release** — apply a `release:minor` label (or

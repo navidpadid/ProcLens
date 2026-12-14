@@ -6,14 +6,14 @@ ProcLens is a pure userspace Rust application. It reads directly from standard L
 
 - `/proc/<pid>/status` — RSS, VSZ, swap, OOM score
 - `/proc/<pid>/stat` — CPU times, faults, thread count
-- `/proc/<pid>/maps` — memory layout (code, data, heap, stack)
+- `/proc/<pid>/maps` — complete memory mappings and pathnames
 - `/proc/<pid>/io` — I/O accounting (rchar, wchar, syscr, syscw, read/write bytes)
 - `/proc/<pid>/cmdline` — command line
 - `/proc/<pid>/task/` — thread enumeration
 - `/proc/<pid>/fd/` — open file descriptors / sockets
 - `/proc/<pid>/net/{tcp,tcp6,udp,udp6,unix}` — socket family, state, addresses, queues
-- `NETLINK_SOCK_DIAG` — lifetime TCP bytes/packets/retransmits
-- `/proc/<pid>/exe` — ELF `.bss` bounds via `goblin`
+- `NETLINK_SOCK_DIAG` — lifetime TCP bytes/packets/retransmits and interface indices
+- `/proc/<pid>/exe` — ELF program headers and `.bss` bounds via `goblin`
 
 No kernel module is required. No `insmod`/`rmmod`. No kernel headers at build time.
 
@@ -24,9 +24,9 @@ No kernel module is required. No `insmod`/`rmmod`. No kernel headers at build ti
 | `main.rs` | CLI entry, arg parsing via `clap` |
 | `collector.rs` | Snapshot assembly from all sources |
 | `procfs.rs` | `/proc` filesystem readers |
-| `net.rs` | Socket inode mapping, `/proc/net` parsing, and lifetime TCP counters |
+| `net.rs` | Socket inode mapping, `/proc/net` parsing, route lookup, and metric separation |
 | `netlink.rs` | Linux `NETLINK_SOCK_DIAG` TCP diagnostics |
-| `elf.rs` | Exact `.bss` bounds via `goblin` |
+| `elf.rs` | ELF program-header layout and exact `.bss` bounds via `goblin` |
 | `render.rs` | Output formatting and section filtering |
 | `live.rs` | Live dashboard with raw terminal mode |
 | `config.rs` | Proc root and color configuration |
@@ -36,12 +36,12 @@ No kernel module is required. No `insmod`/`rmmod`. No kernel headers at build ti
 
 | Field | Description | Source |
 |-------|-------------|--------|
-| **Code Section** | Executable region | `maps` r-xp with file |
-| **Data Section** | Writable file-backed | `maps` rw-p with file |
-| **BSS Section** | `.bss` section bounds | `goblin` on `/proc/pid/exe` (maps fallback) |
+| **Code Section** | Executable `PT_LOAD` segment | ELF program headers |
+| **Data Section** | Writable `PT_LOAD` file range | ELF program headers |
+| **BSS Section** | `.bss` section bounds | `goblin` on `/proc/pid/exe` |
 | **Heap Section** | Dynamic allocation | `maps` [heap] |
 | **Stack** | Stack region | `maps` [stack] |
-| **ELF Base** | First executable mapping | Lowest r-xp address |
+| **ELF Base** | Load bias plus first `PT_LOAD` address | ELF program headers |
 
 ## Memory Pressure Statistics
 
@@ -55,6 +55,12 @@ No kernel module is required. No `insmod`/`rmmod`. No kernel headers at build ti
 | **Swap Usage** | Swapped pages | `status` VmSwap |
 | **Page Faults** | Major/minor faults | `stat` minflt/majflt |
 | **OOM Score Adj** | OOM killer adjustment | `oom_score_adj` |
+
+## CPU Usage
+
+One-shot mode reports a lifetime average derived from process/thread CPU ticks
+and process start time. Live mode uses consecutive tick snapshots divided by a
+monotonic elapsed interval; the first live sample is `N/A`.
 
 ## I/O Stats
 
@@ -75,10 +81,12 @@ If `CONFIG_TASK_XACCT` is disabled, shows `status: unavailable`.
 |-------|-------------|--------|
 | **sockets_total** | Total socket FDs | `fd/` scan |
 | **tcp/udp/unix** | Socket counts by protocol | `/proc/net/*` inode join |
-| **rx/tx bytes/packets** | TCP lifetime counters, UDP queues | `NETLINK_SOCK_DIAG`, `/proc/net/*` fallback |
+| **rx/tx bytes/packets** | TCP lifetime counters only | `NETLINK_SOCK_DIAG` |
+| **tcp_queue_bytes** | TCP queue occupancy | `/proc/net/*` |
+| **udp_queue_bytes** | UDP queue occupancy | `/proc/net/*` |
 | **tcp_retransmits** | Lifetime retransmitted segments | `NETLINK_SOCK_DIAG` |
-| **top_talkers** | Top sockets by bytes | Socket counters |
-| **net_devices** | Loopback vs external sockets | Local address heuristic |
+| **top_talkers** | Top TCP sockets by lifetime bytes | Socket counters |
+| **net_devices** | Socket interface index, route lookup, or `unknown` | `inet_diag_msg.idiag_if`, `/proc/<pid>/net/*_route` |
 
 ## Thread Information
 
@@ -86,7 +94,8 @@ Enumerated via `/proc/<pid>/task/`. Each thread shows TID, name, CPU%, state, pr
 
 ## Limitations
 
-- BSS falls back to the maps gap between data and heap when `/proc/<pid>/exe` is unreadable or not ELF
-- Heap only shows `[heap]` region, not mmap-based allocations
-- Lifetime TCP counters require `NETLINK_SOCK_DIAG`; when netlink is unavailable, TCP falls back to procfs queue bytes and UDP remains queue-based
+- ELF-derived regions show `unavailable` when `/proc/<pid>/exe` is unreadable, not ELF, or lacks matching program headers
+- Heap only shows the `[heap]` region, not mmap-based allocations
+- Lifetime TCP counters require a complete same-network-namespace `NETLINK_SOCK_DIAG` dump; otherwise queue occupancy is shown separately
+- UDP interface association uses target route-table lookup and is reported as `unknown` when no safe route exists
 - `drops` remains `0` because per-socket `sk_drops` is not exposed by the current procfs/netlink fields
