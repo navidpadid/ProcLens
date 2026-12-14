@@ -9,6 +9,8 @@ The pure userspace Rust migration is functionally complete and validated.
 The kernel module, C CLI, C tests, Kbuild, QEMU harness, and devcontainer are
 removed. The Rust binary builds, all tests pass, clippy is clean with
 `-D warnings`, `cargo audit` is clean, and Docker E2E passes on real Linux.
+Post-migration accuracy gaps are tracked in `docs/KNOWN_ISSUES.md`; the passing
+test suite does not yet validate numeric correctness.
 
 ## Completed
 
@@ -38,11 +40,14 @@ removed. The Rust binary builds, all tests pass, clippy is clean with
 
 ## Next Steps
 
-1. **Merge to `main`** — open a PR from `rust-userspace-migration`, review,
-   and merge. This is the only blocking step.
-2. **Cut the first userspace release** — apply a `release:minor` label (or
+1. **Address tracked accuracy gaps** — work through
+   `docs/KNOWN_ISSUES.md`, starting with CPU sampling, IPv6 decoding, network
+   metric semantics, and memory-layout identification.
+2. **Merge to `main`** — open a PR from `rust-userspace-migration`, review,
+   and merge.
+3. **Cut the first userspace release** — apply a `release:minor` label (or
    manual dispatch) to produce `proclens-vX.Y.Z-linux.tar.gz`.
-3. **Release dry-run** — local packaging script validation is complete;
+4. **Release dry-run** — local packaging script validation is complete;
    optionally push a scratch tag and exercise workflow dispatch before the
    first real release.
 

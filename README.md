@@ -326,6 +326,7 @@ Unit tests for all pure helpers and procfs parsing.
 
 - [TESTING.md](docs/TESTING.md) - Unit tests and troubleshooting
 - [TECHNICAL.md](docs/TECHNICAL.md) - Kernel module details, memory layout, limitations
+- [KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md) - Tracked accuracy gaps and technical issues
 - [CODE_QUALITY.md](docs/CODE_QUALITY.md) - Static analysis, code formatting, best practices
 - [SCRIPTS.md](docs/SCRIPTS.md) - Devbox and automation scripts
 - [RELEASE.md](docs/RELEASE.md) - Version release process and guidelines
