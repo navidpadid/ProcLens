@@ -39,7 +39,7 @@ pub fn print_process_info(snap: &Snapshot) {
             "{}Command line:{}   {}",
             color_code(C_YELLOW),
             color_code(C_RESET),
-            snap.basic.cmdline
+            util::terminal_safe(&snap.basic.cmdline)
         );
     }
     print_det_content(snap);
@@ -87,7 +87,10 @@ fn print_memory_pressure(snap: &Snapshot) {
     println!("    - Major:       {}", mp.major_faults);
     println!("    - Minor:       {}", mp.minor_faults);
     println!("    - Total:       {}", mp.major_faults + mp.minor_faults);
-    println!("  OOM Score Adj:   {}", mp.oom_score_adj);
+    match mp.oom_score_adj {
+        Some(value) => println!("  OOM Score Adj:   {}", value),
+        None => println!("  OOM Score Adj:   unavailable"),
+    }
     println!("-----------------------------------------------------------------");
 }
 
@@ -181,8 +184,11 @@ fn print_network(snap: &Snapshot) {
     if nb.net_devices.is_empty() {
         println!("net_devices: none");
     } else {
-        let devs: Vec<String> =
-            nb.net_devices.iter().map(|(n, c)| format!("{}={}", n, c)).collect();
+        let devs: Vec<String> = nb
+            .net_devices
+            .iter()
+            .map(|(n, c)| format!("{}={}", util::terminal_safe(n), c))
+            .collect();
         println!("net_devices: {}", devs.join(" "));
     }
     println!("top_talkers (TCP lifetime):");
@@ -192,7 +198,13 @@ fn print_network(snap: &Snapshot) {
         for t in &nb.top_talkers {
             println!(
                 "  #{} FD {} Proto: {:<5} Family: {:<10} RX bytes={} TX bytes={} Total bytes={}",
-                t.rank, t.fd, t.proto, t.family, t.rx_bytes, t.tx_bytes, t.total_bytes
+                t.rank,
+                t.fd,
+                util::terminal_safe(&t.proto),
+                util::terminal_safe(&t.family),
+                t.rx_bytes,
+                t.tx_bytes,
+                t.total_bytes
             );
         }
     }
@@ -206,9 +218,15 @@ fn print_sockets(snap: &Snapshot) {
         println!("  No open sockets");
     } else {
         for s in &snap.sockets {
+            let family = util::terminal_safe(&s.family);
+            let sock_type = util::terminal_safe(&s.sock_type);
+            let state = util::terminal_safe(&s.state);
+            let proto = util::terminal_safe(&s.proto);
+            let local = util::terminal_safe(&s.local);
+            let remote = util::terminal_safe(&s.remote);
             println!(
                 "  [FD {}] Family: {:<10} Type: {:<8} State: {:<12} Proto: {:<5}",
-                s.fd, s.family, s.sock_type, s.state, s.proto
+                s.fd, family, sock_type, state, proto
             );
             match s.traffic_source {
                 crate::collector::TrafficSource::TcpLifetime => {
@@ -231,7 +249,7 @@ fn print_sockets(snap: &Snapshot) {
                     }
                 }
             }
-            println!("          Local:  {}  Remote: {}", s.local, s.remote);
+            println!("          Local:  {}  Remote: {}", local, remote);
         }
     }
     println!("-----------------------------------------------------------------");
@@ -291,7 +309,9 @@ fn print_threads(snap: &Snapshot) {
     println!("TID    NAME             CPU(%)   STATE  PRIORITY  NICE  CPU_AFFINITY");
     println!("-----  ---------------  -------  -----  --------  ----  ----------------");
     for t in &snap.threads {
-        let name: String = t.name.chars().take(15).collect();
+        let short_name: String = t.name.chars().take(15).collect();
+        let name = util::terminal_safe(&short_name);
+        let affinity = util::terminal_safe(&t.affinity);
         println!(
             "{:<5}  {:<15}  {:>7}   {}      {:>4}      {:>4}  {}",
             t.tid,
@@ -300,7 +320,7 @@ fn print_threads(snap: &Snapshot) {
             t.state,
             t.priority,
             t.nice,
-            t.affinity
+            affinity
         );
     }
     println!("-----------------------------------------------------------------");
@@ -313,7 +333,7 @@ fn print_threads(snap: &Snapshot) {
 // ── Live helpers ──
 pub fn print_det_preamble(snap: &Snapshot) {
     println!("Process ID:      {}", snap.basic.pid);
-    println!("Name:            {}", snap.basic.comm);
+    println!("Name:            {}", util::terminal_safe(&snap.basic.comm));
     if !snap.basic.cpu_valid {
         println!("CPU Usage:       N/A");
     } else if snap.basic.cpu_lifetime_average {

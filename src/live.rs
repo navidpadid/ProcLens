@@ -13,13 +13,16 @@ use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
 fn fix_raw_output() {
-    // crossterm raw mode disables OPOST, so \n doesn't do \r\n.
-    // Re-enable OPOST so println! works correctly.
+    // crossterm raw mode uses /dev/tty (stdin can be a pipe), so repair the same tty.
+    use std::os::unix::io::AsRawFd;
+
+    let tty = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty").ok();
+    let fd = tty.as_ref().map(|file| file.as_raw_fd()).unwrap_or(libc::STDOUT_FILENO);
     unsafe {
         let mut termios: libc::termios = std::mem::zeroed();
-        if libc::tcgetattr(libc::STDIN_FILENO, &mut termios) == 0 {
+        if libc::tcgetattr(fd, &mut termios) == 0 {
             termios.c_oflag |= libc::OPOST;
-            libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &termios);
+            libc::tcsetattr(fd, libc::TCSANOW, &termios);
         }
     }
 }
@@ -168,7 +171,7 @@ fn print_live_error(pid: &str, view: View, error: &str) {
     );
     println!("PID: {pid}");
     println!("Current section: {}", view.name());
-    println!("capture error: {error}");
+    println!("capture error: {}", util::terminal_safe(error));
     println!("Commands: 1/2/3/4/5 switch view, 0 change PID, Ctrl+C exit");
 }
 
@@ -187,7 +190,7 @@ fn print_live_snapshot(snap: &Snapshot, ring: &RingBuffer) {
             "{}Command line:{}   {}",
             color_code(C_YELLOW),
             color_code(C_RESET),
-            snap.basic.cmdline
+            util::terminal_safe(&snap.basic.cmdline)
         );
     }
     render::print_det_preamble(snap);
@@ -403,8 +406,8 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
                 color_code(C_MAGENTA),
                 t.rank,
                 t.fd,
-                t.proto,
-                t.family,
+                util::terminal_safe(&t.proto),
+                util::terminal_safe(&t.family),
                 t.rx_bytes,
                 t.tx_bytes,
                 t.total_bytes,
@@ -473,7 +476,9 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
             color_code(C_RESET)
         );
         for t in sorted.iter().take(3) {
-            let name: String = t.name.chars().take(15).collect();
+            let short_name: String = t.name.chars().take(15).collect();
+            let name = util::terminal_safe(&short_name);
+            let affinity = util::terminal_safe(&t.affinity);
             println!(
                 "{}  {:<5}  {:<15}  {:>7}   {}      {:>4}      {:>4}  {}{}",
                 color_code(C_MAGENTA),
@@ -483,7 +488,7 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
                 t.state,
                 t.priority,
                 t.nice,
-                t.affinity,
+                affinity,
                 color_code(C_RESET)
             );
         }
@@ -500,7 +505,8 @@ fn collect_overview_series(ring: &RingBuffer) -> OverviewSeries {
     let mut rd_rate = Vec::new();
     let mut wr_rate = Vec::new();
 
-    let snaps: Vec<&Snapshot> = ring.buf.iter().collect();
+    let end = ring.len().saturating_sub(ring.browse_offset);
+    let snaps: Vec<&Snapshot> = ring.buf.iter().take(end).collect();
     let start =
         if snaps.len() > OVERVIEW_PLOT_WIDTH { snaps.len() - OVERVIEW_PLOT_WIDTH } else { 0 };
 
@@ -537,9 +543,13 @@ fn prompt_for_pid() -> Result<Option<String>, String> {
 }
 
 pub fn run_live() -> Result<()> {
+    let stdin_is_tty = crossterm::tty::IsTty::is_tty(&io::stdin());
     let mut pid = match prompt_for_pid() {
         Ok(Some(pid)) => pid,
         Ok(None) => {
+            if !stdin_is_tty {
+                return Err(anyhow!("no PID provided"));
+            }
             eprintln!("invalid input");
             return Ok(());
         }
@@ -662,7 +672,7 @@ pub fn run_live() -> Result<()> {
                             sampler = Sampler::new();
                         }
                         Ok(None) => eprintln!("invalid input"),
-                        Err(error) => eprintln!("error: {error}"),
+                        Err(error) => eprintln!("error: {}", util::terminal_safe(&error)),
                     }
                     enable_raw_mode()?;
                     fix_raw_output();
@@ -683,4 +693,52 @@ pub fn run_live() -> Result<()> {
 
 fn key_modifiers_ctrl(ev: &Event) -> bool {
     matches!(ev, Event::Key(KeyEvent { modifiers, .. }) if modifiers.contains(KeyModifiers::CONTROL))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot(rss_kb: u64, cpu_permyriad: u64) -> Snapshot {
+        Snapshot {
+            pid: "1".to_string(),
+            view: View::Overview,
+            captured_at: String::new(),
+            capture_finished_at: String::new(),
+            basic: crate::collector::BasicInfo {
+                cpu_permyriad,
+                cpu_valid: true,
+                ..Default::default()
+            },
+            memory_pressure: crate::collector::MemoryPressure { rss_kb, ..Default::default() },
+            memory_layout: Default::default(),
+            network_brief: Default::default(),
+            sockets: Vec::new(),
+            io_stats: Default::default(),
+            threads: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn overview_history_stops_at_selected_snapshot() {
+        let mut ring = RingBuffer::new();
+        ring.push(snapshot(100, 1_000));
+        ring.push(snapshot(200, 2_000));
+        ring.push(snapshot(300, 3_000));
+
+        ring.browse_offset = 2;
+        let series = collect_overview_series(&ring);
+        assert_eq!(series.0, vec![1_000]);
+        assert_eq!(series.1, vec![100]);
+
+        ring.browse_offset = 1;
+        let series = collect_overview_series(&ring);
+        assert_eq!(series.0, vec![1_000, 2_000]);
+        assert_eq!(series.1, vec![100, 200]);
+
+        ring.browse_offset = 0;
+        let series = collect_overview_series(&ring);
+        assert_eq!(series.0, vec![1_000, 2_000, 3_000]);
+        assert_eq!(series.1, vec![100, 200, 300]);
+    }
 }

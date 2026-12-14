@@ -16,10 +16,32 @@ pub fn thread_state_char_from_str(s: &str) -> char {
         "T" => 'T',
         "t" => 't',
         "Z" => 'Z',
-        "X" => 'X',
-        "I" => 'S',
+        "X" | "x" => 'X',
+        "I" => 'I',
+        "K" => 'K',
+        "N" => 'N',
+        "P" => 'P',
+        "W" => 'W',
         _ => '?',
     }
+}
+
+pub fn terminal_safe(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{1b}' => out.push_str("\\u{1b}"),
+            c if c.is_control() => {
+                use std::fmt::Write;
+                let _ = write!(out, "\\u{{{:x}}}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 pub fn format_size_with_unit(size: u64) -> String {
@@ -180,5 +202,18 @@ mod tests {
         assert_eq!(format_compact_size(512, None), "512 B");
         assert_eq!(format_compact_size(2048, None), "2 KB");
         assert_eq!(format_compact_size(1024, Some("/s")), "1 KB/s");
+    }
+    #[test]
+    fn test_terminal_safe() {
+        assert_eq!(terminal_safe("plain café"), "plain café");
+        assert_eq!(terminal_safe("a\nb\tc\r"), "a\\nb\\tc\\r");
+        assert_eq!(terminal_safe("\u{1b}[2J"), "\\u{1b}[2J");
+        assert_eq!(terminal_safe("\u{7f}"), "\\u{7f}");
+    }
+    #[test]
+    fn test_thread_states_preserve_linux_values() {
+        for state in ['I', 'K', 'N', 'P', 'W'] {
+            assert_eq!(thread_state_char_from_str(&state.to_string()), state);
+        }
     }
 }

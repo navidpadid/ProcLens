@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use crate::config::proc_root;
 
 fn read_file(path: &PathBuf) -> Result<String> {
-    std::fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))
+    let bytes =
+        std::fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn proc_file(pid: &str, name: &str) -> PathBuf {
@@ -86,8 +88,8 @@ pub fn read_stat(pid: &str) -> Result<Stat> {
     // format: pid (comm) state ppid ...
     let lparen = content.find('(').context("no '(' in stat")?;
     let rparen = content.rfind(')').context("no ')' in stat")?;
-    let comm = content[lparen + 1..rparen].to_string();
-    let rest = content[rparen + 2..].trim(); // skip ") "
+    let comm = content.get(lparen + 1..rparen).context("invalid comm in stat")?.to_string();
+    let rest = content.get(rparen + 1..).unwrap_or("").trim();
     let fields: Vec<&str> = rest.split_whitespace().collect();
     // fields[0]=state, [7]=minflt, [9]=majflt, [11]=utime, [12]=stime, [17]=num_threads, [19]=starttime
     // indices relative to after comm
@@ -146,8 +148,29 @@ pub fn read_io(pid: &str) -> IoStats {
     for line in content.lines() {
         let mut parts = line.splitn(2, ':');
         let key = parts.next().unwrap_or("").trim();
+        if !matches!(
+            key,
+            "rchar"
+                | "wchar"
+                | "syscr"
+                | "syscw"
+                | "read_bytes"
+                | "write_bytes"
+                | "cancelled_write_bytes"
+        ) {
+            continue;
+        }
         let val = parts.next().unwrap_or("").trim();
-        let value: u64 = val.parse().unwrap_or(0);
+        let value: u64 = match val.parse() {
+            Ok(value) => value,
+            Err(_) => {
+                return IoStats {
+                    available: false,
+                    error: Some(IoReadError::InvalidData),
+                    ..Default::default()
+                }
+            }
+        };
         match key {
             "rchar" => {
                 io.rchar = value;
@@ -250,9 +273,9 @@ pub fn read_maps(pid: &str) -> Result<Vec<MapEntry>> {
 }
 
 // ── OOM Score Adj ──
-pub fn read_oom_score_adj(pid: &str) -> i32 {
+pub fn read_oom_score_adj(pid: &str) -> Option<i32> {
     let path = proc_file(pid, "oom_score_adj");
-    std::fs::read_to_string(&path).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0)
+    std::fs::read_to_string(&path).ok().and_then(|s| s.trim().parse().ok())
 }
 
 // ── Task PIDs ──
@@ -289,8 +312,8 @@ pub fn read_thread_stat(pid: &str, tid: &str) -> Result<ThreadStat> {
     let content = read_file(&path)?;
     let lparen = content.find('(').context("no '(' in thread stat")?;
     let rparen = content.rfind(')').context("no ')' in thread stat")?;
-    let comm = content[lparen + 1..rparen].to_string();
-    let rest = content[rparen + 2..].trim();
+    let comm = content.get(lparen + 1..rparen).context("invalid comm in thread stat")?.to_string();
+    let rest = content.get(rparen + 1..).unwrap_or("").trim();
     let fields: Vec<&str> = rest.split_whitespace().collect();
     let mut s = ThreadStat { comm, ..Default::default() };
     if fields.len() > 19 {
@@ -380,6 +403,31 @@ mod tests {
     }
 
     #[test]
+    fn test_read_stat_accepts_non_utf8_comm_and_rejects_bad_boundaries() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = setup_fake_proc(&[]);
+        std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
+        let mut stat = b"123 (".to_vec();
+        stat.extend_from_slice(b"\xffbad");
+        stat.extend_from_slice(b") S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20");
+        fs::create_dir_all(dir.path().join("123/task/123")).unwrap();
+        fs::write(dir.path().join("123/stat"), &stat).unwrap();
+        fs::write(dir.path().join("123/task/123/stat"), &stat).unwrap();
+
+        let main = read_stat("123").unwrap();
+        assert_eq!(main.comm, "\u{fffd}bad");
+        assert_eq!(main.state, 'S');
+        let thread = read_thread_stat("123", "123").unwrap();
+        assert_eq!(thread.comm, "\u{fffd}bad");
+
+        fs::write(dir.path().join("123/stat"), "123 (broken").unwrap();
+        assert!(read_stat("123").is_err());
+        fs::write(dir.path().join("123/stat"), ")(").unwrap();
+        assert!(read_stat("123").is_err());
+        std::env::remove_var("PROCLENS_PROC_DIR");
+    }
+
+    #[test]
     fn test_read_io_available() {
         let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
         let dir = setup_fake_proc(&[("123/io", "rchar: 1000\nwchar: 2000\nsyscr: 10\nsyscw: 20\nread_bytes: 4096\nwrite_bytes: 8192\ncancelled_write_bytes: 0\n")]);
@@ -411,6 +459,10 @@ mod tests {
         assert_eq!(io.error, Some(IoReadError::Unsupported));
         fs::write(dir.path().join("123/io"), "not an io file\n").unwrap();
         let io = read_io("123");
+        assert_eq!(io.error, Some(IoReadError::InvalidData));
+        fs::write(dir.path().join("123/io"), "rchar: nope\nwchar: 2\n").unwrap();
+        let io = read_io("123");
+        assert!(!io.available);
         assert_eq!(io.error, Some(IoReadError::InvalidData));
         std::env::remove_var("PROCLENS_PROC_DIR");
     }

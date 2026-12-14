@@ -163,8 +163,9 @@ proclens --version
 Manual install/run is still possible if needed:
 
 ```bash
-./proclens <PID>
-./proclens  # live dashboard
+./amd64/proclens <PID>  # x86_64
+./arm64/proclens <PID>  # aarch64
+./amd64/proclens        # live dashboard
 ```
 
 See `proclens --help` for usage.
@@ -300,12 +301,12 @@ ProcLens/
 - Low/High addresses show the memory address range of the process
 - Code, data, and ELF load bias come from ELF `PT_LOAD` headers; BSS bounds come from `.bss` via `goblin`. Regions that cannot be established are shown as `unavailable` rather than inferred from unrelated mappings.
 - **Open Sockets**: Shows file descriptor, socket family, type, state, protocol, addresses, and traffic stats for TCP/UDP sockets
-- Socket families: AF_INET (IPv4), AF_INET6 (IPv6), AF_UNIX (Unix domain), AF_NETLINK (Netlink)
+- Socket families: AF_INET (IPv4), AF_INET6 (IPv6), AF_UNIX (Unix domain); other socket FDs are reported as unknown
 - UDP traffic values are current queue occupancy. TCP traffic uses lifetime counters from `NETLINK_SOCK_DIAG` when available, with queue occupancy reported separately; socket counters are deduplicated by inode and labelled with their source.
 - **Top Talkers**: The `[network]` section includes up to three TCP sockets ranked by lifetime `RX + TX` bytes. `net_devices` uses the socket interface index when available, then the target namespace route table, and otherwise reports `unknown`.
 - **I/O Stats**: The `[io]` section includes syscall bytes/counters, storage bytes, derived average bytes per syscall, and `io_intensity` (`read_bytes + write_bytes`). All byte-count fields are displayed with human-readable units (B, KB, MB, GB).
 - If `/proc/<pid>/io` cannot be read, the I/O section prints `status: unavailable` with the specific reason (unsupported accounting, permissions, missing file, or invalid data) instead of guessing.
-- Thread STATE: R=Running, S=Sleeping, D=Uninterruptible, T=Stopped, t=Traced, Z=Zombie, X=Dead
+- Thread STATE: R=Running, S=Sleeping, D=Uninterruptible, T=Stopped, t=Traced, Z=Zombie, X=Dead, I=Idle, K=Wakekill, W=Waking, P=Parked, N=Nice
 - PRIORITY: Shown as nice value (-20 to 19, where lower is higher priority)
 - CPU_AFFINITY: Shows which CPUs the thread can run on
 
@@ -325,7 +326,7 @@ Unit tests for all pure helpers and procfs parsing.
 ## Documentation
 
 - [TESTING.md](docs/TESTING.md) - Unit tests and troubleshooting
-- [TECHNICAL.md](docs/TECHNICAL.md) - Kernel module details, memory layout, limitations
+- [TECHNICAL.md](docs/TECHNICAL.md) - Userspace data sources, memory layout, limitations
 - [KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md) - Tracked accuracy gaps and technical issues
 - [CODE_QUALITY.md](docs/CODE_QUALITY.md) - Static analysis, code formatting, best practices
 - [SCRIPTS.md](docs/SCRIPTS.md) - Devbox and automation scripts

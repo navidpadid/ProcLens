@@ -10,9 +10,10 @@ The kernel module, C CLI, C tests, Kbuild, QEMU harness, and devcontainer are
 removed. The Rust binary builds, all tests pass, clippy is clean with
 `-D warnings`, `cargo audit` is clean, and Docker E2E passes on real Linux.
 Post-migration accuracy gaps are tracked in `docs/KNOWN_ISSUES.md`. Phase 1
-numeric-correctness and Phase 2 robustness work are implemented. Live failures
-now surface correctly, input/UTF-8 handling is strict, snapshots distinguish
-start/end times, and I/O errors retain their actual cause.
+numeric-correctness, Phase 2 robustness, and Phase 3 final hardening work are
+implemented. Live failures surface correctly, input/UTF-8 and terminal output
+are hardened, snapshots distinguish start/end times, and I/O errors retain
+their actual cause.
 
 ## Completed
 
@@ -30,26 +31,25 @@ start/end times, and I/O errors retain their actual cause.
 - [x] Live dashboard: raw mode, 120-entry ring, 1s refresh, views 1-5,
       PID switch, history browse, follow, 32-sample sparklines, overview
 - [x] Terminal hardening: Drop guard, Ctrl+C modifier, q/Esc quit,
-      capture-error display, non-TTY fallback
+      capture-error display, non-TTY fallback, control-byte escaping,
+      `/dev/tty` output repair, and broken-pipe handling
 - [x] Version plumbing: `build.rs` injects `PROCLENS_VERSION`
 - [x] Release pipeline: binary-only `proclens-vX.Y.Z-linux.tar.gz` with
       userspace install/uninstall scripts
 - [x] Devbox, Makefile shim, Docker E2E with optional corporate CA bundle
 - [x] CI: build, fmt, clippy `-D warnings`, test, cargo-audit, Docker E2E
-- [x] Tests: 29 unit + 6 integration + 14 Docker E2E assertions
-- [x] Benchmark: `capture_snapshot` ~0.54ms (target <20ms)
+- [x] Tests: 35 unit + 9 integration + 14 Docker E2E assertions
+- [x] Benchmark: `capture_snapshot` ~0.08ms (target <20ms)
 - [x] Docs: README, TECHNICAL, TESTING, CODE_QUALITY, SCRIPTS, RELEASE,
       copilot-instructions, update-docs-agent
 
 ## Next Steps
 
-1. **Final hardening** — complete the remaining Phase 3/final review work and
-   confirm all documented accuracy gaps are resolved before merge/release.
-2. **Merge to `main`** — open a PR from `rust-userspace-migration`, review,
+1. **Merge to `main`** — open a PR from `rust-userspace-migration`, review,
    and merge.
-3. **Cut the first userspace release** — apply a `release:minor` label (or
+2. **Cut the first userspace release** — apply a `release:minor` label (or
    manual dispatch) to produce `proclens-vX.Y.Z-linux.tar.gz`.
-4. **Release dry-run** — local packaging script validation is complete;
+3. **Release dry-run** — local packaging script validation is complete;
    optionally push a scratch tag and exercise workflow dispatch before the
    first real release.
 

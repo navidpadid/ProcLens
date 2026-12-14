@@ -145,3 +145,50 @@ fn version_uses_cargo_version_by_default() {
         .success()
         .stdout(predicate::str::contains(env!("CARGO_PKG_VERSION")));
 }
+
+#[test]
+fn non_tty_live_without_pid_fails() {
+    let proc = fake_proc();
+    for input in ["", "\n"] {
+        Command::cargo_bin("proclens")
+            .unwrap()
+            .env("PROCLENS_PROC_DIR", proc.path())
+            .write_stdin(input)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("no PID provided"));
+    }
+}
+
+#[test]
+fn process_controlled_text_cannot_inject_terminal_controls() {
+    let proc = fake_proc();
+    for name in ["123/stat", "123/task/123/stat"] {
+        let path = proc.path().join(name);
+        let stat = fs::read_to_string(&path).unwrap().replace("my proc", "\u{1b}[2Jevil");
+        fs::write(path, stat).unwrap();
+    }
+    fs::write(proc.path().join("123/cmdline"), b"/bin/evil\nINJECT\x1b[31m\0").unwrap();
+
+    Command::cargo_bin("proclens")
+        .unwrap()
+        .env("PROCLENS_PROC_DIR", proc.path())
+        .arg("123")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\\u{1b}[2Jevil"))
+        .stdout(predicate::str::contains("\\nINJECT"))
+        .stdout(predicate::str::contains("\\u{1b}[31m"))
+        .stdout(predicate::str::contains("\u{1b}[").not());
+}
+
+#[test]
+fn invalid_pid_errors_escape_terminal_controls() {
+    Command::cargo_bin("proclens")
+        .unwrap()
+        .arg("\u{1b}[2J")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("\\u{1b}[2J"))
+        .stderr(predicate::str::contains("\u{1b}[").not());
+}

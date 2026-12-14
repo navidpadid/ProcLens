@@ -61,7 +61,7 @@ pub struct MemoryPressure {
     pub swap_kb: u64,
     pub major_faults: u64,
     pub minor_faults: u64,
-    pub oom_score_adj: i32,
+    pub oom_score_adj: Option<i32>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -235,8 +235,11 @@ impl Sampler {
             }
         }
 
+        let membership_changed = self.network_initialized
+            && (current.len() != self.network.len()
+                || current.keys().any(|inode| !self.network.contains_key(inode)));
         self.network = current;
-        let valid = self.network_initialized && counters_valid;
+        let valid = self.network_initialized && counters_valid && !membership_changed;
         self.network_initialized = true;
         (valid, cap_u128(rx_total), cap_u128(tx_total))
     }
@@ -572,6 +575,26 @@ mod tests {
         let mut sampler = Sampler::new();
         assert_eq!(sampler.network_rates(std::slice::from_ref(&tcp)), (false, 0, 0));
         assert_eq!(sampler.network_rates(&[tcp]), (true, 0, 0));
+    }
+
+    #[test]
+    fn network_rates_are_invalid_when_tcp_membership_changes() {
+        let tcp = |inode, rx_bytes, tx_bytes| SocketInfo {
+            inode,
+            traffic_source: TrafficSource::TcpLifetime,
+            rx_bytes,
+            tx_bytes,
+            ..Default::default()
+        };
+
+        let mut sampler = Sampler::new();
+        assert!(!sampler.network_rates(&[tcp(1, 100, 200), tcp(2, 10, 20)]).0);
+        let changed = sampler.network_rates(&[tcp(1, 300, 400), tcp(3, 5, 6)]);
+        assert!(!changed.0);
+
+        let mut sampler = Sampler::new();
+        assert!(!sampler.network_rates(&[tcp(1, 100, 200), tcp(2, 10, 20)]).0);
+        assert!(!sampler.network_rates(&[tcp(1, 300, 400)]).0);
     }
 
     #[test]

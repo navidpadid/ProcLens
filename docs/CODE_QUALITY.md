@@ -57,4 +57,6 @@ GitHub Actions runs on every push/PR:
 - `cargo build --release` — build verification
 - `cargo fmt -- --check` — formatting
 - `cargo clippy --all-targets -- -D warnings` — linting (warnings are errors)
-- `cargo test` — unit tests
+- `cargo test` — unit and integration tests
+- `cargo audit` — RustSec advisory scan
+- Docker E2E — release-binary checks on Linux through `Dockerfile.e2e`/`e2e.sh`

@@ -2,7 +2,7 @@
 description: |
   Keeps ProcLens documentation synchronized with userspace/release changes.
   Triggered on pull request closure targeting main and manual dispatch. It analyzes diffs in src/,
-  e2e/, Makefile, and .github/workflows, then updates matching documentation while
+  e2e.sh, Makefile, and .github/workflows, then updates matching documentation while
   preserving the project's style and single-source-of-truth rules.
 
 on:

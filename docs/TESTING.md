@@ -69,10 +69,12 @@ sudo ./target/release/proclens 1
 
 ```
 [io]
-status: unavailable (CONFIG_TASK_XACCT disabled)
+status: unavailable (/proc/<pid>/io not found)
 ```
 
-The kernel was built without `CONFIG_TASK_XACCT`. I/O accounting is unavailable.
+The reason reflects the actual read failure: unsupported/empty I/O accounting,
+permission denied, missing file, invalid data, or another OS error. On kernels
+without task I/O accounting, the file is normally absent or empty.
 
 ## Integration Tests
 

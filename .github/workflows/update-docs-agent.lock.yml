@@ -20,9 +20,9 @@
 #
 # For more information: https://github.github.com/gh-aw/introduction/overview/
 #
-# Keeps ProcLens documentation synchronized with kernel/userspace/release changes.
+# Keeps ProcLens documentation synchronized with userspace/release changes.
 # Triggered on pull request closure targeting main and manual dispatch. It analyzes diffs in src/,
-# e2e/, Makefile, and .github/workflows, then updates matching documentation while
+# e2e.sh, Makefile, and .github/workflows, then updates matching documentation while
 # preserving the project's style and single-source-of-truth rules.
 #
 # gh-aw-metadata: {"schema_version":"v3","frontmatter_hash":"9d3188ffee9539719c776e2032526119687636c4838752fdc5ed13ce4289a584","compiler_version":"v0.65.4","strict":true,"agent_id":"copilot"}
@@ -971,7 +971,7 @@ jobs:
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         env:
           WORKFLOW_NAME: "Update ProcLens Docs"
-          WORKFLOW_DESCRIPTION: "Keeps ProcLens documentation synchronized with kernel/userspace/release changes.\nTriggered on pull request closure targeting main and manual dispatch. It analyzes diffs in src/,\ne2e/, Makefile, and .github/workflows, then updates matching documentation while\npreserving the project's style and single-source-of-truth rules."
+          WORKFLOW_DESCRIPTION: "Keeps ProcLens documentation synchronized with userspace/release changes.\nTriggered on pull request closure targeting main and manual dispatch. It analyzes diffs in src/,\ne2e.sh, Makefile, and .github/workflows, then updates matching documentation while\npreserving the project's style and single-source-of-truth rules."
           HAS_PATCH: ${{ needs.agent.outputs.has_patch }}
         with:
           script: |

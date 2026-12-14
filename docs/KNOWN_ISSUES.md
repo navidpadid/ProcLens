@@ -77,7 +77,9 @@ Do not present the sum as total process network traffic.
 
 **Implemented:** lifetime TCP counters, TCP queues, and UDP queues are separate
 fields. Socket statistics are deduplicated by inode; top talkers use lifetime
-TCP counters only, and renderers expose the source of each value.
+TCP counters only, and renderers expose the source of each value. Rate validity
+is cleared when TCP inode membership changes between samples so short-lived
+sockets cannot silently underreport traffic.
 
 ## PL-004 — Overview rates are not per-second rates
 
@@ -206,9 +208,11 @@ seqpacket sockets.
 **Expected:** decode cmdline with `String::from_utf8_lossy`, preserve full maps
 paths, and validate PIDs as numeric `u32` values before any filesystem access.
 
-**Implemented:** maps pathnames are preserved, cmdline uses lossy UTF-8
-decoding, and CLI/live PID inputs are validated as numeric `u32` values before
-filesystem access.
+**Implemented:** maps pathnames are preserved, proc text is read as bytes with
+lossy UTF-8 decoding (including arbitrary process/thread names), malformed
+`stat` boundaries return errors instead of panicking, and CLI/live PID inputs
+are validated as numeric `u32` values before filesystem access. Process- and
+kernel-controlled text is escaped for control bytes before terminal rendering.
 
 ## PL-012 — I/O unavailable reason is misleading
 
@@ -223,7 +227,8 @@ accounting from permission/not-found/transient failures.
 
 **Implemented:** I/O reads retain an error category (unsupported, invalid data,
 permission denied, not found, or another OS error); rendering reports that
-reason instead of blaming every failure on kernel configuration.
+reason instead of blaming every failure on kernel configuration. Malformed
+known numeric fields return `InvalidData` instead of becoming zero.
 
 ## PL-013 — Netlink collection can be silently partial
 
@@ -239,6 +244,15 @@ bounded deadline or mark the entire netlink sample incomplete. Do not silently
 mix a partial netlink sample with queue fallback without an indicator.
 
 **Implemented:** netlink returns explicit errors for timeout, early EOF,
-malformed/truncated responses, overruns, and kernel error replies. The bounded
-deadline is 250 ms per family; callers fall back instead of treating a partial
-map as complete.
+malformed/truncated responses, overruns, kernel error replies, and nonzero
+`NLMSG_DONE` status codes. The bounded deadline is 250 ms per family; callers
+fall back instead of treating a partial map as complete.
+
+## Additional final-hardening coverage
+
+- Live history plots now stop at the selected historical snapshot.
+- Non-interactive live mode with no PID supplied exits nonzero.
+- Terminal output repair uses the same `/dev/tty` descriptor as crossterm.
+- OOM adjustment, ELF page alignment, Linux idle/parked thread states, and
+  broken-pipe exits are handled without false values, fixed-page assumptions,
+  misleading states, or Rust panics.

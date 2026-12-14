@@ -4,7 +4,6 @@ CARGO ?= cargo
 BUILD_DIR := build
 SRC_DIR := src
 PROCLENS_VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
-export PROCLENS_VERSION
 
 .PHONY: all clean build install uninstall test help unit check format format-check clippy build-multithread run-multithread
 

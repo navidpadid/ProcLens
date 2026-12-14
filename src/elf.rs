@@ -18,7 +18,9 @@ pub struct ExecutableLayout {
 }
 
 fn page_start(value: u64) -> u64 {
-    value & !4095
+    let configured = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    let page_size = if configured > 0 { configured as u64 } else { 4096 };
+    value / page_size * page_size
 }
 
 fn normalize_path(value: &str) -> &str {

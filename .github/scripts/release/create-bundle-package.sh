@@ -22,6 +22,7 @@ mkdir -p "$pkg_dir/amd64" "$pkg_dir/arm64"
 
 cp dist/artifacts/binaries-amd64/proclens "$pkg_dir/amd64/"
 cp dist/artifacts/binaries-arm64/proclens "$pkg_dir/arm64/"
+cp LICENSE "$pkg_dir/LICENSE"
 chmod +x "$pkg_dir/amd64/proclens" "$pkg_dir/arm64/proclens"
 
 cat > "$pkg_dir/install.sh" << 'SCRIPT'
@@ -154,7 +155,7 @@ rm -f "$pkg_dir/README-QUICKSTART.md.bak"
 chmod +x "$pkg_dir/install.sh" "$pkg_dir/uninstall.sh"
 
 tar -czf "$archive_path" -C dist "$pkg_name"
-sha256sum "$archive_path" > "${archive_path}.sha256"
+(cd dist && sha256sum "${pkg_name}.tar.gz") > "${archive_path}.sha256"
 
 echo "archive_path=$archive_path" >> "$GITHUB_OUTPUT"
 echo "checksum_path=${archive_path}.sha256" >> "$GITHUB_OUTPUT"

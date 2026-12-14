@@ -1,5 +1,5 @@
 use clap::Parser;
-use proclens::{collector, config, live, render};
+use proclens::{collector, config, live, render, util};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -13,6 +13,11 @@ struct Args {
 }
 
 fn main() {
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+
     let args = Args::parse();
 
     // Handle --help / --version via clap automatically
@@ -20,7 +25,7 @@ fn main() {
         let pid = match config::parse_pid(&pid_str) {
             Ok(pid) => pid,
             Err(error) => {
-                eprintln!("error: {error}");
+                eprintln!("error: {}", util::terminal_safe(&error));
                 eprintln!("hint: pass a numeric PID such as 123");
                 std::process::exit(1);
             }
@@ -38,7 +43,8 @@ fn main() {
         match collector::capture_snapshot(&pid, collector::View::Overview) {
             Ok(snap) => render::print_process_info(&snap),
             Err(e) => {
-                eprintln!("error: failed to capture snapshot: {}", e);
+                let error = format!("{e:#}");
+                eprintln!("error: failed to capture snapshot: {}", util::terminal_safe(&error));
                 std::process::exit(1);
             }
         }
@@ -46,7 +52,8 @@ fn main() {
         // Live mode
         render::print_logo();
         if let Err(e) = live::run_live() {
-            eprintln!("error: {}", e);
+            let error = format!("{e:#}");
+            eprintln!("error: {}", util::terminal_safe(&error));
             std::process::exit(1);
         }
     }

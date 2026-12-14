@@ -41,7 +41,7 @@ mod imp {
     use std::time::{Duration, Instant};
 
     use netlink_packet_core::{
-        NetlinkHeader, NetlinkMessage, NetlinkPayload, NLM_F_DUMP, NLM_F_REQUEST,
+        DoneMessage, NetlinkHeader, NetlinkMessage, NetlinkPayload, NLM_F_DUMP, NLM_F_REQUEST,
     };
     use netlink_packet_sock_diag::inet::nlas::Nla;
     use netlink_packet_sock_diag::inet::{ExtensionFlags, InetRequest, SocketId, StateFlags};
@@ -64,6 +64,17 @@ mod imp {
                 current.dev() == target.dev() && current.ino() == target.ino()
             }
             _ => false,
+        }
+    }
+
+    fn finish_dump(
+        done: &DoneMessage,
+        stats: HashMap<u64, TcpDiagStats>,
+    ) -> io::Result<HashMap<u64, TcpDiagStats>> {
+        if done.code == 0 {
+            Ok(stats)
+        } else {
+            Err(io::Error::other(format!("netlink sock_diag dump failed with code {}", done.code)))
         }
     }
 
@@ -129,7 +140,7 @@ mod imp {
                             ));
                         }
                         match response.payload {
-                            NetlinkPayload::Done(_) => return Ok(stats),
+                            NetlinkPayload::Done(done) => return finish_dump(&done, stats),
                             NetlinkPayload::Error(error) => {
                                 return Err(io::Error::other(format!(
                                     "netlink sock_diag error: {error:?}"
@@ -181,6 +192,23 @@ mod imp {
         let ipv6 = dump_family(constants::AF_INET6)?;
         all.extend(ipv6);
         Ok(all)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn done_error_rejects_partial_results() {
+            let mut done = DoneMessage::default();
+            done.code = -12;
+            let mut stats = HashMap::new();
+            stats.insert(1, TcpDiagStats::default());
+            assert!(finish_dump(&done, stats).is_err());
+
+            done.code = 0;
+            assert!(finish_dump(&done, HashMap::new()).is_ok());
+        }
     }
 }
 
