@@ -140,7 +140,7 @@ flowchart LR
     Capture --> P4[procfs::read_io]
     Capture --> P5[procfs::read_cmdline]
     Capture --> N1[net::collect_sockets]
-    Capture --> E1[elf::elf_base + bss_range]
+    Capture --> E1[elf::elf_base + exact_bss_range]
     Capture --> T1[threads::thread_list]
     P1 & P2 & P3 & P4 & P5 & N1 & E1 & T1 --> Assemble[Snapshot struct]
     Assemble --> Render1[render::dispatch by View]
@@ -196,7 +196,7 @@ sequenceDiagram
     Netlink->>Netlink: fd_to_inode via /proc/1234/fd/*
     Netlink->>Netlink: query_diag via NETLINK_SOCK_DIAG
     Netlink-->>Collector: Vec SocketInfo + NetworkBrief
-    Collector->>ELF: elf_base + bss_range("1234")
+    Collector->>ELF: exact_bss_range(exe_link, maps)
     ELF-->>Collector: (elf_base, bss_start, bss_end)
     Collector->>ProcFS: thread_list("1234")
     ProcFS-->>Collector: Vec ThreadInfo
@@ -427,11 +427,11 @@ enum CollectError {
 - **API:**
   ```rust
   fn elf_base(pid: &str, maps: &[MapEntry]) -> Result<u64> // first r-xp or r--p
-  fn bss_range(pid: &str) -> Result<(u64,u64)>              // via goblin on /proc/<pid>/exe
+  fn exact_bss_range(exe_link: &Path, maps: &[MapEntry]) -> Option<(u64,u64)>
   fn heap_range(maps: &[MapEntry]) -> (u64,u64)             // [heap] entry or brk approximation
   fn stack_range(maps: &[MapEntry]) -> (u64,u64)            // [stack] entry
   ```
-- **Details:** `elf_base` = lowest `vm_start` among executable mappings (first `r-xp`). `bss_range` reads `/proc/<pid>/exe` (may fail `EACCES` → return `0,0` and note `BSS: unavailable (permission denied)`), parses ELF sections via `goblin`, finds `.bss` `sh_addr`/`sh_size` → `bss_start = sh_addr`, `bss_end = sh_addr + sh_size`. `heap_range` from `[heap]` maps line `addr_start-addr_end`; if absent, `0,0`. `stack_range` from `[stack]`. Visualization reuses `util::calculate_bar_width`/`generate_region_visualization` (50-char bar, proportional).
+- **Details:** `elf_base` = lowest `vm_start` among executable mappings (first `r-xp`). `exact_bss_range` reads `/proc/<pid>/exe` (may fail `EACCES` → return `0,0` and note `BSS: unavailable (permission denied)`), parses ELF sections via `goblin`, finds `.bss` `sh_addr`/`sh_size` → `bss_start = sh_addr`, `bss_end = sh_addr + sh_size`. `heap_range` from `[heap]` maps line `addr_start-addr_end`; if absent, `0,0`. `stack_range` from `[stack]`. Visualization reuses `util::calculate_bar_width`/`generate_region_visualization` (50-char bar, proportional).
 
 ### Component: Memory / I/O / Threads (`src/memory.rs`, `src/io.rs`, `src/threads.rs`)
 

@@ -71,6 +71,7 @@ pub fn generate_region_visualization(
 pub fn calculate_avg_bytes_per_syscall(total: u64, count: u64) -> u64 {
     total.checked_div(count).unwrap_or(0)
 }
+
 pub fn calculate_io_intensity(read: u64, write: u64) -> u64 {
     read + write
 }

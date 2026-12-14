@@ -53,12 +53,6 @@ pub fn exact_bss_range(exe_link: &Path, maps: &[MapEntry]) -> Option<(u64, u64)>
     parse_bss(&bytes, maps, &exe_path)
 }
 
-pub fn bss_range(pid: &str) -> Option<(u64, u64)> {
-    let maps = crate::procfs::read_maps(pid).ok()?;
-    let exe_link = crate::config::proc_root().join(pid).join("exe");
-    exact_bss_range(&exe_link, &maps)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
