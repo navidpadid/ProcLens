@@ -26,7 +26,7 @@ No kernel module is required. No `insmod`/`rmmod`. No kernel headers at build ti
 | `procfs.rs` | `/proc` filesystem readers |
 | `net.rs` | Socket inode mapping, `/proc/net` parsing, route lookup, and metric separation |
 | `netlink.rs` | Linux `NETLINK_SOCK_DIAG` TCP diagnostics |
-| `elf.rs` | ELF program-header layout and exact `.bss` bounds via `goblin` |
+| `elf.rs` | ELF section/program-header layout and exact `.bss` bounds via `goblin` |
 | `render.rs` | Output formatting and section filtering |
 | `live.rs` | Live dashboard with raw terminal mode |
 | `config.rs` | Proc root and color configuration |
@@ -36,8 +36,8 @@ No kernel module is required. No `insmod`/`rmmod`. No kernel headers at build ti
 
 | Field | Description | Source |
 |-------|-------------|--------|
-| **Code Section** | Executable `PT_LOAD` segment | ELF program headers |
-| **Data Section** | Writable `PT_LOAD` file range | ELF program headers |
+| **Code Section** | `.text` section; fallback aggregates executable `PT_LOAD` segments | ELF section/program headers |
+| **Data Section** | `.data` section; fallback aggregates writable `PT_LOAD` file ranges | ELF section/program headers |
 | **BSS Section** | `.bss` section bounds | `goblin` on `/proc/pid/exe` |
 | **Heap Section** | Dynamic allocation | `maps` [heap] |
 | **Stack** | Stack region | `maps` [stack] |
@@ -58,9 +58,13 @@ No kernel module is required. No `insmod`/`rmmod`. No kernel headers at build ti
 
 ## CPU Usage
 
-One-shot mode reports a lifetime average derived from process/thread CPU ticks
-and process start time. Live mode uses consecutive tick snapshots divided by a
-monotonic elapsed interval; the first live sample is `N/A`.
+One-shot mode reports a lifetime average derived from process/thread CPU ticks,
+process start time, and `/proc/uptime`. If uptime is unavailable or invalid,
+lifetime CPU is `N/A` rather than a fabricated percentage. Live mode uses
+consecutive tick snapshots divided by a monotonic elapsed interval; the first
+live sample is `N/A`. Thread count comes from `stat.num_threads`; when task
+enumeration fails, available fallback metadata is marked with validity flags
+and rendered as `N/A`.
 
 ## I/O Stats
 
@@ -73,7 +77,12 @@ monotonic elapsed interval; the first live sample is `N/A`.
 | **avg per syscall** | Average payload | rchar/syscr, wchar/syscw |
 | **io_intensity** | Total storage traffic | read_bytes + write_bytes |
 
-If `/proc/<pid>/io` is unavailable, output includes the read-error category rather than assuming `CONFIG_TASK_IO_ACCOUNTING` is disabled.
+All seven `io` fields are required for a complete sample. Missing or malformed
+fields produce an unavailable/invalid sample and suppress I/O rates instead of
+fabricating zeroes. If `/proc/<pid>/io` is unavailable, output includes the
+read-error category rather than assuming `CONFIG_TASK_IO_ACCOUNTING` is
+disabled. Aggregates such as I/O intensity and total faults saturate on
+overflow.
 
 ## Network Stats
 

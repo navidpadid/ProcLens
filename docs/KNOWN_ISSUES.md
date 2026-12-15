@@ -29,23 +29,23 @@ Status values: `Open`, `In progress`, `Fixed`, `Accepted limitation`.
 | PL-016 | Medium | Network | UDP/UDP6 drop counters are read but discarded | Fixed |
 | PL-017 | Medium | Network | UDP-only workloads report valid zero rates and mixed rates are presented as generic | Fixed |
 | PL-018 | Medium | Network | One non-UTF-8 Unix socket path discards the entire Unix socket table | Fixed |
-| PL-019 | Medium | Memory | ELF layout uses only the first executable and first writable `PT_LOAD` | Open |
+| PL-019 | Medium | Memory | ELF layout uses only the first executable and first writable `PT_LOAD` | Fixed |
 | PL-020 | Medium | Network | Queue values combine byte counts, connection counts, and kernel memory accounting | Fixed |
 | PL-021 | Medium | Netlink | An IPv6 dump failure discards successful IPv4 TCP statistics | Fixed |
 | PL-022 | Medium | Live rendering | Invalid samples are plotted as valid zero values | Fixed |
 | PL-023 | Medium | Live terminal | Signal termination bypasses the terminal restore guard | Fixed |
-| PL-024 | Low | Threads | Thread fallback fabricates count and thread metadata | Open |
+| PL-024 | Low | Threads | Thread fallback fabricates count and thread metadata | Fixed |
 | PL-025 | Low | Live mode | A cancelled or invalid PID change clears history | Fixed |
 | PL-026 | Low | Live input | Type-ahead can bypass the PID prompt and replay as view commands | Fixed |
 | PL-027 | Low | Live sampling | The first sample after history pause averages the whole paused interval | Fixed |
 | PL-028 | Low | Network | Unix listening sockets are reported as `UNCONNECTED` | Fixed |
 | PL-029 | Low | Network | IPv4-mapped IPv6 loopback addresses are classified as `unknown` | Fixed |
 | PL-030 | Low | Network | More than eight inferred network devices are silently omitted | Fixed |
-| PL-031 | Low | Memory | Kernel-escaped maps paths do not match executable paths containing newline | Open |
-| PL-032 | Low | Parsing | Truncated `stat` records are accepted as valid zero-valued samples | Open |
-| PL-033 | Low | CPU | An uptime read failure becomes zero and can produce impossible CPU percentages | Open |
-| PL-034 | Low | I/O | A partially parsed `/proc/<pid>/io` file is treated as complete | Open |
-| PL-035 | Low | Arithmetic | Unchecked additions can wrap or panic in debug builds | Open |
+| PL-031 | Low | Memory | Kernel-escaped maps paths do not match executable paths containing newline | Fixed |
+| PL-032 | Low | Parsing | Truncated `stat` records are accepted as valid zero-valued samples | Fixed |
+| PL-033 | Low | CPU | An uptime read failure becomes zero and can produce impossible CPU percentages | Fixed |
+| PL-034 | Low | I/O | A partially parsed `/proc/<pid>/io` file is treated as complete | Fixed |
+| PL-035 | Low | Arithmetic | Unchecked additions can wrap or panic in debug builds | Fixed |
 
 ## PL-001 — CPU metrics are lifetime averages
 
@@ -432,6 +432,19 @@ multi-load-segment test binary, not merely assert that values are nonzero. The
 malformed-record tests must fail closed as invalid/partial and must not change
 CPU, memory, fault, or I/O totals.
 
+**Completed:** 2026-12-15. ELF ranges now prefer `.text`/`.data` sections and
+fall back to all matching load segments; kernel-escaped maps paths are decoded
+for identity comparison; thread count comes from `stat.num_threads` with
+validity-aware fallback metadata; strict stat/IO completeness and optional
+uptime propagate failures; audited additions saturate. The multi-load fixture
+matches its `.text`/`.data`/`.bss` layout, and a real helper binary with
+newline, tab, and backslash in its executable path retained its ELF layout.
+The full suite now has 61 unit, 14 integration, and 4 PTY tests, including
+truncated stat, missing uptime, partial I/O, fallback-thread, and `u64::MAX`
+regressions. Stable, release, and MSRV 1.75 tests, fmt, clippy `-D warnings`,
+and 14/14 Docker E2E assertions passed; `cargo audit` has only the pre-existing
+`paste` warning. Benchmark is about 0.083 ms per capture.
+
 ### Phase 7 — Full verification and release readiness
 
 **Issues:** all issues above; no new scope.
@@ -569,7 +582,7 @@ characters.
 
 ## PL-019 — ELF code/data ranges use only the first matching load segment
 
-**Planned phase:** 6 · **Status:** Open
+**Phase:** 6 · **Status:** Fixed
 
 **File:** `src/elf.rs:62-75`
 
@@ -669,7 +682,7 @@ be restored. Repeat with `q`, `Esc`, `Ctrl+C`, stdout failure, and panic paths.
 
 ## PL-024 — Thread fallback fabricates count and metadata
 
-**Planned phase:** 6 · **Status:** Open
+**Phase:** 6 · **Status:** Fixed
 
 **Files:** `src/collector.rs:459-520`, `src/render.rs:327`
 
@@ -803,7 +816,7 @@ The preferred behavior is no silent loss of observed device names.
 
 ## PL-031 — Escaped maps paths break ELF matching
 
-**Planned phase:** 6 · **Status:** Open
+**Phase:** 6 · **Status:** Fixed
 
 **Files:** `src/procfs.rs:265`, `src/elf.rs:30-32`
 
@@ -823,7 +836,7 @@ the chosen decoder.
 
 ## PL-032 — Truncated `stat` records are accepted as zero-valued
 
-**Planned phase:** 6 · **Status:** Open
+**Phase:** 6 · **Status:** Fixed
 
 **File:** `src/procfs.rs:97-106`
 
@@ -841,7 +854,7 @@ priority, nice, or start time may reach process/thread output.
 
 ## PL-033 — Uptime failure yields impossible lifetime CPU percentages
 
-**Planned phase:** 6 · **Status:** Open
+**Phase:** 6 · **Status:** Fixed
 
 **Files:** `src/procfs.rs:348-352` and lifetime CPU calculation
 
@@ -858,7 +871,7 @@ normal path must still match independently calculated lifetime CPU.
 
 ## PL-034 — Partial `/proc/<pid>/io` is treated as complete
 
-**Planned phase:** 6 · **Status:** Open
+**Phase:** 6 · **Status:** Fixed
 
 **Files:** `src/procfs.rs:146-214`
 
@@ -877,7 +890,7 @@ works.
 
 ## PL-035 — Checked addition is missing in aggregate metrics
 
-**Planned phase:** 6 · **Status:** Open
+**Phase:** 6 · **Status:** Fixed
 
 **Files:** `src/util.rs:98-100`, `src/render.rs:89`, related aggregate helpers
 

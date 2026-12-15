@@ -18,6 +18,7 @@ pub struct Snapshot {
     pub sockets: Vec<SocketInfo>,
     pub io_stats: IoStats,
     pub threads: Vec<ThreadInfo>,
+    pub thread_count: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,8 +197,11 @@ pub struct ThreadInfo {
     pub cpu_lifetime_average: bool,
     pub state: char,
     pub priority: i32,
+    pub priority_valid: bool,
     pub nice: i32,
+    pub nice_valid: bool,
     pub affinity: String,
+    pub affinity_valid: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -422,14 +426,18 @@ fn capture_snapshot_inner(
     let clk = procfs::clk_tck().max(1);
     let uptime = procfs::read_uptime_secs();
     let total_ticks = stat.utime.saturating_add(stat.stime);
-    let lifetime = lifetime_cpu(stat.utime, stat.stime, stat.starttime, clk, uptime);
+    let lifetime =
+        uptime.map(|uptime| lifetime_cpu(stat.utime, stat.stime, stat.starttime, clk, uptime));
     let (cpu_permyriad, cpu_valid, cpu_lifetime_average) = match sampler.as_mut() {
         Some(sampler) => {
             let (value, valid) =
                 sample_cpu(&mut sampler.process_cpu, total_ticks, stat.starttime, clk);
-            (if valid { value } else { lifetime }, valid, false)
+            (if valid { value } else { lifetime.unwrap_or(0) }, valid, false)
         }
-        None => (lifetime, true, true),
+        None => match lifetime {
+            Some(lifetime) => (lifetime, true, true),
+            None => (0, false, false),
+        },
     };
 
     let basic = BasicInfo {
@@ -541,6 +549,7 @@ fn capture_snapshot_inner(
         network_brief,
         sockets,
         io_stats,
+        thread_count: stat.num_threads.max(threads.len() as u64),
         threads,
     })
 }
@@ -549,7 +558,7 @@ fn collect_threads(
     pid: &str,
     stat: &procfs::Stat,
     clk_tck: u64,
-    uptime: f64,
+    uptime: Option<f64>,
     mut sampler: Option<&mut Sampler>,
 ) -> Vec<ThreadInfo> {
     let tids = procfs::read_task_pids(pid);
@@ -562,8 +571,13 @@ fn collect_threads(
         };
         let tid_num = tid.parse().unwrap_or(0);
         seen_tids.push(tid_num);
-        let affinity = procfs::read_thread_affinity(pid, &tid);
+        let (affinity, affinity_valid) = match procfs::read_thread_affinity_opt(pid, &tid) {
+            Some(affinity) => (affinity, true),
+            None => ("none".to_string(), false),
+        };
         let total_ticks = ts.utime.saturating_add(ts.stime);
+        let lifetime =
+            uptime.map(|uptime| lifetime_cpu(ts.utime, ts.stime, ts.starttime, clk_tck, uptime));
         let (cpu_permyriad, cpu_valid, cpu_lifetime_average) = match sampler.as_mut() {
             Some(sampler) => {
                 let mut slot = sampler.thread_cpu.get(&tid_num).copied();
@@ -571,10 +585,12 @@ fn collect_threads(
                 if let Some(sample) = slot {
                     sampler.thread_cpu.insert(tid_num, sample);
                 }
-                let fallback = lifetime_cpu(ts.utime, ts.stime, ts.starttime, clk_tck, uptime);
-                (if valid { value } else { fallback }, valid, false)
+                (if valid { value } else { lifetime.unwrap_or(0) }, valid, false)
             }
-            None => (lifetime_cpu(ts.utime, ts.stime, ts.starttime, clk_tck, uptime), true, true),
+            None => match lifetime {
+                Some(lifetime) => (lifetime, true, true),
+                None => (0, false, false),
+            },
         };
 
         threads.push(ThreadInfo {
@@ -585,8 +601,11 @@ fn collect_threads(
             cpu_lifetime_average,
             state: util::thread_state_char_from_str(&ts.state.to_string()),
             priority: ts.priority,
+            priority_valid: true,
             nice: ts.nice,
+            nice_valid: true,
             affinity,
+            affinity_valid,
         });
     }
 
@@ -596,11 +615,14 @@ fn collect_threads(
 
     // Fallback: if no task dir, use main stat
     if threads.is_empty() {
+        let lifetime = uptime
+            .map(|uptime| lifetime_cpu(stat.utime, stat.stime, stat.starttime, clk_tck, uptime));
         let (cpu_permyriad, cpu_valid, cpu_lifetime_average) = match sampler.as_mut() {
             Some(_) => (0, false, false),
-            None => {
-                (lifetime_cpu(stat.utime, stat.stime, stat.starttime, clk_tck, uptime), true, true)
-            }
+            None => match lifetime {
+                Some(lifetime) => (lifetime, true, true),
+                None => (0, false, false),
+            },
         };
         threads.push(ThreadInfo {
             tid: pid.parse().unwrap_or(0),
@@ -610,8 +632,11 @@ fn collect_threads(
             cpu_lifetime_average,
             state: util::thread_state_char_from_str(&stat.state.to_string()),
             priority: 0,
+            priority_valid: false,
             nice: 0,
+            nice_valid: false,
             affinity: "none".to_string(),
+            affinity_valid: false,
         });
     }
     threads

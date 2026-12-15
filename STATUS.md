@@ -18,8 +18,9 @@ accuracy is also complete: UDP drops/rate scope, Unix byte parsing and listener
 state, queue/backlog/kernel-memory separation, partial netlink coverage,
 mapped IPv4 classification, and device-list truncation are fixed. The
 independent audit originally found 22 additional issues (`PL-014` through
-`PL-035`); 7 remain open (0 High, 1 Medium, 6 Low). The branch should not be
-considered release-ready until the remaining phases are complete.
+`PL-035`); all 22 are now fixed. The branch should not be
+considered release-ready until Phase 7 final verification and independent
+review are complete.
 
 ## Completed
 
@@ -47,12 +48,16 @@ considered release-ready until the remaining phases are complete.
       byte-safe Unix socket parsing, listener flags, queue/backlog/kernel-memory
       separation, per-family netlink coverage, mapped IPv4 classification, and
       uncapped observed device names
+- [x] Phase 6 robustness: section-aware multi-load ELF ranges, escaped maps
+      path identity, stat-based thread-count fallback with validity flags,
+      strict stat/IO records, optional uptime propagation, and saturating
+      aggregate arithmetic
 - [x] Version plumbing: `build.rs` injects `PROCLENS_VERSION`
 - [x] Release pipeline: binary-only `proclens-vX.Y.Z-linux.tar.gz` with
       userspace install/uninstall scripts
 - [x] Devbox, Makefile shim, Docker E2E with optional corporate CA bundle
 - [x] CI: build, fmt, clippy `-D warnings`, test, cargo-audit, Docker E2E
-- [x] Tests: 53 unit + 11 integration + 4 PTY + 14 Docker E2E assertions
+- [x] Tests: 61 unit + 14 integration + 4 PTY + 14 Docker E2E assertions
 - [x] Benchmark: `capture_snapshot` ~0.08ms (target <20ms)
 - [x] Docs: README, TECHNICAL, TESTING, CODE_QUALITY, SCRIPTS, RELEASE,
       copilot-instructions, update-docs-agent
@@ -69,9 +74,11 @@ considered release-ready until the remaining phases are complete.
    separation, per-family netlink coverage, mapped IPv4 classification, and
    uncapped devices are fixed (`PL-016`–`PL-018`, `PL-020`–`PL-021`,
    `PL-028`–`PL-030`).
-3. **Phase 6 — ELF/procfs robustness** — fix multi-segment ELF ranges, thread
-   fallback, escaped maps paths, truncated stat/partial I/O, uptime failure,
-   and overflow handling (`PL-019`, `PL-024`, `PL-031`–`PL-035`).
+3. **Phase 6 — complete (2026-12-15)** — multi-load ELF ranges, thread fallback,
+   escaped maps paths, strict stat/partial-I/O validation, optional uptime, and
+   saturating aggregate arithmetic are fixed (`PL-019`, `PL-024`,
+   `PL-031`–`PL-035`). Stable, release, and MSRV suites, clippy, benchmark,
+   and Docker E2E passed.
 4. **Phase 7 — full verification** — rerun the audit reproductions, MSRV/stable
    tests, clippy, audit, benchmark, Docker E2E, and a fresh independent
    review; update issue statuses before merging to `main`.

@@ -60,7 +60,8 @@ pub fn calculate_bar_width(region_size: u64, total_size: u64, bar_width: usize) 
     if total_size == 0 {
         return 0;
     }
-    let w = (region_size as usize * bar_width) / total_size as usize;
+    let w = ((region_size as u128 * bar_width as u128) / total_size as u128).min(usize::MAX as u128)
+        as usize;
     if region_size > 0 && w == 0 {
         1
     } else {
@@ -96,7 +97,11 @@ pub fn calculate_avg_bytes_per_syscall(total: u64, count: u64) -> u64 {
 }
 
 pub fn calculate_io_intensity(read: u64, write: u64) -> u64 {
-    read + write
+    read.saturating_add(write)
+}
+
+pub fn calculate_total_faults(major: u64, minor: u64) -> u64 {
+    major.saturating_add(minor)
 }
 
 pub fn socket_state_to_string(state: u8) -> &'static str {
@@ -215,6 +220,12 @@ mod tests {
         assert_eq!(format_compact_size(512, None), "512 B");
         assert_eq!(format_compact_size(2048, None), "2 KB");
         assert_eq!(format_compact_size(1024, Some("/s")), "1 KB/s");
+    }
+    #[test]
+    fn test_aggregates_saturate_instead_of_overflowing() {
+        assert_eq!(calculate_io_intensity(u64::MAX, 1), u64::MAX);
+        assert_eq!(calculate_total_faults(u64::MAX, 1), u64::MAX);
+        assert_eq!(calculate_total_faults(7, 5), 12);
     }
     #[test]
     fn test_terminal_safe() {

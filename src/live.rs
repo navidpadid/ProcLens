@@ -542,12 +542,7 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
 
     // Thread hotspots
     println!("{}THREAD HOTSPOTS{}", color_code(C_MAGENTA), color_code(C_RESET));
-    println!(
-        "{}Total threads: {}{}",
-        color_code(C_YELLOW),
-        snap.threads.len(),
-        color_code(C_RESET)
-    );
+    println!("{}Total threads: {}{}", color_code(C_YELLOW), snap.thread_count, color_code(C_RESET));
     if snap.threads.is_empty() {
         println!("  Top threads by CPU: unavailable");
     } else {
@@ -568,7 +563,11 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
         for t in sorted.iter().take(3) {
             let short_name: String = t.name.chars().take(15).collect();
             let name = util::terminal_safe(&short_name);
-            let affinity = util::terminal_safe(&t.affinity);
+            let priority =
+                if t.priority_valid { t.priority.to_string() } else { "N/A".to_string() };
+            let nice = if t.nice_valid { t.nice.to_string() } else { "N/A".to_string() };
+            let affinity =
+                if t.affinity_valid { util::terminal_safe(&t.affinity) } else { "N/A".to_string() };
             println!(
                 "{}  {:<5}  {:<15}  {:>7}   {}      {:>4}      {:>4}  {}{}",
                 color_code(C_MAGENTA),
@@ -576,8 +575,8 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
                 name,
                 render::format_cpu_value(t.cpu_valid, t.cpu_permyriad),
                 t.state,
-                t.priority,
-                t.nice,
+                priority,
+                nice,
                 affinity,
                 color_code(C_RESET)
             );
@@ -938,6 +937,7 @@ mod tests {
             sockets: Vec::new(),
             io_stats: Default::default(),
             threads: Vec::new(),
+            thread_count: 0,
         }
     }
 

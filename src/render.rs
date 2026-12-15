@@ -86,7 +86,10 @@ fn print_memory_pressure(snap: &Snapshot) {
     println!("  Page Faults:");
     println!("    - Major:       {}", mp.major_faults);
     println!("    - Minor:       {}", mp.minor_faults);
-    println!("    - Total:       {}", mp.major_faults + mp.minor_faults);
+    println!(
+        "    - Total:       {}",
+        util::calculate_total_faults(mp.major_faults, mp.minor_faults)
+    );
     match mp.oom_score_adj {
         Some(value) => println!("  OOM Score Adj:   {}", value),
         None => println!("  OOM Score Adj:   unavailable"),
@@ -331,20 +334,23 @@ fn print_threads(snap: &Snapshot) {
     for t in &snap.threads {
         let short_name: String = t.name.chars().take(15).collect();
         let name = util::terminal_safe(&short_name);
-        let affinity = util::terminal_safe(&t.affinity);
+        let priority = if t.priority_valid { t.priority.to_string() } else { "N/A".to_string() };
+        let nice = if t.nice_valid { t.nice.to_string() } else { "N/A".to_string() };
+        let affinity =
+            if t.affinity_valid { util::terminal_safe(&t.affinity) } else { "N/A".to_string() };
         println!(
             "{:<5}  {:<15}  {:>7}   {}      {:>4}      {:>4}  {}",
             t.tid,
             name,
             format_cpu_value(t.cpu_valid, t.cpu_permyriad),
             t.state,
-            t.priority,
-            t.nice,
+            priority,
+            nice,
             affinity
         );
     }
     println!("-----------------------------------------------------------------");
-    println!("Total threads: {}", snap.threads.len());
+    println!("Total threads: {}", snap.thread_count);
     if snap.basic.cpu_lifetime_average {
         println!("CPU values are lifetime averages.");
     }

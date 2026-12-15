@@ -245,3 +245,61 @@ fn unix_table_with_non_utf8_path_keeps_valid_listener() {
         .stdout(predicate::str::contains("/tmp/proclens-listener.sock"))
         .stdout(predicate::str::contains("State: LISTEN"));
 }
+
+fn set_num_threads(proc: &TempDir, count: u64) {
+    let path = proc.path().join("123/stat");
+    let stat = fs::read_to_string(&path).unwrap();
+    let rparen = stat.rfind(')').unwrap();
+    let mut fields: Vec<&str> = stat[rparen + 1..].split_whitespace().collect();
+    let count = count.to_string();
+    fields[17] = &count;
+    fs::write(&path, format!("{}) {}", &stat[..=rparen], fields.join(" "))).unwrap();
+}
+
+#[test]
+fn missing_task_directory_keeps_stat_thread_count_and_unknown_metadata() {
+    let proc = fake_proc();
+    set_num_threads(&proc, 4);
+    fs::remove_dir_all(proc.path().join("123/task")).unwrap();
+
+    Command::cargo_bin("proclens")
+        .unwrap()
+        .env("PROCLENS_PROC_DIR", proc.path())
+        .arg("123")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Total threads: 4"))
+        .stdout(predicate::str::contains("N/A"))
+        .stdout(predicate::str::contains("  0      0  none").not());
+}
+
+#[test]
+fn missing_uptime_marks_lifetime_cpu_unavailable() {
+    let proc = fake_proc();
+    fs::remove_file(proc.path().join("uptime")).unwrap();
+
+    Command::cargo_bin("proclens")
+        .unwrap()
+        .env("PROCLENS_PROC_DIR", proc.path())
+        .arg("123")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("CPU Usage:       N/A"))
+        .stdout(predicate::str::contains("CPU Usage (lifetime avg)").not());
+}
+
+#[test]
+fn partial_io_record_is_unavailable_instead_of_zero_filled() {
+    let proc = fake_proc();
+    write(&proc.path().join("123/io"), "rchar: 1000\n");
+
+    Command::cargo_bin("proclens")
+        .unwrap()
+        .env("PROCLENS_PROC_DIR", proc.path())
+        .arg("123")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("status: unavailable"))
+        .stdout(predicate::str::contains("invalid /proc/<pid>/io contents"))
+        .stdout(predicate::str::contains("io_intensity").not());
+}

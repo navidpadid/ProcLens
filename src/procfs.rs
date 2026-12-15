@@ -81,6 +81,16 @@ pub struct Stat {
     pub starttime: u64,
 }
 
+fn parse_stat_field<T>(fields: &[&str], index: usize, name: &str) -> Result<T>
+where
+    T: std::str::FromStr,
+{
+    fields
+        .get(index)
+        .and_then(|value| value.parse::<T>().ok())
+        .with_context(|| format!("invalid {name} in stat"))
+}
+
 pub fn read_stat(pid: &str) -> Result<Stat> {
     let path = proc_file(pid, "stat");
     let content = read_file(&path)?;
@@ -91,19 +101,19 @@ pub fn read_stat(pid: &str) -> Result<Stat> {
     let comm = content.get(lparen + 1..rparen).context("invalid comm in stat")?.to_string();
     let rest = content.get(rparen + 1..).unwrap_or("").trim();
     let fields: Vec<&str> = rest.split_whitespace().collect();
-    // fields[0]=state, [7]=minflt, [9]=majflt, [11]=utime, [12]=stime, [17]=num_threads, [19]=starttime
-    // indices relative to after comm
-    let mut s = Stat { comm, ..Default::default() };
-    if fields.len() > 19 {
-        s.state = fields[0].chars().next().unwrap_or('?');
-        s.minflt = fields[7].parse().unwrap_or(0);
-        s.majflt = fields[9].parse().unwrap_or(0);
-        s.utime = fields[11].parse().unwrap_or(0);
-        s.stime = fields[12].parse().unwrap_or(0);
-        s.num_threads = fields[17].parse().unwrap_or(0);
-        s.starttime = fields[19].parse().unwrap_or(0);
+    if fields.len() < 20 {
+        anyhow::bail!("truncated stat record");
     }
-    Ok(s)
+    Ok(Stat {
+        comm,
+        state: fields[0].chars().next().context("missing state in stat")?,
+        minflt: parse_stat_field(&fields, 7, "minflt")?,
+        majflt: parse_stat_field(&fields, 9, "majflt")?,
+        utime: parse_stat_field(&fields, 11, "utime")?,
+        stime: parse_stat_field(&fields, 12, "stime")?,
+        num_threads: parse_stat_field(&fields, 17, "num_threads")?,
+        starttime: parse_stat_field(&fields, 19, "starttime")?,
+    })
 }
 
 // ── IO ──
@@ -144,7 +154,7 @@ pub fn read_io(pid: &str) -> IoStats {
     };
 
     let mut io = IoStats { available: true, ..Default::default() };
-    let mut recognized_field = false;
+    let mut required_fields = 0u8;
     for line in content.lines() {
         let mut parts = line.splitn(2, ':');
         let key = parts.next().unwrap_or("").trim();
@@ -171,39 +181,40 @@ pub fn read_io(pid: &str) -> IoStats {
                 }
             }
         };
-        match key {
+        let required_bit = match key {
             "rchar" => {
                 io.rchar = value;
-                recognized_field = true;
+                0b000_0001
             }
             "wchar" => {
                 io.wchar = value;
-                recognized_field = true;
+                0b000_0010
             }
             "syscr" => {
                 io.syscr = value;
-                recognized_field = true;
+                0b000_0100
             }
             "syscw" => {
                 io.syscw = value;
-                recognized_field = true;
+                0b000_1000
             }
             "read_bytes" => {
                 io.read_bytes = value;
-                recognized_field = true;
+                0b0001_0000
             }
             "write_bytes" => {
                 io.write_bytes = value;
-                recognized_field = true;
+                0b0010_0000
             }
             "cancelled_write_bytes" => {
                 io.cancelled_write_bytes = value;
-                recognized_field = true;
+                0b0100_0000
             }
-            _ => {}
-        }
+            _ => 0,
+        };
+        required_fields |= required_bit;
     }
-    if !recognized_field {
+    if required_fields != 0b0111_1111 {
         io.available = false;
         io.error = Some(if content.trim().is_empty() {
             IoReadError::Unsupported
@@ -235,6 +246,37 @@ pub struct MapEntry {
     pub device: String,
     pub inode: u64,
     pub pathname: String,
+}
+
+pub fn decode_maps_path(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'\\' && index + 1 < bytes.len() {
+            if bytes[index + 1] == b'\\' {
+                decoded.push(b'\\');
+                index += 2;
+                continue;
+            }
+            if index + 3 < bytes.len()
+                && bytes[index + 1..=index + 3].iter().all(u8::is_ascii_digit)
+                && bytes[index + 1..=index + 3].iter().all(|digit| *digit <= b'7')
+            {
+                let value = u16::from(bytes[index + 1] - b'0') * 64
+                    + u16::from(bytes[index + 2] - b'0') * 8
+                    + u16::from(bytes[index + 3] - b'0');
+                if value <= u16::from(u8::MAX) {
+                    decoded.push(value as u8);
+                    index += 4;
+                    continue;
+                }
+            }
+        }
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
 }
 
 fn next_maps_field<'a>(rest: &mut &'a str) -> &'a str {
@@ -315,19 +357,21 @@ pub fn read_thread_stat(pid: &str, tid: &str) -> Result<ThreadStat> {
     let comm = content.get(lparen + 1..rparen).context("invalid comm in thread stat")?.to_string();
     let rest = content.get(rparen + 1..).unwrap_or("").trim();
     let fields: Vec<&str> = rest.split_whitespace().collect();
-    let mut s = ThreadStat { comm, ..Default::default() };
-    if fields.len() > 19 {
-        s.state = fields[0].chars().next().unwrap_or('?');
-        s.utime = fields[11].parse().unwrap_or(0);
-        s.stime = fields[12].parse().unwrap_or(0);
-        s.priority = fields[15].parse().unwrap_or(0);
-        s.nice = fields[16].parse().unwrap_or(0);
-        s.starttime = fields[19].parse().unwrap_or(0);
+    if fields.len() < 20 {
+        anyhow::bail!("truncated thread stat record");
     }
-    Ok(s)
+    Ok(ThreadStat {
+        comm,
+        state: fields[0].chars().next().context("missing state in thread stat")?,
+        utime: parse_stat_field(&fields, 11, "utime")?,
+        stime: parse_stat_field(&fields, 12, "stime")?,
+        priority: parse_stat_field(&fields, 15, "priority")?,
+        nice: parse_stat_field(&fields, 16, "nice")?,
+        starttime: parse_stat_field(&fields, 19, "starttime")?,
+    })
 }
 
-pub fn read_thread_affinity(pid: &str, tid: &str) -> String {
+pub fn read_thread_affinity_opt(pid: &str, tid: &str) -> Option<String> {
     // Try to read affinity via sched_getaffinity if available
     // Fallback: read /proc/pid/task/tid/status Cpus_allowed_list
     let path = proc_root().join(pid).join("task").join(tid).join("status");
@@ -336,20 +380,24 @@ pub fn read_thread_affinity(pid: &str, tid: &str) -> String {
             if let Some(val) = line.strip_prefix("Cpus_allowed_list:") {
                 let val = val.trim();
                 if !val.is_empty() {
-                    return val.to_string();
+                    return Some(val.to_string());
                 }
             }
         }
     }
-    "none".to_string()
+    None
+}
+
+pub fn read_thread_affinity(pid: &str, tid: &str) -> String {
+    read_thread_affinity_opt(pid, tid).unwrap_or_else(|| "none".to_string())
 }
 
 // ── Uptime / btime ──
-pub fn read_uptime_secs() -> f64 {
-    std::fs::read_to_string(proc_root().join("uptime"))
+pub fn read_uptime_secs() -> Option<f64> {
+    let uptime = std::fs::read_to_string(proc_root().join("uptime"))
         .ok()
-        .and_then(|s| s.split_whitespace().next()?.parse().ok())
-        .unwrap_or(0.0)
+        .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok())?;
+    (uptime.is_finite() && uptime >= 0.0).then_some(uptime)
 }
 
 pub fn clk_tck() -> u64 {
@@ -490,5 +538,98 @@ mod tests {
         assert_eq!(maps[2].pathname, "[heap]");
         assert_eq!(maps[3].pathname, "[stack]");
         std::env::remove_var("PROCLENS_PROC_DIR");
+    }
+
+    #[test]
+    fn test_stat_rejects_truncated_and_invalid_required_fields() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = setup_fake_proc(&[]);
+        std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
+        fs::create_dir_all(dir.path().join("123/task/123")).unwrap();
+        let valid = "S 1 123 123 0 -1 4194304 100 0 5 0 10 20 0 0 20 0 1 0 12345 1000 100";
+        let fields: Vec<&str> = valid.split_whitespace().collect();
+        for len in 0..20 {
+            let stat = format!("123 (my proc) {}", fields[..len].join(" "));
+            fs::write(dir.path().join("123/stat"), &stat).unwrap();
+            assert!(read_stat("123").is_err(), "accepted {len} stat fields");
+            fs::write(dir.path().join("123/task/123/stat"), &stat).unwrap();
+            assert!(read_thread_stat("123", "123").is_err(), "accepted {len} thread fields");
+        }
+        let mut invalid = fields.clone();
+        invalid[19] = "not-a-number";
+        fs::write(dir.path().join("123/stat"), format!("123 (my proc) {}", invalid.join(" ")))
+            .unwrap();
+        assert!(read_stat("123").is_err());
+        fs::write(dir.path().join("123/stat"), format!("123 (my proc) {}", fields.join(" ")))
+            .unwrap();
+        assert_eq!(read_stat("123").unwrap().starttime, 12345);
+        std::env::remove_var("PROCLENS_PROC_DIR");
+    }
+
+    #[test]
+    fn test_read_io_rejects_partial_records() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = setup_fake_proc(&[(
+            "123/io",
+            "rchar: 1
+",
+        )]);
+        std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
+        let io = read_io("123");
+        assert!(!io.available);
+        assert_eq!(io.error, Some(IoReadError::InvalidData));
+
+        fs::write(
+            dir.path().join("123/io"),
+            "rchar: 1
+wchar: 2
+syscr: 3
+syscw: 4
+read_bytes: 5
+write_bytes: 6
+",
+        )
+        .unwrap();
+        let io = read_io("123");
+        assert!(!io.available);
+        assert_eq!(io.error, Some(IoReadError::InvalidData));
+        std::env::remove_var("PROCLENS_PROC_DIR");
+    }
+
+    #[test]
+    fn test_read_uptime_propagates_missing_and_invalid_values() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = setup_fake_proc(&[]);
+        std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
+        assert_eq!(read_uptime_secs(), None);
+        fs::write(
+            dir.path().join("uptime"),
+            "12.5 0.0
+",
+        )
+        .unwrap();
+        assert_eq!(read_uptime_secs(), Some(12.5));
+        fs::write(
+            dir.path().join("uptime"),
+            "-1.0 0.0
+",
+        )
+        .unwrap();
+        assert_eq!(read_uptime_secs(), None);
+        fs::write(
+            dir.path().join("uptime"),
+            "NaN 0.0
+",
+        )
+        .unwrap();
+        assert_eq!(read_uptime_secs(), None);
+        std::env::remove_var("PROCLENS_PROC_DIR");
+    }
+
+    #[test]
+    fn test_decodes_kernel_escaped_maps_paths() {
+        assert_eq!(decode_maps_path(r"/tmp/a\012b\011c\\d"), "/tmp/a\nb\tc\\d");
+        assert_eq!(decode_maps_path(r"/tmp/\377"), "/tmp/\u{fffd}");
+        assert_eq!(decode_maps_path(r"/tmp/literal\\012"), r"/tmp/literal\012");
     }
 }
