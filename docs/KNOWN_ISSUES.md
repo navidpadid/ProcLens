@@ -1,6 +1,6 @@
 # Known Issues and Accuracy Gaps
 
-Last reviewed: 2026-12-14
+Last reviewed: 2026-12-15
 
 This file tracks technical issues found during the post-migration implementation
 review and the subsequent independent technical audit. Fixed items have numeric
@@ -26,21 +26,21 @@ Status values: `Open`, `In progress`, `Fixed`, `Accepted limitation`.
 | PL-013 | Medium | Netlink | A fixed 50 ms deadline can silently return partial TCP statistics | Fixed |
 | PL-014 | High | Live mode | Redirected live mode can hang when a controlling terminal is available | Fixed |
 | PL-015 | High | Live sampling | PID/TID reuse contaminates CPU, thread, I/O, and network samples | Fixed |
-| PL-016 | Medium | Network | UDP/UDP6 drop counters are read but discarded | Open |
-| PL-017 | Medium | Network | UDP-only workloads report valid zero rates and mixed rates are presented as generic | Open |
-| PL-018 | Medium | Network | One non-UTF-8 Unix socket path discards the entire Unix socket table | Open |
+| PL-016 | Medium | Network | UDP/UDP6 drop counters are read but discarded | Fixed |
+| PL-017 | Medium | Network | UDP-only workloads report valid zero rates and mixed rates are presented as generic | Fixed |
+| PL-018 | Medium | Network | One non-UTF-8 Unix socket path discards the entire Unix socket table | Fixed |
 | PL-019 | Medium | Memory | ELF layout uses only the first executable and first writable `PT_LOAD` | Open |
-| PL-020 | Medium | Network | Queue values combine byte counts, connection counts, and kernel memory accounting | Open |
-| PL-021 | Medium | Netlink | An IPv6 dump failure discards successful IPv4 TCP statistics | Open |
+| PL-020 | Medium | Network | Queue values combine byte counts, connection counts, and kernel memory accounting | Fixed |
+| PL-021 | Medium | Netlink | An IPv6 dump failure discards successful IPv4 TCP statistics | Fixed |
 | PL-022 | Medium | Live rendering | Invalid samples are plotted as valid zero values | Fixed |
 | PL-023 | Medium | Live terminal | Signal termination bypasses the terminal restore guard | Fixed |
 | PL-024 | Low | Threads | Thread fallback fabricates count and thread metadata | Open |
 | PL-025 | Low | Live mode | A cancelled or invalid PID change clears history | Fixed |
 | PL-026 | Low | Live input | Type-ahead can bypass the PID prompt and replay as view commands | Fixed |
 | PL-027 | Low | Live sampling | The first sample after history pause averages the whole paused interval | Fixed |
-| PL-028 | Low | Network | Unix listening sockets are reported as `UNCONNECTED` | Open |
-| PL-029 | Low | Network | IPv4-mapped IPv6 loopback addresses are classified as `unknown` | Open |
-| PL-030 | Low | Network | More than eight inferred network devices are silently omitted | Open |
+| PL-028 | Low | Network | Unix listening sockets are reported as `UNCONNECTED` | Fixed |
+| PL-029 | Low | Network | IPv4-mapped IPv6 loopback addresses are classified as `unknown` | Fixed |
+| PL-030 | Low | Network | More than eight inferred network devices are silently omitted | Fixed |
 | PL-031 | Low | Memory | Kernel-escaped maps paths do not match executable paths containing newline | Open |
 | PL-032 | Low | Parsing | Truncated `stat` records are accepted as valid zero-valued samples | Open |
 | PL-033 | Low | CPU | An uptime read failure becomes zero and can produce impossible CPU percentages | Open |
@@ -384,6 +384,18 @@ records remain usable and coverage/completeness is false. The Unix socket test
 must include an invalid UTF-8 path and still find a valid listener in the same
 table.
 
+**Completed:** 2026-12-15. UDP/UDP6 drops are parsed as decimal `sk_drops`,
+rate scope is explicit, non-UTF-8 Unix tables are parsed as bytes, TCP listener
+backlog and UDP kernel socket memory have separate fields, netlink family
+results merge with per-family coverage, Unix `SO_ACCEPTCON` listeners report
+`LISTEN`, mapped IPv4 addresses use IPv4 classification, and the device cap is
+removed. Added 53 unit, 11 integration, and 4 PTY tests. A real UDP drop
+reproduction matched ProcLens (`14998`) to the kernel `sk_drops` field; a real
+non-UTF-8 Unix socket path remained visible alongside an ordinary listener.
+Stable and MSRV 1.75 suites, fmt, clippy `-D warnings`, and 14/14 Docker E2E
+assertions passed. The benchmark remains about 0.078 ms per capture; `cargo
+audit` has only the pre-existing `paste` unmaintained warning.
+
 ### Phase 6 — ELF, procfs, thread, and arithmetic robustness
 
 **Issues:** `PL-019`, `PL-024`, `PL-031`, `PL-032`, `PL-033`, `PL-034`, `PL-035`
@@ -499,7 +511,7 @@ may survive.
 
 ## PL-016 — UDP/UDP6 drops are discarded
 
-**Planned phase:** 5 · **Status:** Open
+**Phase:** 5 · **Status:** Fixed
 
 **Files:** `src/net.rs:79-107`, `src/collector.rs:109`,
 `src/render.rs:183`, `docs/TECHNICAL.md:101`
@@ -519,7 +531,7 @@ reproduction and compare with `ss -u -a -m` or the raw proc field.
 
 ## PL-017 — UDP-only rates are false zeroes and mixed rates are mislabeled
 
-**Planned phase:** 5 · **Status:** Open
+**Phase:** 5 · **Status:** Fixed
 
 **Files:** `src/collector.rs:212-244`, `src/collector.rs:427-430`,
 `src/live.rs:370-380`
@@ -538,7 +550,7 @@ that all labels/JSON fields match the actual counter scope.
 
 ## PL-018 — Non-UTF-8 Unix paths hide the entire socket table
 
-**Planned phase:** 5 · **Status:** Open
+**Phase:** 5 · **Status:** Fixed
 
 **File:** `src/net.rs:143-147`
 
@@ -577,7 +589,7 @@ non-overlapping.
 
 ## PL-020 — Queue values mix bytes, connection counts, and kernel memory
 
-**Planned phase:** 5 · **Status:** Open
+**Phase:** 5 · **Status:** Fixed
 
 **Files:** `src/net.rs:93-95`, `src/net.rs:69-107`, render/JSON field names
 
@@ -598,7 +610,7 @@ must not add `1` to a byte total.
 
 ## PL-021 — IPv6 netlink failure discards successful IPv4 data
 
-**Planned phase:** 5 · **Status:** Open
+**Phase:** 5 · **Status:** Fixed
 
 **File:** `src/netlink.rs:190-194`
 
@@ -740,7 +752,7 @@ validity around the transition.
 
 ## PL-028 — Unix listeners report `UNCONNECTED`
 
-**Planned phase:** 5 · **Status:** Open
+**Phase:** 5 · **Status:** Fixed
 
 **File:** `src/net.rs:151-157`
 
@@ -757,7 +769,7 @@ and JSON output.
 
 ## PL-029 — IPv4-mapped IPv6 loopback is unknown
 
-**Planned phase:** 5 · **Status:** Open
+**Phase:** 5 · **Status:** Fixed
 
 **File:** `src/net.rs` address classification/interface inference
 
@@ -774,7 +786,7 @@ address as non-loopback. Add an integration case with an IPv6 dual-stack socket.
 
 ## PL-030 — Network device list silently truncates at eight
 
-**Planned phase:** 5 · **Status:** Open
+**Phase:** 5 · **Status:** Fixed
 
 **Files:** `src/net.rs:16`, `src/net.rs:349-355`
 

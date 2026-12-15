@@ -192,3 +192,56 @@ fn invalid_pid_errors_escape_terminal_controls() {
         .stderr(predicate::str::contains("\\u{1b}[2J"))
         .stderr(predicate::str::contains("\u{1b}[").not());
 }
+
+#[test]
+fn udp_drops_kernel_memory_and_listener_backlog_are_distinct() {
+    let proc = fake_proc();
+    write(
+        &proc.path().join("123/net/tcp"),
+        "  sl  local_address rem_address   st tx_queue:rx_queue tr tm->when retrnsmt uid timeout inode\n   0: 0100007F:1F90 00000000:0000 0A 00000000:00000001 00:00000000 00000000 1000 0 4242 1 0000000000000000 100 0 0 10 0\n",
+    );
+    write(
+        &proc.path().join("123/net/udp"),
+        "  sl local_address rem_address st tx_queue:rx_queue tr tm->when retrnsmt uid timeout inode ref pointer drops\n   0: 00000000:14E9 00000000:0000 07 00000010:00000020 00:00000000 00000000 1000 0 5252 2 0000000000000000 19989\n",
+    );
+    std::os::unix::fs::symlink("socket:[5252]", proc.path().join("123/fd/4")).unwrap();
+
+    Command::cargo_bin("proclens")
+        .unwrap()
+        .env("PROCLENS_PROC_DIR", proc.path())
+        .arg("123")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("tcp_queue_bytes: rx=0 tx=0 (queued)"))
+        .stdout(predicate::str::contains("tcp_listen_backlog: 1 (pending connections)"))
+        .stdout(predicate::str::contains("udp_kernel_memory: rx_alloc=32 tx_alloc=16 (bytes)"))
+        .stdout(predicate::str::contains("drops: 19989"))
+        .stdout(predicate::str::contains("drops_complete: true"))
+        .stdout(predicate::str::contains("udp_queue_bytes").not());
+}
+
+#[test]
+fn unix_table_with_non_utf8_path_keeps_valid_listener() {
+    let proc = fake_proc();
+    let mut unix = b"Num       RefCount Protocol Flags    Type St Inode Path\n".to_vec();
+    unix.extend_from_slice(
+        b"0000000000000000: 00000002 00000000 00000000 0001 01 777 /tmp/proclens-\xff.sock\n",
+    );
+    unix.extend_from_slice(
+        b"0000000000000000: 00000002 00000000 00010000 0001 01 6262 /tmp/proclens-listener.sock\n",
+    );
+    fs::write(proc.path().join("123/net/unix"), unix).unwrap();
+    std::os::unix::fs::symlink("socket:[777]", proc.path().join("123/fd/5")).unwrap();
+    std::os::unix::fs::symlink("socket:[6262]", proc.path().join("123/fd/6")).unwrap();
+
+    Command::cargo_bin("proclens")
+        .unwrap()
+        .env("PROCLENS_PROC_DIR", proc.path())
+        .arg("123")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("unix: 2"))
+        .stdout(predicate::str::contains("/tmp/proclens-\u{fffd}.sock"))
+        .stdout(predicate::str::contains("/tmp/proclens-listener.sock"))
+        .stdout(predicate::str::contains("State: LISTEN"));
+}

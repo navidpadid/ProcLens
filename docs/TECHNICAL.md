@@ -82,11 +82,14 @@ If `/proc/<pid>/io` is unavailable, output includes the read-error category rath
 | **sockets_total** | Total socket FDs | `fd/` scan |
 | **tcp/udp/unix** | Socket counts by protocol | `/proc/net/*` inode join |
 | **rx/tx bytes/packets** | TCP lifetime counters only | `NETLINK_SOCK_DIAG` |
-| **tcp_queue_bytes** | TCP queue occupancy | `/proc/net/*` |
-| **udp_queue_bytes** | UDP queue occupancy | `/proc/net/*` |
+| **tcp_queue_bytes** | Established TCP queue occupancy | `/proc/net/*` |
+| **tcp_listen_backlog** | Pending TCP listener connections | `/proc/net/tcp{,6}` receive queue |
+| **udp_kernel_memory** | UDP `sk_wmem_alloc`/`sk_rmem_alloc` accounting, not payload bytes | `/proc/net/udp{,6}` |
 | **tcp_retransmits** | Lifetime retransmitted segments | `NETLINK_SOCK_DIAG` |
+| **drops** | UDP/UDP6 `sk_drops`; `drops_complete` reports field coverage | `/proc/net/udp{,6}` |
+| **rate_scope** | Protocol scope for live rates (`TCP socket counters only` or `unavailable`) | `NETLINK_SOCK_DIAG` TCP coverage |
 | **top_talkers** | Top TCP sockets by lifetime bytes | Socket counters |
-| **net_devices** | Socket interface index, route lookup, or `unknown` | `inet_diag_msg.idiag_if`, `/proc/<pid>/net/*_route` |
+| **net_devices** | Socket interface index, route lookup, or `unknown`; all observed devices retained | `inet_diag_msg.idiag_if`, `/proc/<pid>/net/*_route` |
 
 ## Thread Information
 
@@ -97,5 +100,7 @@ Enumerated via `/proc/<pid>/task/`. Each thread shows TID, name, CPU%, state, pr
 - ELF-derived regions show `unavailable` when `/proc/<pid>/exe` is unreadable, not ELF, or lacks matching program headers
 - Heap only shows the `[heap]` region, not mmap-based allocations
 - Lifetime TCP counters require a complete same-network-namespace `NETLINK_SOCK_DIAG` dump; otherwise queue occupancy is shown separately
+- TCP listener receive queues are reported as pending connection counts, never added to queue-byte totals
+- UDP receive/transmit values are kernel socket-memory allocation counters, not payload throughput; live rates are explicitly TCP-scoped or unavailable
+- UDP/UDP6 `drops` are summed only for sockets owned by the target process; missing drop fields make `drops_complete` false
 - UDP interface association uses target route-table lookup and is reported as `unknown` when no safe route exists
-- `drops` remains `0` because per-socket `sk_drops` is not exposed by the current procfs/netlink fields

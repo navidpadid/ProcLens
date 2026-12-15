@@ -178,9 +178,15 @@ fn print_network(snap: &Snapshot) {
     println!("tx_bytes: {} (TCP lifetime)", nb.tx_bytes);
     println!("tcp_retransmits: {}", nb.tcp_retransmits);
     println!("tcp_queue_bytes: rx={} tx={} (queued)", nb.tcp_queue_rx_bytes, nb.tcp_queue_tx_bytes);
+    println!("tcp_listen_backlog: {} (pending connections)", nb.tcp_listen_backlog);
     println!("tcp_counters_complete: {}", nb.tcp_counters_complete);
-    println!("udp_queue_bytes: rx={} tx={} (queued)", nb.udp_queue_rx_bytes, nb.udp_queue_tx_bytes);
+    println!("rate_scope: {}", nb.rate_scope.label());
+    println!(
+        "udp_kernel_memory: rx_alloc={} tx_alloc={} (bytes)",
+        nb.udp_rx_alloc_bytes, nb.udp_tx_alloc_bytes
+    );
     println!("drops: {}", nb.drops);
+    println!("drops_complete: {}", nb.drops_complete);
     if nb.net_devices.is_empty() {
         println!("net_devices: none");
     } else {
@@ -234,14 +240,28 @@ fn print_sockets(snap: &Snapshot) {
                         "          Traffic: RX segments={} bytes={}  TX segments={} bytes={} (lifetime)",
                         s.rx_packets, s.rx_bytes, s.tx_packets, s.tx_bytes
                     );
-                    println!(
-                        "          Queue: RX={} bytes  TX={} bytes (queued)",
-                        s.queued_rx_bytes, s.queued_tx_bytes
-                    );
+                    if s.state == "LISTEN" {
+                        println!("          Backlog: {} pending connections", s.tcp_listen_backlog);
+                    } else {
+                        println!(
+                            "          Queue: RX={} bytes  TX={} bytes (queued)",
+                            s.queued_rx_bytes, s.queued_tx_bytes
+                        );
+                    }
                 }
-                crate::collector::TrafficSource::Queue => println!(
-                    "          Traffic: RX queue={} bytes  TX queue={} bytes (queued)",
-                    s.queued_rx_bytes, s.queued_tx_bytes
+                crate::collector::TrafficSource::Queue => {
+                    if s.state == "LISTEN" {
+                        println!("          Backlog: {} pending connections", s.tcp_listen_backlog);
+                    } else {
+                        println!(
+                            "          Traffic: RX queue={} bytes  TX queue={} bytes (queued)",
+                            s.queued_rx_bytes, s.queued_tx_bytes
+                        );
+                    }
+                }
+                crate::collector::TrafficSource::UdpSocketMemory => println!(
+                    "          Traffic: RX alloc={} B  TX alloc={} B (UDP kernel socket memory)",
+                    s.udp_rx_alloc_bytes, s.udp_tx_alloc_bytes
                 ),
                 crate::collector::TrafficSource::Unavailable => {
                     if s.proto != "OTHER" {

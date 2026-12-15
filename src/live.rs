@@ -366,7 +366,7 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
         );
         println!();
         println!(
-            "{}  RX/s     |{}|  {}{}",
+            "{}  TCP RX/s |{}|  {}{}",
             color_code(C_CYAN),
             rx_plot,
             rx_label,
@@ -374,7 +374,7 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
         );
         println!();
         println!(
-            "{}  TX/s     |{}|  {}{}",
+            "{}  TCP TX/s |{}|  {}{}",
             color_code(C_CYAN),
             tx_plot,
             tx_label,
@@ -446,15 +446,21 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
         color_code(C_RESET)
     );
     println!(
-        "{}rx_bytes: {}{}",
+        "{}rx_bytes: {} (TCP lifetime){}",
         color_code(C_YELLOW),
         snap.network_brief.rx_bytes,
         color_code(C_RESET)
     );
     println!(
-        "{}tx_bytes: {}{}",
+        "{}tx_bytes: {} (TCP lifetime){}",
         color_code(C_YELLOW),
         snap.network_brief.tx_bytes,
+        color_code(C_RESET)
+    );
+    println!(
+        "{}rate_scope: {}{}",
+        color_code(C_YELLOW),
+        snap.network_brief.rate_scope.label(),
         color_code(C_RESET)
     );
     println!(
@@ -463,7 +469,13 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
         snap.network_brief.tcp_retransmits,
         color_code(C_RESET)
     );
-    println!("{}drops: {}{}", color_code(C_YELLOW), snap.network_brief.drops, color_code(C_RESET));
+    println!(
+        "{}drops: {} (complete: {}){}",
+        color_code(C_YELLOW),
+        snap.network_brief.drops,
+        snap.network_brief.drops_complete,
+        color_code(C_RESET)
+    );
     println!("  Top talkers:");
     if snap.network_brief.top_talkers.is_empty() {
         println!("  none");

@@ -84,8 +84,25 @@ pub struct MemoryLayout {
 pub enum TrafficSource {
     TcpLifetime,
     Queue,
+    UdpSocketMemory,
     #[default]
     Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NetworkRateScope {
+    #[default]
+    Unavailable,
+    TcpLifetime,
+}
+
+impl NetworkRateScope {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unavailable => "unavailable",
+            Self::TcpLifetime => "TCP socket counters only",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -101,13 +118,16 @@ pub struct NetworkBrief {
     pub tcp_retransmits: u64,
     pub tcp_queue_rx_bytes: u64,
     pub tcp_queue_tx_bytes: u64,
-    pub udp_queue_rx_bytes: u64,
-    pub udp_queue_tx_bytes: u64,
+    pub tcp_listen_backlog: u64,
+    pub udp_rx_alloc_bytes: u64,
+    pub udp_tx_alloc_bytes: u64,
     pub tcp_counters_complete: bool,
     pub rx_bps: u64,
     pub tx_bps: u64,
     pub rates_valid: bool,
+    pub rate_scope: NetworkRateScope,
     pub drops: u64,
+    pub drops_complete: bool,
     pub net_devices: Vec<(String, usize)>,
     pub top_talkers: Vec<TopTalker>,
 }
@@ -139,6 +159,10 @@ pub struct SocketInfo {
     pub tx_bytes: u64,
     pub queued_rx_bytes: u64,
     pub queued_tx_bytes: u64,
+    pub tcp_listen_backlog: u64,
+    pub udp_rx_alloc_bytes: u64,
+    pub udp_tx_alloc_bytes: u64,
+    pub drops: Option<u64>,
     pub tcp_retransmits: u64,
     pub local: String,
     pub remote: String,
@@ -274,7 +298,10 @@ impl Sampler {
             && (current.len() != self.network.len()
                 || current.keys().any(|inode| !self.network.contains_key(inode)));
         self.network = current;
-        let valid = self.network_initialized && counters_valid && !membership_changed;
+        let valid = self.network_initialized
+            && counters_valid
+            && !membership_changed
+            && !self.network.is_empty();
         self.network_initialized = true;
         (valid, cap_u128(rx_total), cap_u128(tx_total))
     }
@@ -485,8 +512,16 @@ fn capture_snapshot_inner(
 
     if let Some(sampler) = sampler.as_mut() {
         sampler.io_rates(&mut io_stats);
+        let has_tcp_lifetime =
+            sockets.iter().any(|socket| socket.traffic_source == TrafficSource::TcpLifetime);
+        network_brief.rate_scope = if has_tcp_lifetime {
+            NetworkRateScope::TcpLifetime
+        } else {
+            NetworkRateScope::Unavailable
+        };
         let (valid, rx_bps, tx_bps) = sampler.network_rates(&sockets);
-        network_brief.rates_valid = valid && network_brief.tcp_counters_complete;
+        network_brief.rates_valid =
+            valid && network_brief.tcp_counters_complete && has_tcp_lifetime;
         network_brief.rx_bps = rx_bps;
         network_brief.tx_bps = tx_bps;
     }
@@ -646,7 +681,7 @@ mod tests {
         };
         let mut sampler = Sampler::new();
         assert_eq!(sampler.network_rates(std::slice::from_ref(&queue)), (false, 0, 0));
-        assert_eq!(sampler.network_rates(&[queue]), (true, 0, 0));
+        assert_eq!(sampler.network_rates(&[queue]), (false, 0, 0));
 
         let tcp = SocketInfo {
             inode: 2,

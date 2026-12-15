@@ -13,21 +13,25 @@ Post-migration accuracy gaps are tracked in `docs/KNOWN_ISSUES.md`. Phase 1
 numeric-correctness, Phase 2 robustness, and Phase 3 final hardening work are
 implemented. Phase 4 of the post-audit remediation plan is complete: live-mode
 PID reuse, redirected-PTY behavior, invalid chart samples, signal cleanup, and
-prompt/history state transitions are fixed and verified. The independent audit
-originally found 22 additional issues (`PL-014` through `PL-035`); 15 remain
-open (0 High, 6 Medium, 12 Low). The branch should not be considered
-release-ready until the remaining phases are complete.
+prompt/history state transitions are fixed and verified. Phase 5 network
+accuracy is also complete: UDP drops/rate scope, Unix byte parsing and listener
+state, queue/backlog/kernel-memory separation, partial netlink coverage,
+mapped IPv4 classification, and device-list truncation are fixed. The
+independent audit originally found 22 additional issues (`PL-014` through
+`PL-035`); 7 remain open (0 High, 1 Medium, 6 Low). The branch should not be
+considered release-ready until the remaining phases are complete.
 
 ## Completed
 
 - [x] Kernel module and C sources removed
 - [x] Procfs collectors: status, stat, maps, io, cmdline, task, fd, net
 - [x] Network collector (`src/net.rs`): fd inode → `/proc/net/*` join,
-      family/type/state/addresses, protocol counts, separate TCP/UDP queues,
-      inode-deduplicated lifetime TCP counters, net_devices, and top_talkers
+      family/type/state/addresses, protocol counts, TCP queues/backlog, UDP
+      kernel memory and drops, inode-deduplicated lifetime TCP counters,
+      net_devices, and top_talkers
 - [x] NETLINK_SOCK_DIAG (`src/netlink.rs`): lifetime TCP bytes/packets/
       retransmits with explicit timeout/error handling, same-netns validation,
-      and interface indices
+      per-family partial coverage, and interface indices
 - [x] ELF parser (`src/elf.rs`): code/data/load bias from `PT_LOAD` headers and
       exact `.bss` bounds via `goblin`
 - [x] Memory pressure, memory layout + visualization, I/O stats, threads
@@ -39,12 +43,16 @@ release-ready until the remaining phases are complete.
 - [x] Phase 4 live correctness: stdin/stdout interactivity, start-time-keyed
       sampler identity, validity-aware chart gaps, cleanup-aware signal
       termination, and transactional PID/history transitions
+- [x] Phase 5 network accuracy: UDP/UDP6 drops, TCP-scoped rate validity,
+      byte-safe Unix socket parsing, listener flags, queue/backlog/kernel-memory
+      separation, per-family netlink coverage, mapped IPv4 classification, and
+      uncapped observed device names
 - [x] Version plumbing: `build.rs` injects `PROCLENS_VERSION`
 - [x] Release pipeline: binary-only `proclens-vX.Y.Z-linux.tar.gz` with
       userspace install/uninstall scripts
 - [x] Devbox, Makefile shim, Docker E2E with optional corporate CA bundle
 - [x] CI: build, fmt, clippy `-D warnings`, test, cargo-audit, Docker E2E
-- [x] Tests: 44 unit + 9 integration + 4 PTY + 14 Docker E2E assertions
+- [x] Tests: 53 unit + 11 integration + 4 PTY + 14 Docker E2E assertions
 - [x] Benchmark: `capture_snapshot` ~0.08ms (target <20ms)
 - [x] Docs: README, TECHNICAL, TESTING, CODE_QUALITY, SCRIPTS, RELEASE,
       copilot-instructions, update-docs-agent
@@ -56,9 +64,10 @@ release-ready until the remaining phases are complete.
    transitions are fixed (`PL-014`, `PL-015`, `PL-022`, `PL-023`,
    `PL-025`–`PL-027`). Stable/MSRV tests, clippy, benchmark, and Docker E2E
    passed.
-2. **Phase 5 — network accuracy** — fix UDP drops/rate scope, Unix socket
-   parsing/state, queue semantics, partial netlink results, mapped loopback,
-   and device truncation (`PL-016`–`PL-018`, `PL-020`–`PL-021`,
+2. **Phase 5 — complete (2026-12-15)** — UDP/UDP6 drops, TCP-scoped rates,
+   byte-safe Unix parsing and listener state, queue/backlog/kernel-memory
+   separation, per-family netlink coverage, mapped IPv4 classification, and
+   uncapped devices are fixed (`PL-016`–`PL-018`, `PL-020`–`PL-021`,
    `PL-028`–`PL-030`).
 3. **Phase 6 — ELF/procfs robustness** — fix multi-segment ELF ranges, thread
    fallback, escaped maps paths, truncated stat/partial I/O, uptime failure,

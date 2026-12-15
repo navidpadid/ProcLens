@@ -1,5 +1,5 @@
-#[cfg(not(target_os = "linux"))]
 use std::collections::HashMap;
+use std::io;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TcpDiagStats {
@@ -9,6 +9,44 @@ pub struct TcpDiagStats {
     pub tx_packets: u64,
     pub tx_bytes: u64,
     pub retransmits: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TcpDiagSnapshot {
+    pub stats: HashMap<u64, TcpDiagStats>,
+    pub ipv4_error: Option<String>,
+    pub ipv6_error: Option<String>,
+}
+
+impl TcpDiagSnapshot {
+    pub fn complete(&self) -> bool {
+        self.ipv4_error.is_none() && self.ipv6_error.is_none()
+    }
+}
+
+fn merge_family_results(
+    ipv4: io::Result<HashMap<u64, TcpDiagStats>>,
+    ipv6: io::Result<HashMap<u64, TcpDiagStats>>,
+) -> io::Result<TcpDiagSnapshot> {
+    match (ipv4, ipv6) {
+        (Ok(mut ipv4), Ok(ipv6)) => {
+            ipv4.extend(ipv6);
+            Ok(TcpDiagSnapshot { stats: ipv4, ipv4_error: None, ipv6_error: None })
+        }
+        (Ok(ipv4), Err(ipv6)) => Ok(TcpDiagSnapshot {
+            stats: ipv4,
+            ipv4_error: None,
+            ipv6_error: Some(format!("IPv6: {ipv6}")),
+        }),
+        (Err(ipv4), Ok(ipv6)) => Ok(TcpDiagSnapshot {
+            stats: ipv6,
+            ipv4_error: Some(format!("IPv4: {ipv4}")),
+            ipv6_error: None,
+        }),
+        (Err(ipv4), Err(ipv6)) => {
+            Err(io::Error::new(ipv4.kind(), format!("IPv4: {ipv4}; IPv6: {ipv6}")))
+        }
+    }
 }
 
 fn read_u32(data: &[u8], offset: usize) -> Option<u32> {
@@ -34,7 +72,7 @@ pub fn parse_tcp_info(data: &[u8]) -> Option<TcpDiagStats> {
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use super::{parse_tcp_info, TcpDiagStats};
+    use super::{parse_tcp_info, TcpDiagSnapshot, TcpDiagStats};
     use std::collections::HashMap;
     use std::io;
     use std::thread;
@@ -187,11 +225,11 @@ mod imp {
         }
     }
 
-    pub fn tcp_stats() -> io::Result<HashMap<u64, TcpDiagStats>> {
-        let mut all = dump_family(constants::AF_INET)?;
-        let ipv6 = dump_family(constants::AF_INET6)?;
-        all.extend(ipv6);
-        Ok(all)
+    pub fn tcp_stats() -> io::Result<TcpDiagSnapshot> {
+        super::merge_family_results(
+            dump_family(constants::AF_INET),
+            dump_family(constants::AF_INET6),
+        )
     }
 
     #[cfg(test)]
@@ -226,8 +264,8 @@ pub fn available_for(_pid: &str) -> bool {
 pub use imp::tcp_stats;
 
 #[cfg(not(target_os = "linux"))]
-pub fn tcp_stats() -> std::io::Result<HashMap<u64, TcpDiagStats>> {
-    Ok(HashMap::new())
+pub fn tcp_stats() -> std::io::Result<TcpDiagSnapshot> {
+    Ok(TcpDiagSnapshot::default())
 }
 
 #[cfg(test)]
@@ -254,5 +292,52 @@ mod tests {
             })
         );
         assert_eq!(parse_tcp_info(&data[..143]), None);
+    }
+
+    #[test]
+    fn keeps_ipv4_results_when_ipv6_fails() {
+        let mut ipv4 = HashMap::new();
+        ipv4.insert(1, TcpDiagStats { rx_bytes: 100, ..Default::default() });
+        let merged =
+            merge_family_results(Ok(ipv4), Err(io::Error::other("injected IPv6 failure"))).unwrap();
+        assert_eq!(merged.stats.get(&1).map(|stats| stats.rx_bytes), Some(100));
+        assert!(!merged.complete());
+        assert!(merged.ipv4_error.is_none());
+        assert!(merged.ipv6_error.unwrap().contains("IPv6"));
+    }
+
+    #[test]
+    fn keeps_ipv6_results_when_ipv4_fails() {
+        let mut ipv6 = HashMap::new();
+        ipv6.insert(2, TcpDiagStats { tx_bytes: 200, ..Default::default() });
+        let merged =
+            merge_family_results(Err(io::Error::other("injected IPv4 failure")), Ok(ipv6)).unwrap();
+        assert_eq!(merged.stats.get(&2).map(|stats| stats.tx_bytes), Some(200));
+        assert!(!merged.complete());
+        assert!(merged.ipv4_error.unwrap().contains("IPv4"));
+        assert!(merged.ipv6_error.is_none());
+    }
+
+    #[test]
+    fn merges_two_successful_families_as_complete() {
+        let mut ipv4 = HashMap::new();
+        ipv4.insert(1, TcpDiagStats::default());
+        let mut ipv6 = HashMap::new();
+        ipv6.insert(2, TcpDiagStats::default());
+        let merged = merge_family_results(Ok(ipv4), Ok(ipv6)).unwrap();
+        assert_eq!(merged.stats.len(), 2);
+        assert!(merged.complete());
+    }
+
+    #[test]
+    fn reports_both_family_errors_when_nothing_succeeds() {
+        let error = merge_family_results(
+            Err(io::Error::other("v4 unavailable")),
+            Err(io::Error::other("v6 unavailable")),
+        )
+        .unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("IPv4"));
+        assert!(message.contains("IPv6"));
     }
 }
