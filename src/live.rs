@@ -6,14 +6,92 @@ use crate::config::{
 use crate::render;
 use crate::util;
 use anyhow::{anyhow, Result};
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use std::collections::VecDeque;
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
+const TERMINATION_SIGNALS: [libc::c_int; 4] =
+    [libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT, libc::SIGINT];
+static TERMINATION_SIGNAL: AtomicI32 = AtomicI32::new(0);
+
+extern "C" fn record_termination_signal(signal: libc::c_int) {
+    TERMINATION_SIGNAL.store(signal, Ordering::SeqCst);
+}
+
+struct SignalGuard {
+    previous: Vec<(libc::c_int, libc::sigaction)>,
+}
+
+impl SignalGuard {
+    fn install() -> Self {
+        let mut previous = Vec::new();
+        for &signal in &TERMINATION_SIGNALS {
+            unsafe {
+                let mut action: libc::sigaction = std::mem::zeroed();
+                action.sa_sigaction = record_termination_signal as *const () as libc::sighandler_t;
+                libc::sigemptyset(&mut action.sa_mask);
+                action.sa_flags = 0;
+                let mut old_action: libc::sigaction = std::mem::zeroed();
+                if libc::sigaction(signal, &action, &mut old_action) == 0 {
+                    previous.push((signal, old_action));
+                }
+            }
+        }
+        Self { previous }
+    }
+}
+
+impl Drop for SignalGuard {
+    fn drop(&mut self) {
+        for (signal, action) in self.previous.drain(..) {
+            unsafe {
+                libc::sigaction(signal, &action, std::ptr::null_mut());
+            }
+        }
+    }
+}
+
+fn requested_termination_signal() -> Option<libc::c_int> {
+    match TERMINATION_SIGNAL.load(Ordering::SeqCst) {
+        0 => None,
+        signal => Some(signal),
+    }
+}
+
+fn reraise_termination_signal(signal: libc::c_int) -> ! {
+    unsafe {
+        libc::signal(signal, libc::SIG_DFL);
+        libc::raise(signal);
+        libc::_exit(128 + signal);
+    }
+}
+
+fn should_use_interactive(stdin_is_tty: bool, stdout_is_tty: bool) -> bool {
+    stdin_is_tty && stdout_is_tty
+}
+
+fn resume_follow(ring: &mut RingBuffer, sampler: &mut Sampler, force_capture: &mut bool) {
+    if ring.browse_offset > 0 {
+        ring.browse_offset = 0;
+        *sampler = Sampler::new();
+        *force_capture = true;
+    }
+}
+
+fn reset_view_history(ring: &mut RingBuffer, sampler: &mut Sampler, force_capture: &mut bool) {
+    let was_browsing = ring.browse_offset > 0;
+    ring.clear();
+    if was_browsing {
+        *sampler = Sampler::new();
+    }
+    *force_capture = true;
+}
+
 fn fix_raw_output() {
-    // crossterm raw mode uses /dev/tty (stdin can be a pipe), so repair the same tty.
+    // crossterm raw mode uses /dev/tty, so repair the same terminal.
     use std::os::unix::io::AsRawFd;
 
     let tty = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty").ok();
@@ -232,12 +310,12 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
     // Collect series for sparklines
     let (cpu_vals, rss_vals, rx_vals, tx_vals, rd_vals, wr_vals) = collect_overview_series(ring);
 
-    let cpu_plot = util::render_sparkline(&cpu_vals);
-    let rss_plot = util::render_sparkline(&rss_vals);
-    let rx_plot = util::render_sparkline(&rx_vals);
-    let tx_plot = util::render_sparkline(&tx_vals);
-    let rd_plot = util::render_sparkline(&rd_vals);
-    let wr_plot = util::render_sparkline(&wr_vals);
+    let cpu_plot = util::render_optional_sparkline(&cpu_vals);
+    let rss_plot = util::render_optional_sparkline(&rss_vals);
+    let rx_plot = util::render_optional_sparkline(&rx_vals);
+    let tx_plot = util::render_optional_sparkline(&tx_vals);
+    let rd_plot = util::render_optional_sparkline(&rd_vals);
+    let wr_plot = util::render_optional_sparkline(&wr_vals);
 
     let rss_label = util::format_compact_size(snap.memory_pressure.rss_kb * 1024, None);
     let cpu_label = if snap.basic.cpu_valid {
@@ -495,7 +573,9 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
     }
 }
 
-type OverviewSeries = (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>);
+type TrendSeries = Vec<Option<u64>>;
+type OverviewSeries =
+    (TrendSeries, TrendSeries, TrendSeries, TrendSeries, TrendSeries, TrendSeries);
 
 fn collect_overview_series(ring: &RingBuffer) -> OverviewSeries {
     let mut cpu = Vec::new();
@@ -511,18 +591,18 @@ fn collect_overview_series(ring: &RingBuffer) -> OverviewSeries {
         if snaps.len() > OVERVIEW_PLOT_WIDTH { snaps.len() - OVERVIEW_PLOT_WIDTH } else { 0 };
 
     for snap in &snaps[start..] {
-        cpu.push(if snap.basic.cpu_valid { snap.basic.cpu_permyriad } else { 0 });
-        rss.push(snap.memory_pressure.rss_kb);
-        rx_rate.push(if snap.network_brief.rates_valid { snap.network_brief.rx_bps } else { 0 });
-        tx_rate.push(if snap.network_brief.rates_valid { snap.network_brief.tx_bps } else { 0 });
-        rd_rate.push(if snap.io_stats.rates_valid { snap.io_stats.read_bps } else { 0 });
-        wr_rate.push(if snap.io_stats.rates_valid { snap.io_stats.write_bps } else { 0 });
+        cpu.push(snap.basic.cpu_valid.then_some(snap.basic.cpu_permyriad));
+        rss.push(Some(snap.memory_pressure.rss_kb));
+        rx_rate.push(snap.network_brief.rates_valid.then_some(snap.network_brief.rx_bps));
+        tx_rate.push(snap.network_brief.rates_valid.then_some(snap.network_brief.tx_bps));
+        rd_rate.push(snap.io_stats.rates_valid.then_some(snap.io_stats.read_bps));
+        wr_rate.push(snap.io_stats.rates_valid.then_some(snap.io_stats.write_bps));
     }
 
     (cpu, rss, rx_rate, tx_rate, rd_rate, wr_rate)
 }
 
-fn prompt_for_pid() -> Result<Option<String>, String> {
+fn prompt_for_pid_stdin() -> Result<Option<String>, String> {
     print!(">> Enter process ID: ");
     let _ = io::stdout().flush();
     let mut line = String::new();
@@ -542,9 +622,110 @@ fn prompt_for_pid() -> Result<Option<String>, String> {
     }
 }
 
+fn redraw_pid_prompt(line: &str) {
+    print!("\r\x1b[2K>> Enter process ID: {}", util::terminal_safe(line));
+    let _ = io::stdout().flush();
+}
+
+fn drain_pending_events() {
+    while matches!(event::poll(Duration::from_millis(0)), Ok(true)) {
+        if event::read().is_err() {
+            break;
+        }
+    }
+}
+
+fn prompt_for_pid_events() -> Result<Option<String>, String> {
+    redraw_pid_prompt("");
+    let mut line = String::new();
+    loop {
+        if requested_termination_signal().is_some() {
+            println!();
+            return Ok(None);
+        }
+        match event::poll(Duration::from_millis(200)) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(format!("failed to read PID: {error}")),
+        }
+        let event = match event::read() {
+            Ok(event) => event,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(format!("failed to read PID: {error}")),
+        };
+        let Event::Key(key) = event else {
+            continue;
+        };
+        if key.kind == KeyEventKind::Release {
+            continue;
+        }
+        match key.code {
+            KeyCode::Enter => break,
+            KeyCode::Char('j' | 'm') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
+            KeyCode::Esc => {
+                println!();
+                drain_pending_events();
+                return Ok(None);
+            }
+            KeyCode::Backspace => {
+                line.pop();
+            }
+            KeyCode::Char('c' | 'C') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                println!();
+                drain_pending_events();
+                return Ok(None);
+            }
+            KeyCode::Char(ch)
+                if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                line.push(ch);
+            }
+            _ => continue,
+        }
+        redraw_pid_prompt(&line);
+    }
+    println!();
+    drain_pending_events();
+    let pid = line.trim();
+    if pid.is_empty() {
+        Ok(None)
+    } else {
+        crate::config::parse_pid(pid).map(Some)
+    }
+}
+
+fn new_pid_from_prompt(
+    current_pid: &str,
+    prompt_result: &Result<Option<String>, String>,
+) -> Option<String> {
+    match prompt_result {
+        Ok(Some(new_pid)) if new_pid != current_pid => Some(new_pid.clone()),
+        _ => None,
+    }
+}
+
+fn capture_once(pid: &str, view: View) -> Result<()> {
+    let mut ring = RingBuffer::new();
+    match capture_snapshot(pid, view) {
+        Ok(snap) => {
+            ring.push(snap);
+            if let Some(current) = ring.get_by_offset(0) {
+                print_live_header(current, &ring);
+                print_live_snapshot(current, &ring);
+            }
+            Ok(())
+        }
+        Err(error) => Err(anyhow!("failed to capture snapshot: {error:#}")),
+    }
+}
+
 pub fn run_live() -> Result<()> {
     let stdin_is_tty = crossterm::tty::IsTty::is_tty(&io::stdin());
-    let mut pid = match prompt_for_pid() {
+    let stdout_is_tty = crossterm::tty::IsTty::is_tty(&io::stdout());
+    let interactive = should_use_interactive(stdin_is_tty, stdout_is_tty);
+
+    let mut pid = match prompt_for_pid_stdin() {
         Ok(Some(pid)) => pid,
         Ok(None) => {
             if !stdin_is_tty {
@@ -556,43 +737,46 @@ pub fn run_live() -> Result<()> {
         Err(error) => return Err(anyhow!(error)),
     };
     let mut view = View::Overview;
-    let mut ring = RingBuffer::new();
 
-    let _terminal = match TerminalGuard::enable() {
+    if !interactive {
+        return capture_once(&pid, view);
+    }
+
+    TERMINATION_SIGNAL.store(0, Ordering::SeqCst);
+    let signal_guard = SignalGuard::install();
+    let terminal = match TerminalGuard::enable() {
         Ok(guard) => guard,
-        Err(_) => {
-            // Not a TTY — run in non-interactive mode: capture one snapshot and display
-            match capture_snapshot(&pid, view) {
-                Ok(snap) => {
-                    ring.push(snap);
-                    if let Some(current) = ring.get_by_offset(0) {
-                        print_live_header(current, &ring);
-                        print_live_snapshot(current, &ring);
-                    }
-                }
-                Err(e) => return Err(anyhow!("failed to capture snapshot: {e:#}")),
-            }
-            return Ok(());
-        }
+        Err(_) => return capture_once(&pid, view),
     };
 
-    let result = (|| -> Result<()> {
-        let mut sampler = Sampler::new();
-        let mut capture_error: Option<String> = None;
-        let mut last_capture: Option<Instant> = None;
-        let mut force_capture = true;
-        let refresh = Duration::from_secs(1);
+    let mut ring = RingBuffer::new();
+    let mut sampler = Sampler::new();
+    let mut capture_error: Option<String> = None;
+    let mut process_start_time: Option<u64> = None;
+    let mut last_capture: Option<Instant> = None;
+    let mut force_capture = true;
+    let refresh = Duration::from_secs(1);
 
+    let result = (|| -> Result<()> {
         loop {
+            if requested_termination_signal().is_some() {
+                break;
+            }
             if ring.browse_offset == 0
                 && (force_capture || last_capture.map_or(true, |last| last.elapsed() >= refresh))
             {
                 match capture_snapshot_with_sampler(&pid, view, &mut sampler) {
                     Ok(snap) => {
+                        if process_start_time.is_some()
+                            && process_start_time != Some(snap.basic.start_time_ticks)
+                        {
+                            ring.clear();
+                        }
+                        process_start_time = Some(snap.basic.start_time_ticks);
                         ring.push(snap);
                         capture_error = None;
                     }
-                    Err(e) => capture_error = Some(format!("{e:#}")),
+                    Err(error) => capture_error = Some(format!("{error:#}")),
                 }
                 last_capture = Some(Instant::now());
                 force_capture = false;
@@ -600,12 +784,12 @@ pub fn run_live() -> Result<()> {
 
             if let Some(current) = ring.get_by_offset(ring.browse_offset) {
                 print_live_header(current, &ring);
-                if let Some(err) = &capture_error {
-                    println!("capture error: {err}");
+                if let Some(error) = &capture_error {
+                    println!("capture error: {error}");
                 }
                 print_live_snapshot(current, &ring);
-            } else if let Some(err) = &capture_error {
-                print_live_error(&pid, view, err);
+            } else if let Some(error) = &capture_error {
+                print_live_error(&pid, view, error);
             }
             let _ = io::stdout().flush();
 
@@ -613,13 +797,25 @@ pub fn run_live() -> Result<()> {
                 last_capture.map_or(refresh, |last| refresh.saturating_sub(last.elapsed()))
             } else {
                 refresh
-            };
-            if !event::poll(timeout)? {
-                continue;
+            }
+            .min(Duration::from_millis(250));
+
+            match event::poll(timeout) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error.into()),
+            }
+            if requested_termination_signal().is_some() {
+                break;
             }
 
-            let ev = event::read()?;
-            let key = match &ev {
+            let event = match event::read() {
+                Ok(event) => event,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error.into()),
+            };
+            let key = match &event {
                 Event::Key(KeyEvent { code, .. }) => *code,
                 _ => continue,
             };
@@ -627,28 +823,23 @@ pub fn run_live() -> Result<()> {
             match key {
                 KeyCode::Char('1') => {
                     view = View::Memory;
-                    ring.clear();
-                    force_capture = true;
+                    reset_view_history(&mut ring, &mut sampler, &mut force_capture);
                 }
                 KeyCode::Char('2') => {
                     view = View::Network;
-                    ring.clear();
-                    force_capture = true;
+                    reset_view_history(&mut ring, &mut sampler, &mut force_capture);
                 }
                 KeyCode::Char('3') => {
                     view = View::Threads;
-                    ring.clear();
-                    force_capture = true;
+                    reset_view_history(&mut ring, &mut sampler, &mut force_capture);
                 }
                 KeyCode::Char('4') => {
                     view = View::Io;
-                    ring.clear();
-                    force_capture = true;
+                    reset_view_history(&mut ring, &mut sampler, &mut force_capture);
                 }
                 KeyCode::Char('5') => {
                     view = View::Overview;
-                    ring.clear();
-                    force_capture = true;
+                    reset_view_history(&mut ring, &mut sampler, &mut force_capture);
                 }
                 KeyCode::Char('k') | KeyCode::Up => {
                     if ring.browse_offset + 1 < ring.len() {
@@ -656,38 +847,57 @@ pub fn run_live() -> Result<()> {
                     }
                 }
                 KeyCode::Char('j') | KeyCode::Down => {
-                    if ring.browse_offset > 0 {
+                    if ring.browse_offset > 1 {
                         ring.browse_offset -= 1;
+                    } else if ring.browse_offset == 1 {
+                        resume_follow(&mut ring, &mut sampler, &mut force_capture);
                     }
                 }
                 KeyCode::Char('f') => {
-                    ring.browse_offset = 0;
+                    resume_follow(&mut ring, &mut sampler, &mut force_capture);
                     force_capture = true;
                 }
                 KeyCode::Char('0') => {
-                    disable_raw_mode()?;
-                    match prompt_for_pid() {
-                        Ok(Some(new_pid)) => {
-                            pid = new_pid;
-                            sampler = Sampler::new();
-                        }
-                        Ok(None) => eprintln!("invalid input"),
-                        Err(error) => eprintln!("error: {}", util::terminal_safe(&error)),
+                    let prompt_result = prompt_for_pid_events();
+                    if requested_termination_signal().is_some() {
+                        break;
                     }
-                    enable_raw_mode()?;
-                    fix_raw_output();
-                    ring.clear();
-                    last_capture = None;
-                    force_capture = true;
+                    if let Some(new_pid) = new_pid_from_prompt(&pid, &prompt_result) {
+                        let mut new_sampler = Sampler::new();
+                        match capture_snapshot_with_sampler(&new_pid, view, &mut new_sampler) {
+                            Ok(snap) => {
+                                pid = new_pid;
+                                sampler = new_sampler;
+                                process_start_time = Some(snap.basic.start_time_ticks);
+                                ring.clear();
+                                ring.push(snap);
+                                capture_error = None;
+                                last_capture = Some(Instant::now());
+                                force_capture = false;
+                            }
+                            Err(error) => {
+                                capture_error = Some(format!("failed to switch PID: {error:#}"));
+                                last_capture = Some(Instant::now());
+                            }
+                        }
+                    } else if let Err(error) = prompt_result {
+                        capture_error = Some(error);
+                        last_capture = Some(Instant::now());
+                    }
                 }
                 KeyCode::Esc | KeyCode::Char('q') => break,
-                KeyCode::Char('c') if key_modifiers_ctrl(&ev) => break,
+                KeyCode::Char('c') if key_modifiers_ctrl(&event) => break,
                 _ => {}
             }
         }
         Ok(())
     })();
 
+    drop(terminal);
+    drop(signal_guard);
+    if let Some(signal) = requested_termination_signal() {
+        reraise_termination_signal(signal);
+    }
     result
 }
 
@@ -728,17 +938,120 @@ mod tests {
 
         ring.browse_offset = 2;
         let series = collect_overview_series(&ring);
-        assert_eq!(series.0, vec![1_000]);
-        assert_eq!(series.1, vec![100]);
+        assert_eq!(series.0, vec![Some(1_000)]);
+        assert_eq!(series.1, vec![Some(100)]);
 
         ring.browse_offset = 1;
         let series = collect_overview_series(&ring);
-        assert_eq!(series.0, vec![1_000, 2_000]);
-        assert_eq!(series.1, vec![100, 200]);
+        assert_eq!(series.0, vec![Some(1_000), Some(2_000)]);
+        assert_eq!(series.1, vec![Some(100), Some(200)]);
 
         ring.browse_offset = 0;
         let series = collect_overview_series(&ring);
-        assert_eq!(series.0, vec![1_000, 2_000, 3_000]);
-        assert_eq!(series.1, vec![100, 200, 300]);
+        assert_eq!(series.0, vec![Some(1_000), Some(2_000), Some(3_000)]);
+        assert_eq!(series.1, vec![Some(100), Some(200), Some(300)]);
+    }
+
+    #[test]
+    fn interactive_mode_requires_stdin_and_stdout_ttys() {
+        assert!(!should_use_interactive(false, false));
+        assert!(!should_use_interactive(true, false));
+        assert!(!should_use_interactive(false, true));
+        assert!(should_use_interactive(true, true));
+    }
+
+    #[test]
+    fn overview_invalid_samples_are_gaps_not_zeroes() {
+        let mut first = snapshot(100, 1_000);
+        first.network_brief.rates_valid = true;
+        first.network_brief.rx_bps = 10;
+        first.network_brief.tx_bps = 20;
+        first.io_stats.rates_valid = true;
+        first.io_stats.read_bps = 30;
+        first.io_stats.write_bps = 40;
+
+        let mut invalid = snapshot(200, 0);
+        invalid.basic.cpu_valid = false;
+
+        let mut last = snapshot(300, 3_000);
+        last.network_brief.rates_valid = true;
+        last.network_brief.rx_bps = 50;
+        last.network_brief.tx_bps = 60;
+        last.io_stats.rates_valid = true;
+        last.io_stats.read_bps = 70;
+        last.io_stats.write_bps = 80;
+
+        let mut ring = RingBuffer::new();
+        ring.push(first);
+        ring.push(invalid);
+        ring.push(last);
+
+        let series = collect_overview_series(&ring);
+        assert_eq!(series.0, vec![Some(1_000), None, Some(3_000)]);
+        assert_eq!(series.2, vec![Some(10), None, Some(50)]);
+        assert_eq!(series.3, vec![Some(20), None, Some(60)]);
+        assert_eq!(series.4, vec![Some(30), None, Some(70)]);
+        assert_eq!(series.5, vec![Some(40), None, Some(80)]);
+
+        let plot = util::render_optional_sparkline(&series.0);
+        assert_eq!(plot.chars().count(), 3);
+        assert_eq!(plot.chars().nth(1), Some('·'));
+    }
+
+    #[test]
+    fn resume_follow_resets_sampler_after_history_pause() {
+        let mut ring = RingBuffer::new();
+        ring.push(snapshot(100, 1_000));
+        ring.browse_offset = 1;
+        let mut sampler = Sampler::new();
+        sampler.begin_process(123, 1);
+        assert!(sampler.has_samples());
+        let mut force_capture = false;
+
+        resume_follow(&mut ring, &mut sampler, &mut force_capture);
+        assert_eq!(ring.browse_offset, 0);
+        assert!(force_capture);
+        assert!(!sampler.has_samples());
+    }
+
+    #[test]
+    fn view_change_resets_sampler_after_history_pause() {
+        let mut ring = RingBuffer::new();
+        ring.push(snapshot(100, 1_000));
+        ring.browse_offset = 1;
+        let mut sampler = Sampler::new();
+        sampler.begin_process(123, 1);
+        let mut force_capture = false;
+
+        reset_view_history(&mut ring, &mut sampler, &mut force_capture);
+        assert_eq!(ring.browse_offset, 0);
+        assert!(ring.is_empty());
+        assert!(force_capture);
+        assert!(!sampler.has_samples());
+    }
+
+    #[test]
+    fn resume_follow_does_not_reset_current_samples() {
+        let mut ring = RingBuffer::new();
+        ring.push(snapshot(100, 1_000));
+        let mut sampler = Sampler::new();
+        sampler.begin_process(123, 1);
+        let mut force_capture = false;
+
+        resume_follow(&mut ring, &mut sampler, &mut force_capture);
+        assert_eq!(ring.browse_offset, 0);
+        assert!(!force_capture);
+        assert!(sampler.has_samples());
+    }
+
+    #[test]
+    fn pid_prompt_only_switches_to_a_different_valid_pid() {
+        assert_eq!(
+            new_pid_from_prompt("123", &Ok(Some("456".to_string()))),
+            Some("456".to_string())
+        );
+        assert_eq!(new_pid_from_prompt("123", &Ok(Some("123".to_string()))), None);
+        assert_eq!(new_pid_from_prompt("123", &Ok(None)), None);
+        assert_eq!(new_pid_from_prompt("123", &Err("invalid PID".to_string())), None);
     }
 }

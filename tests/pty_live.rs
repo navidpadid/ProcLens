@@ -1,0 +1,380 @@
+use libc::{c_char, c_int, pid_t};
+use std::ffi::{CStr, CString};
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use tempfile::TempDir;
+
+#[link(name = "util")]
+extern "C" {}
+
+fn binary() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_proclens"))
+}
+
+fn contains(output: &[u8], needle: &[u8]) -> bool {
+    output.windows(needle.len()).any(|window| window == needle)
+}
+
+fn write(path: &Path, content: &str) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, content).unwrap();
+}
+
+fn add_fake_process(root: &Path, pid: u32) {
+    let pid = pid.to_string();
+    write(
+        &root.join(format!("{pid}/status")),
+        "Name:\tfoo\nVmRSS:\t  1024 kB\nVmSize:\t  2048 kB\nVmSwap:\t    64 kB\nRssAnon:\t   512 kB\nRssFile:\t   256 kB\nRssShmem:\t   128 kB\n",
+    );
+    write(
+        &root.join(format!("{pid}/stat")),
+        "123 (my proc) S 1 123 123 0 -1 4194304 100 0 5 0 10 20 0 0 20 0 1 0 12345 1000 100 0 0 0\n",
+    );
+    write(
+        &root.join(format!("{pid}/io")),
+        "rchar: 1000\nwchar: 2000\nsyscr: 10\nsyscw: 20\nread_bytes: 4096\nwrite_bytes: 8192\ncancelled_write_bytes: 0\n",
+    );
+    write(
+        &root.join(format!("{pid}/maps")),
+        "00400000-0040b000 r--p 00000000 00:00 0 /usr/bin/foo\n0040b000-00410000 r-xp 0000b000 00:00 0 /usr/bin/foo\n00410000-00412000 rw-p 00000000 00:00 0 /usr/bin/foo\n01a00000-01a21000 rw-p 00000000 00:00 0 [heap]\n7ffd12345000-7ffd12366000 rw-p 00000000 00:00 0 [stack]\n",
+    );
+    write(&root.join(format!("{pid}/cmdline")), "/usr/bin/foo --bar\0");
+    write(&root.join(format!("{pid}/oom_score_adj")), "0\n");
+    write(
+        &root.join(format!("{pid}/task/{pid}/stat")),
+        "123 (my proc) S 1 123 123 0 -1 4194304 100 0 5 0 10 20 0 0 20 0 1 0 12345 1000 100 0 0 0\n",
+    );
+    write(&root.join(format!("{pid}/task/{pid}/status")), "Cpus_allowed_list:\t0-3\n");
+    write(
+        &root.join(format!("{pid}/net/tcp")),
+        "  sl  local_address rem_address   st tx_queue:rx_queue tr tm->when retrnsmt uid timeout inode\n   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 4242 1 0000000000000000 100 0 0 10 0\n",
+    );
+    fs::create_dir_all(root.join(format!("{pid}/fd"))).unwrap();
+    std::os::unix::fs::symlink("socket:[4242]", root.join(format!("{pid}/fd/3"))).unwrap();
+}
+
+fn fake_proc(pids: &[u32]) -> TempDir {
+    let dir = TempDir::new().unwrap();
+    write(&dir.path().join("uptime"), "1000.00 0.00\n");
+    for &pid in pids {
+        add_fake_process(dir.path(), pid);
+    }
+    dir
+}
+
+fn child_environment(root: &Path) -> (Vec<CString>, Vec<*const c_char>) {
+    let mut entries: Vec<CString> = std::env::vars_os()
+        .filter(|(key, _)| key != "PROCLENS_PROC_DIR" && key != "NO_COLOR")
+        .map(|(key, value)| {
+            let mut entry = key.as_bytes().to_vec();
+            entry.push(b'=');
+            entry.extend_from_slice(value.as_bytes());
+            CString::new(entry).unwrap()
+        })
+        .collect();
+    entries.push(CString::new(format!("PROCLENS_PROC_DIR={}", root.display())).unwrap());
+    entries.push(CString::new("NO_COLOR=1").unwrap());
+    entries.push(CString::new("TERM=xterm-256color").unwrap());
+    let mut pointers: Vec<*const c_char> = entries.iter().map(|entry| entry.as_ptr()).collect();
+    pointers.push(std::ptr::null());
+    (entries, pointers)
+}
+
+struct PtyChild {
+    pid: pid_t,
+    master: RawFd,
+    slave: File,
+    status: Option<c_int>,
+}
+
+impl PtyChild {
+    fn send(&self, bytes: &[u8]) {
+        let mut written = 0;
+        while written < bytes.len() {
+            let result = unsafe {
+                libc::write(self.master, bytes[written..].as_ptr().cast(), bytes.len() - written)
+            };
+            assert!(result >= 0, "write to PTY failed: {}", std::io::Error::last_os_error());
+            written += result as usize;
+        }
+    }
+
+    fn read_available(&mut self, output: &mut Vec<u8>, timeout: Duration) -> bool {
+        let mut pollfd = libc::pollfd { fd: self.master, events: libc::POLLIN, revents: 0 };
+        let timeout_ms = timeout.as_millis().min(i32::MAX as u128) as c_int;
+        let ready = unsafe { libc::poll(&mut pollfd, 1, timeout_ms) };
+        if ready <= 0 {
+            return false;
+        }
+        let mut received = false;
+        loop {
+            let mut buffer = [0u8; 8192];
+            let count =
+                unsafe { libc::read(self.master, buffer.as_mut_ptr().cast(), buffer.len()) };
+            if count > 0 {
+                output.extend_from_slice(&buffer[..count as usize]);
+                received = true;
+            } else {
+                break;
+            }
+        }
+        received
+    }
+
+    fn try_wait(&mut self) -> Option<c_int> {
+        if self.status.is_some() {
+            return self.status;
+        }
+        let mut status = 0;
+        let result = unsafe { libc::waitpid(self.pid, &mut status, libc::WNOHANG) };
+        if result == self.pid {
+            self.status = Some(status);
+        }
+        self.status
+    }
+
+    fn pump_until(
+        &mut self,
+        output: &mut Vec<u8>,
+        timeout: Duration,
+        mut predicate: impl FnMut(&[u8]) -> bool,
+    ) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if predicate(output) {
+                return true;
+            }
+            if self.try_wait().is_some() {
+                let _ = self.read_available(output, Duration::from_millis(0));
+                return predicate(output);
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            let _ = self.read_available(output, Duration::from_millis(50));
+        }
+    }
+
+    fn wait_with_output(&mut self, output: &mut Vec<u8>, timeout: Duration) -> Option<c_int> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let _ = self.read_available(output, Duration::from_millis(25));
+            if let Some(status) = self.try_wait() {
+                let _ = self.read_available(output, Duration::from_millis(0));
+                return Some(status);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+        }
+    }
+
+    fn slave_termios(&self) -> libc::termios {
+        let mut termios: libc::termios = unsafe { std::mem::zeroed() };
+        let result = unsafe { libc::tcgetattr(self.slave.as_raw_fd(), &mut termios) };
+        assert_eq!(result, 0, "tcgetattr failed: {}", std::io::Error::last_os_error());
+        termios
+    }
+
+    fn slave_is_raw(&self) -> bool {
+        self.slave_termios().c_lflag & libc::ICANON == 0
+    }
+
+    fn slave_is_cooked(&self) -> bool {
+        let termios = self.slave_termios();
+        termios.c_lflag & libc::ICANON != 0 && termios.c_lflag & libc::ECHO != 0
+    }
+}
+
+impl Drop for PtyChild {
+    fn drop(&mut self) {
+        if self.status.is_none() {
+            unsafe {
+                libc::kill(self.pid, libc::SIGKILL);
+                libc::waitpid(self.pid, std::ptr::null_mut(), 0);
+            }
+        }
+        unsafe {
+            libc::close(self.master);
+        }
+    }
+}
+
+fn open_slave(master: RawFd) -> File {
+    let mut buffer = vec![0 as c_char; 256];
+    let result = unsafe { libc::ptsname_r(master, buffer.as_mut_ptr(), buffer.len()) };
+    assert_eq!(result, 0, "ptsname_r failed: {}", std::io::Error::last_os_error());
+    let path = unsafe { CStr::from_ptr(buffer.as_ptr()) };
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOCTTY)
+        .open(Path::new(std::str::from_utf8(path.to_bytes()).unwrap()))
+        .unwrap()
+}
+
+fn spawn_pty(proc_root: &Path, redirect: Option<(RawFd, RawFd)>) -> PtyChild {
+    let binary = CString::new(binary().as_os_str().as_bytes()).unwrap();
+    let argv = [binary.as_ptr(), std::ptr::null()];
+    let (_environment, environment_ptr) = child_environment(proc_root);
+    let mut master = -1;
+    let pid = unsafe {
+        libc::forkpty(&mut master, std::ptr::null_mut(), std::ptr::null(), std::ptr::null())
+    };
+    if pid == 0 {
+        unsafe {
+            let limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            libc::setrlimit(libc::RLIMIT_CORE, &limit);
+            if let Some((stdin_fd, stdout_fd)) = redirect {
+                libc::dup2(stdin_fd, libc::STDIN_FILENO);
+                libc::dup2(stdout_fd, libc::STDOUT_FILENO);
+                libc::dup2(stdout_fd, libc::STDERR_FILENO);
+                if stdin_fd > libc::STDERR_FILENO {
+                    libc::close(stdin_fd);
+                }
+                if stdout_fd > libc::STDERR_FILENO {
+                    libc::close(stdout_fd);
+                }
+            }
+            libc::execve(binary.as_ptr(), argv.as_ptr(), environment_ptr.as_ptr());
+            libc::_exit(127);
+        }
+    }
+    assert!(pid > 0, "forkpty failed: {}", std::io::Error::last_os_error());
+    let flags = unsafe { libc::fcntl(master, libc::F_GETFL) };
+    unsafe {
+        libc::fcntl(master, libc::F_SETFL, flags | libc::O_NONBLOCK);
+    }
+    let slave = open_slave(master);
+    PtyChild { pid, master, slave, status: None }
+}
+
+fn spawn_redirected(proc_root: &Path, input: &[u8], output_path: &Path) -> PtyChild {
+    let mut pipe_fds = [0; 2];
+    assert_eq!(unsafe { libc::pipe(pipe_fds.as_mut_ptr()) }, 0);
+    let mut writer = unsafe { File::from_raw_fd(pipe_fds[1]) };
+    writer.write_all(input).unwrap();
+    drop(writer);
+    let output =
+        OpenOptions::new().create(true).truncate(true).write(true).open(output_path).unwrap();
+    let child = spawn_pty(proc_root, Some((pipe_fds[0], output.as_raw_fd())));
+    unsafe {
+        libc::close(pipe_fds[0]);
+    }
+    child
+}
+
+#[test]
+fn redirected_live_with_controlling_tty_exits_after_one_snapshot() {
+    let proc = fake_proc(&[123]);
+    let output_path = proc.path().join("redirected.out");
+    let mut child = spawn_redirected(proc.path(), b"123\n", &output_path);
+    let mut pty_output = Vec::new();
+    let status = child
+        .wait_with_output(&mut pty_output, Duration::from_secs(5))
+        .expect("redirected live mode hung");
+    assert!(libc::WIFEXITED(status), "child did not exit normally: {status}");
+    assert_eq!(
+        libc::WEXITSTATUS(status),
+        0,
+        "stderr/output: {}",
+        String::from_utf8_lossy(&pty_output)
+    );
+    let output = fs::read_to_string(output_path).unwrap();
+    assert_eq!(output.matches("PROC LENS - LIVE VIEW").count(), 1);
+    assert!(!output.contains("\u{1b}[H\u{1b}[2J"));
+}
+
+#[test]
+fn termination_signals_restore_terminal() {
+    for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
+        let proc = fake_proc(&[123]);
+        let mut child = spawn_pty(proc.path(), None);
+        let mut output = Vec::new();
+        assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
+            output,
+            b"Enter process ID"
+        )));
+        child.send(b"123\n");
+        assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
+            output,
+            b"Mode: live follow"
+        )));
+        assert!(child.slave_is_raw());
+        assert_eq!(unsafe { libc::kill(child.pid, signal) }, 0);
+        let status = child
+            .wait_with_output(&mut output, Duration::from_secs(5))
+            .unwrap_or_else(|| panic!("signal {signal} did not terminate child"));
+        assert!(libc::WIFSIGNALED(status), "signal {signal} exited normally: {status}");
+        assert_eq!(libc::WTERMSIG(status), signal);
+        assert!(child.slave_is_cooked(), "signal {signal} left terminal in raw mode");
+    }
+}
+
+#[test]
+fn pid_prompt_consumes_typeahead_without_replaying_commands() {
+    let proc = fake_proc(&[123, 456]);
+    let mut child = spawn_pty(proc.path(), None);
+    let mut output = Vec::new();
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
+        output,
+        b"Enter process ID"
+    )));
+    child.send(b"123\n");
+    assert!(child
+        .pump_until(&mut output, Duration::from_secs(5), |output| contains(output, b"PID: 123")));
+    child.send(b"0456\n3");
+    assert!(child
+        .pump_until(&mut output, Duration::from_secs(5), |output| contains(output, b"PID: 456")));
+    assert!(!contains(&output, b"Current section: Threads"));
+    child.send(b"q");
+    let status = child
+        .wait_with_output(&mut output, Duration::from_secs(5))
+        .expect("child did not exit after q");
+    assert!(libc::WIFEXITED(status), "child did not exit normally: {status}");
+    assert_eq!(libc::WEXITSTATUS(status), 0);
+}
+
+#[test]
+fn cancelled_pid_prompt_preserves_history() {
+    let proc = fake_proc(&[123]);
+    let mut child = spawn_pty(proc.path(), None);
+    let mut output = Vec::new();
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
+        output,
+        b"Enter process ID"
+    )));
+    child.send(b"123\n");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
+        output,
+        b"Snapshot index: 2/2"
+    )));
+
+    let prompt_start = output.len();
+    child.send(b"0\n");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
+        &output[prompt_start..],
+        b"Enter process ID"
+    )));
+    let after_prompt = output.len();
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
+        let tail = &output[after_prompt..];
+        contains(tail, b"Snapshot index: 2/2") || contains(tail, b"Snapshot index: 3/3")
+    }));
+    assert!(!contains(&output[after_prompt..], b"Snapshot index: 1/1"));
+    assert!(contains(&output[after_prompt..], b"PID: 123"));
+
+    child.send(b"q");
+    let status = child
+        .wait_with_output(&mut output, Duration::from_secs(5))
+        .expect("child did not exit after q");
+    assert!(libc::WIFEXITED(status), "child did not exit normally: {status}");
+    assert_eq!(libc::WEXITSTATUS(status), 0);
+}

@@ -24,20 +24,20 @@ Status values: `Open`, `In progress`, `Fixed`, `Accepted limitation`.
 | PL-011 | Medium | Parsing | cmdline, maps paths, and PID input have correctness/robustness bugs | Fixed |
 | PL-012 | Low | I/O | Every `/proc/<pid>/io` read failure is blamed on `CONFIG_TASK_XACCT` | Fixed |
 | PL-013 | Medium | Netlink | A fixed 50 ms deadline can silently return partial TCP statistics | Fixed |
-| PL-014 | High | Live mode | Redirected live mode can hang when a controlling terminal is available | Open |
-| PL-015 | High | Live sampling | PID/TID reuse contaminates CPU, thread, I/O, and network samples | Open |
+| PL-014 | High | Live mode | Redirected live mode can hang when a controlling terminal is available | Fixed |
+| PL-015 | High | Live sampling | PID/TID reuse contaminates CPU, thread, I/O, and network samples | Fixed |
 | PL-016 | Medium | Network | UDP/UDP6 drop counters are read but discarded | Open |
 | PL-017 | Medium | Network | UDP-only workloads report valid zero rates and mixed rates are presented as generic | Open |
 | PL-018 | Medium | Network | One non-UTF-8 Unix socket path discards the entire Unix socket table | Open |
 | PL-019 | Medium | Memory | ELF layout uses only the first executable and first writable `PT_LOAD` | Open |
 | PL-020 | Medium | Network | Queue values combine byte counts, connection counts, and kernel memory accounting | Open |
 | PL-021 | Medium | Netlink | An IPv6 dump failure discards successful IPv4 TCP statistics | Open |
-| PL-022 | Medium | Live rendering | Invalid samples are plotted as valid zero values | Open |
-| PL-023 | Medium | Live terminal | Signal termination bypasses the terminal restore guard | Open |
+| PL-022 | Medium | Live rendering | Invalid samples are plotted as valid zero values | Fixed |
+| PL-023 | Medium | Live terminal | Signal termination bypasses the terminal restore guard | Fixed |
 | PL-024 | Low | Threads | Thread fallback fabricates count and thread metadata | Open |
-| PL-025 | Low | Live mode | A cancelled or invalid PID change clears history | Open |
-| PL-026 | Low | Live input | Type-ahead can bypass the PID prompt and replay as view commands | Open |
-| PL-027 | Low | Live sampling | The first sample after history pause averages the whole paused interval | Open |
+| PL-025 | Low | Live mode | A cancelled or invalid PID change clears history | Fixed |
+| PL-026 | Low | Live input | Type-ahead can bypass the PID prompt and replay as view commands | Fixed |
+| PL-027 | Low | Live sampling | The first sample after history pause averages the whole paused interval | Fixed |
 | PL-028 | Low | Network | Unix listening sockets are reported as `UNCONNECTED` | Open |
 | PL-029 | Low | Network | IPv4-mapped IPv6 loopback addresses are classified as `unknown` | Open |
 | PL-030 | Low | Network | More than eight inferred network devices are silently omitted | Open |
@@ -334,6 +334,15 @@ must feed two different start times with non-decreasing CPU counters for one PID
 and verify that the first sample of the new process is `N/A`, not a lifetime
 spike. A cancelled PID input must leave the selected PID and all history intact.
 
+**Completed:** 2026-12-15. `tests/pty_live.rs` now covers redirected execution
+under a controlling PTY, `SIGTERM`/`SIGHUP`/`SIGQUIT` terminal restoration,
+type-ahead with trailing-command rejection, and cancelled-PID history
+preservation. Collector tests cover same-PID/different-start-time reset and
+thread start-time changes. Full stable and MSRV 1.75 suites, fmt, clippy
+`-D warnings`, and 14/14 Docker E2E assertions passed. Benchmark remains within
+target at about 0.079 ms per capture; `cargo audit` has only the pre-existing
+`paste` unmaintained warning.
+
 ### Phase 5 — Network and socket accuracy
 
 **Issues:** `PL-016`, `PL-017`, `PL-018`, `PL-020`, `PL-021`, `PL-028`,
@@ -441,8 +450,9 @@ user-visible effect.
 
 ## PL-014 — Redirected live mode can hang with a controlling terminal
 
-**Planned phase:** 4 · **Status:** Open
+**Phase:** 4 · **Status:** Fixed
 
+**Implemented:** Interactivity now requires both stdin and stdout to be TTYs; redirected invocations always take the one-shot path.
 
 **Files:** `src/live.rs:561-577`, `src/live.rs:31-45`
 
@@ -464,8 +474,9 @@ TTY.
 
 ## PL-015 — PID/TID reuse contaminates live samples
 
-**Planned phase:** 4 · **Status:** Open
+**Phase:** 4 · **Status:** Fixed
 
+**Implemented:** Sampler identity is keyed by PID and process start time. Process/thread CPU and I/O/network baselines reset on a new process generation; live history is cleared when the start time changes.
 
 **Files:** `src/collector.rs:198-244`, `src/collector.rs:247-274`,
 `src/live.rs:546`, `src/procfs.rs` (`ProcStat.starttime`)
@@ -490,7 +501,6 @@ may survive.
 
 **Planned phase:** 5 · **Status:** Open
 
-
 **Files:** `src/net.rs:79-107`, `src/collector.rs:109`,
 `src/render.rs:183`, `docs/TECHNICAL.md:101`
 
@@ -511,7 +521,6 @@ reproduction and compare with `ss -u -a -m` or the raw proc field.
 
 **Planned phase:** 5 · **Status:** Open
 
-
 **Files:** `src/collector.rs:212-244`, `src/collector.rs:427-430`,
 `src/live.rs:370-380`
 
@@ -530,7 +539,6 @@ that all labels/JSON fields match the actual counter scope.
 ## PL-018 — Non-UTF-8 Unix paths hide the entire socket table
 
 **Planned phase:** 5 · **Status:** Open
-
 
 **File:** `src/net.rs:143-147`
 
@@ -551,7 +559,6 @@ characters.
 
 **Planned phase:** 6 · **Status:** Open
 
-
 **File:** `src/elf.rs:62-75`
 
 The parser keeps only the first executable `PT_LOAD` and first writable
@@ -571,7 +578,6 @@ non-overlapping.
 ## PL-020 — Queue values mix bytes, connection counts, and kernel memory
 
 **Planned phase:** 5 · **Status:** Open
-
 
 **Files:** `src/net.rs:93-95`, `src/net.rs:69-107`, render/JSON field names
 
@@ -594,7 +600,6 @@ must not add `1` to a byte total.
 
 **Planned phase:** 5 · **Status:** Open
 
-
 **File:** `src/netlink.rs:190-194`
 
 `tcp_stats` returns the result of the IPv6 dump with `?`, so an IPv6 error
@@ -611,8 +616,9 @@ the opposite case and the both-success case.
 
 ## PL-022 — Invalid samples become zero-valued sparkline points
 
-**Planned phase:** 4 · **Status:** Open
+**Phase:** 4 · **Status:** Fixed
 
+**Implemented:** Trend series carry optional values. Invalid samples render as middle-dot gaps and are excluded from min/max scaling.
 
 **File:** `src/live.rs:500-522`
 
@@ -631,8 +637,9 @@ baseline or min/max scaling. Exercise first-frame CPU/rate output in a PTY.
 
 ## PL-023 — Signals bypass terminal restoration
 
-**Planned phase:** 4 · **Status:** Open
+**Phase:** 4 · **Status:** Fixed
 
+**Implemented:** SIGTERM, SIGHUP, SIGQUIT, and SIGINT use cleanup-aware handlers. The loop exits, drops the terminal guard, restores prior handlers, and re-raises the original signal.
 
 **File:** `src/live.rs:31-45`
 
@@ -652,7 +659,6 @@ be restored. Repeat with `q`, `Esc`, `Ctrl+C`, stdout failure, and panic paths.
 
 **Planned phase:** 6 · **Status:** Open
 
-
 **Files:** `src/collector.rs:459-520`, `src/render.rs:327`
 
 When task enumeration fails, one synthetic thread is created with priority 0,
@@ -671,8 +677,9 @@ ensure no regression.
 
 ## PL-025 — Cancelled/invalid PID change clears history
 
-**Planned phase:** 4 · **Status:** Open
+**Phase:** 4 · **Status:** Fixed
 
+**Implemented:** Only a different valid PID with a successful capture replaces the current PID/history. Cancelled, invalid, same-PID, and failed-switch paths leave history intact.
 
 **Files:** `src/live.rs:679-681` and PID-change call sites
 
@@ -690,8 +697,9 @@ snapshot remain unchanged. A valid switch must still reset history exactly once.
 
 ## PL-026 — Type-ahead bypasses the PID prompt
 
-**Planned phase:** 4 · **Status:** Open
+**Phase:** 4 · **Status:** Fixed
 
+**Implemented:** The PID prompt uses the crossterm event stream, handles raw-mode Enter/Ctrl+J, and drains trailing queued input so it cannot replay as dashboard commands.
 
 **Files:** `src/live.rs:525-543`, `src/live.rs:621-625`
 
@@ -711,8 +719,9 @@ and input longer than the fixed buffer.
 
 ## PL-027 — Post-history rates average across the paused interval
 
-**Planned phase:** 4 · **Status:** Open
+**Phase:** 4 · **Status:** Fixed
 
+**Implemented:** Leaving history through follow, stepping down to live, or changing views resets the sampler and forces a fresh baseline.
 
 **Files:** `src/live.rs` history browse/follow transition and sampler timing
 
@@ -733,7 +742,6 @@ validity around the transition.
 
 **Planned phase:** 5 · **Status:** Open
 
-
 **File:** `src/net.rs:151-157`
 
 Unix socket state is copied from the state column, but listening Unix sockets
@@ -750,7 +758,6 @@ and JSON output.
 ## PL-029 — IPv4-mapped IPv6 loopback is unknown
 
 **Planned phase:** 5 · **Status:** Open
-
 
 **File:** `src/net.rs` address classification/interface inference
 
@@ -769,7 +776,6 @@ address as non-loopback. Add an integration case with an IPv6 dual-stack socket.
 
 **Planned phase:** 5 · **Status:** Open
 
-
 **Files:** `src/net.rs:16`, `src/net.rs:349-355`
 
 `add_netdev` silently ignores unique names after `MAX_NET_DEVICES = 8`. A host
@@ -786,7 +792,6 @@ The preferred behavior is no silent loss of observed device names.
 ## PL-031 — Escaped maps paths break ELF matching
 
 **Planned phase:** 6 · **Status:** Open
-
 
 **Files:** `src/procfs.rs:265`, `src/elf.rs:30-32`
 
@@ -808,7 +813,6 @@ the chosen decoder.
 
 **Planned phase:** 6 · **Status:** Open
 
-
 **File:** `src/procfs.rs:97-106`
 
 The parser requires `fields.len() >= 20` but later reads through index 21 and
@@ -827,7 +831,6 @@ priority, nice, or start time may reach process/thread output.
 
 **Planned phase:** 6 · **Status:** Open
 
-
 **Files:** `src/procfs.rs:348-352` and lifetime CPU calculation
 
 `/proc/uptime` errors are converted to `uptime = 0.0` in the stat path. Since
@@ -844,7 +847,6 @@ normal path must still match independently calculated lifetime CPU.
 ## PL-034 — Partial `/proc/<pid>/io` is treated as complete
 
 **Planned phase:** 6 · **Status:** Open
-
 
 **Files:** `src/procfs.rs:146-214`
 
@@ -864,7 +866,6 @@ works.
 ## PL-035 — Checked addition is missing in aggregate metrics
 
 **Planned phase:** 6 · **Status:** Open
-
 
 **Files:** `src/util.rs:98-100`, `src/render.rs:89`, related aggregate helpers
 

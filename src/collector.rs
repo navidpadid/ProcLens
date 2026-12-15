@@ -44,6 +44,7 @@ impl View {
 #[derive(Debug, Clone, Default)]
 pub struct BasicInfo {
     pub pid: u32,
+    pub start_time_ticks: u64,
     pub comm: String,
     pub cpu_permyriad: u64,
     pub cpu_valid: bool,
@@ -178,7 +179,14 @@ pub struct ThreadInfo {
 #[derive(Debug, Clone, Copy)]
 struct CpuSample {
     ticks: u64,
+    start_time_ticks: u64,
     at: Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ProcessIdentity {
+    pid: u32,
+    start_time_ticks: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -197,6 +205,7 @@ struct IoSample {
 
 #[derive(Debug, Default)]
 pub struct Sampler {
+    process: Option<ProcessIdentity>,
     process_cpu: Option<CpuSample>,
     thread_cpu: HashMap<u32, CpuSample>,
     network: HashMap<u64, CounterSample>,
@@ -207,6 +216,32 @@ pub struct Sampler {
 impl Sampler {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn begin_process(&mut self, pid: u32, start_time_ticks: u64) -> bool {
+        let identity = ProcessIdentity { pid, start_time_ticks };
+        let changed = self.process.is_some() && self.process != Some(identity);
+        if self.process.is_none() {
+            self.process = Some(identity);
+        } else if changed {
+            self.process = Some(identity);
+            self.process_cpu = None;
+            self.thread_cpu.clear();
+            self.network.clear();
+            self.network_initialized = false;
+            self.io = None;
+        }
+        changed
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_samples(&self) -> bool {
+        self.process.is_some()
+            || self.process_cpu.is_some()
+            || !self.thread_cpu.is_empty()
+            || !self.network.is_empty()
+            || self.network_initialized
+            || self.io.is_some()
     }
 
     fn network_rates(&mut self, sockets: &[SocketInfo]) -> (bool, u64, u64) {
@@ -285,8 +320,16 @@ fn sampled_permyriad(delta_ticks: u64, clk_tck: u64, elapsed_ns: u128) -> u64 {
     cap_u128(numerator / denominator)
 }
 
-fn sample_cpu(slot: &mut Option<CpuSample>, ticks: u64, clk_tck: u64) -> (u64, bool) {
-    let now = Instant::now();
+fn sample_cpu_at(
+    slot: &mut Option<CpuSample>,
+    ticks: u64,
+    start_time_ticks: u64,
+    clk_tck: u64,
+    now: Instant,
+) -> (u64, bool) {
+    if slot.is_some_and(|previous| previous.start_time_ticks != start_time_ticks) {
+        *slot = None;
+    }
     let value = slot.and_then(|previous| {
         let elapsed_ns = now.saturating_duration_since(previous.at).as_nanos();
         let delta = ticks.checked_sub(previous.ticks)?;
@@ -296,8 +339,17 @@ fn sample_cpu(slot: &mut Option<CpuSample>, ticks: u64, clk_tck: u64) -> (u64, b
             Some(sampled_permyriad(delta, clk_tck, elapsed_ns))
         }
     });
-    *slot = Some(CpuSample { ticks, at: now });
+    *slot = Some(CpuSample { ticks, start_time_ticks, at: now });
     (value.unwrap_or(0), value.is_some())
+}
+
+fn sample_cpu(
+    slot: &mut Option<CpuSample>,
+    ticks: u64,
+    start_time_ticks: u64,
+    clk_tck: u64,
+) -> (u64, bool) {
+    sample_cpu_at(slot, ticks, start_time_ticks, clk_tck, Instant::now())
 }
 
 fn lifetime_cpu(utime: u64, stime: u64, starttime: u64, clk_tck: u64, uptime: f64) -> u64 {
@@ -309,6 +361,10 @@ fn lifetime_cpu(utime: u64, stime: u64, starttime: u64, clk_tck: u64, uptime: f6
         .min(u64::MAX as u128) as u64;
     let delta_ns = (elapsed * 1e9).min(u64::MAX as f64) as u64;
     util::compute_usage_permyriad(total_ns, delta_ns.max(1))
+}
+
+fn stat_pid(pid: &str) -> u32 {
+    pid.parse().unwrap_or(0)
 }
 
 pub fn capture_snapshot(pid: &str, view: View) -> Result<Snapshot> {
@@ -332,6 +388,9 @@ fn capture_snapshot_inner(
 
     // Basic
     let stat = procfs::read_stat(pid)?;
+    if let Some(sampler) = sampler.as_mut() {
+        sampler.begin_process(stat_pid(pid), stat.starttime);
+    }
     let cmdline = procfs::read_cmdline(pid);
     let clk = procfs::clk_tck().max(1);
     let uptime = procfs::read_uptime_secs();
@@ -339,7 +398,8 @@ fn capture_snapshot_inner(
     let lifetime = lifetime_cpu(stat.utime, stat.stime, stat.starttime, clk, uptime);
     let (cpu_permyriad, cpu_valid, cpu_lifetime_average) = match sampler.as_mut() {
         Some(sampler) => {
-            let (value, valid) = sample_cpu(&mut sampler.process_cpu, total_ticks, clk);
+            let (value, valid) =
+                sample_cpu(&mut sampler.process_cpu, total_ticks, stat.starttime, clk);
             (if valid { value } else { lifetime }, valid, false)
         }
         None => (lifetime, true, true),
@@ -347,6 +407,7 @@ fn capture_snapshot_inner(
 
     let basic = BasicInfo {
         pid: pid.parse().unwrap_or(0),
+        start_time_ticks: stat.starttime,
         comm: stat.comm.clone(),
         cpu_permyriad,
         cpu_valid,
@@ -471,7 +532,7 @@ fn collect_threads(
         let (cpu_permyriad, cpu_valid, cpu_lifetime_average) = match sampler.as_mut() {
             Some(sampler) => {
                 let mut slot = sampler.thread_cpu.get(&tid_num).copied();
-                let (value, valid) = sample_cpu(&mut slot, total_ticks, clk_tck);
+                let (value, valid) = sample_cpu(&mut slot, total_ticks, ts.starttime, clk_tck);
                 if let Some(sample) = slot {
                     sampler.thread_cpu.insert(tid_num, sample);
                 }
@@ -524,9 +585,31 @@ fn collect_threads(
 #[cfg(test)]
 mod tests {
     use super::{
-        lifetime_cpu, rate_per_second, sampled_permyriad, IoStats, Sampler, SocketInfo,
-        TrafficSource,
+        capture_snapshot_with_sampler, lifetime_cpu, rate_per_second, sample_cpu_at,
+        sampled_permyriad, CounterSample, CpuSample, IoSample, IoStats, Sampler, SocketInfo,
+        TrafficSource, View,
     };
+    use std::fs;
+    use std::time::{Duration, Instant};
+    use tempfile::TempDir;
+
+    fn write_capture_proc(dir: &TempDir, start_time_ticks: u64) {
+        let root = dir.path();
+        fs::create_dir_all(root.join("123/task/123")).unwrap();
+        let stat = format!(
+            "123 (my proc) S 1 123 123 0 -1 4194304 100 0 5 0 10 20 0 0 20 0 1 0 {start_time_ticks} 1000 100 0 0 0\n"
+        );
+        fs::write(root.join("123/stat"), &stat).unwrap();
+        fs::write(root.join("123/task/123/stat"), &stat).unwrap();
+        fs::write(root.join("123/status"), "Name:\tfoo\nVmRSS:\t1024 kB\nVmSize:\t2048 kB\n")
+            .unwrap();
+        fs::write(
+            root.join("123/io"),
+            "rchar: 1000\nwchar: 2000\nsyscr: 10\nsyscw: 20\nread_bytes: 4096\nwrite_bytes: 8192\ncancelled_write_bytes: 0\n",
+        )
+        .unwrap();
+        fs::write(root.join("uptime"), "1000.00 0.00\n").unwrap();
+    }
 
     #[test]
     fn sampled_cpu_uses_tick_delta_and_elapsed_time() {
@@ -595,6 +678,71 @@ mod tests {
         let mut sampler = Sampler::new();
         assert!(!sampler.network_rates(&[tcp(1, 100, 200), tcp(2, 10, 20)]).0);
         assert!(!sampler.network_rates(&[tcp(1, 300, 400)]).0);
+    }
+
+    #[test]
+    fn process_identity_change_resets_all_sampler_baselines() {
+        let mut sampler = Sampler::new();
+        assert!(!sampler.begin_process(123, 100));
+        let now = Instant::now();
+        sampler.process_cpu = Some(CpuSample { ticks: 10, start_time_ticks: 100, at: now });
+        sampler.thread_cpu.insert(123, CpuSample { ticks: 5, start_time_ticks: 100, at: now });
+        sampler.network.insert(1, CounterSample { rx: 10, tx: 20, at: now });
+        sampler.network_initialized = true;
+        sampler.io = Some(IoSample { read: 30, write: 40, at: now });
+
+        assert!(sampler.begin_process(123, 200));
+        assert!(sampler.process_cpu.is_none());
+        assert!(sampler.thread_cpu.is_empty());
+        assert!(sampler.network.is_empty());
+        assert!(!sampler.network_initialized);
+        assert!(sampler.io.is_none());
+    }
+
+    #[test]
+    fn cpu_sample_resets_when_thread_start_time_changes() {
+        let now = Instant::now();
+        let mut slot =
+            Some(CpuSample { ticks: 100, start_time_ticks: 10, at: now - Duration::from_secs(1) });
+
+        let (value, valid) = sample_cpu_at(&mut slot, 200, 10, 100, now);
+        assert!(valid);
+        assert_eq!(value, 10_000);
+
+        let (_, valid) = sample_cpu_at(&mut slot, 250, 11, 100, now);
+        assert!(!valid);
+        let (value, valid) = sample_cpu_at(&mut slot, 300, 11, 100, now + Duration::from_secs(1));
+        assert!(valid);
+        assert_eq!(value, 5_000);
+    }
+
+    #[test]
+    fn capture_resets_sampler_when_pid_start_time_changes() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = TempDir::new().unwrap();
+        write_capture_proc(&dir, 100);
+        std::env::set_var("PROCLENS_PROC_DIR", dir.path());
+
+        let mut sampler = Sampler::new();
+        let first = capture_snapshot_with_sampler("123", View::Overview, &mut sampler).unwrap();
+        assert_eq!(first.basic.start_time_ticks, 100);
+        assert!(!first.basic.cpu_valid);
+        assert!(!first.io_stats.rates_valid);
+
+        let second = capture_snapshot_with_sampler("123", View::Overview, &mut sampler).unwrap();
+        assert!(second.basic.cpu_valid);
+        assert!(second.io_stats.rates_valid);
+
+        write_capture_proc(&dir, 200);
+        let third = capture_snapshot_with_sampler("123", View::Overview, &mut sampler).unwrap();
+        assert_eq!(third.basic.start_time_ticks, 200);
+        assert!(!third.basic.cpu_valid);
+        assert!(!third.io_stats.rates_valid);
+
+        let fourth = capture_snapshot_with_sampler("123", View::Overview, &mut sampler).unwrap();
+        assert!(fourth.basic.cpu_valid);
+        assert!(fourth.io_stats.rates_valid);
+        std::env::remove_var("PROCLENS_PROC_DIR");
     }
 
     #[test]

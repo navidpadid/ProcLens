@@ -1,6 +1,6 @@
 # ProcLens — Migration Status
 
-Last updated: 2026-12-14
+Last updated: 2026-12-15
 Branch: `rust-userspace-migration`
 
 ## Current State
@@ -11,11 +11,12 @@ removed. The Rust binary builds, all tests pass, clippy is clean with
 `-D warnings`, `cargo audit` is clean, and Docker E2E passes on real Linux.
 Post-migration accuracy gaps are tracked in `docs/KNOWN_ISSUES.md`. Phase 1
 numeric-correctness, Phase 2 robustness, and Phase 3 final hardening work are
-implemented. A subsequent independent audit found 22 additional issues
-(`PL-014` through `PL-035`: 2 High, 8 Medium, 12 Low), including live-mode
-PID reuse, redirected-PTY behavior, UDP accounting, and malformed-input
-robustness. These are open; the branch should not be considered release-ready
-until the new phased remediation plan is complete.
+implemented. Phase 4 of the post-audit remediation plan is complete: live-mode
+PID reuse, redirected-PTY behavior, invalid chart samples, signal cleanup, and
+prompt/history state transitions are fixed and verified. The independent audit
+originally found 22 additional issues (`PL-014` through `PL-035`); 15 remain
+open (0 High, 6 Medium, 12 Low). The branch should not be considered
+release-ready until the remaining phases are complete.
 
 ## Completed
 
@@ -35,21 +36,26 @@ until the new phased remediation plan is complete.
 - [x] Terminal hardening: Drop guard, Ctrl+C modifier, q/Esc quit,
       capture-error display, non-TTY fallback, control-byte escaping,
       `/dev/tty` output repair, and broken-pipe handling
+- [x] Phase 4 live correctness: stdin/stdout interactivity, start-time-keyed
+      sampler identity, validity-aware chart gaps, cleanup-aware signal
+      termination, and transactional PID/history transitions
 - [x] Version plumbing: `build.rs` injects `PROCLENS_VERSION`
 - [x] Release pipeline: binary-only `proclens-vX.Y.Z-linux.tar.gz` with
       userspace install/uninstall scripts
 - [x] Devbox, Makefile shim, Docker E2E with optional corporate CA bundle
 - [x] CI: build, fmt, clippy `-D warnings`, test, cargo-audit, Docker E2E
-- [x] Tests: 35 unit + 9 integration + 14 Docker E2E assertions
+- [x] Tests: 44 unit + 9 integration + 4 PTY + 14 Docker E2E assertions
 - [x] Benchmark: `capture_snapshot` ~0.08ms (target <20ms)
 - [x] Docs: README, TECHNICAL, TESTING, CODE_QUALITY, SCRIPTS, RELEASE,
       copilot-instructions, update-docs-agent
 
 ## Next Steps
 
-1. **Phase 4 — live correctness** — fix redirected PTY behavior, PID-reuse
+1. **Phase 4 — complete (2026-12-15)** — redirected PTY behavior, PID-reuse
    sampler identity, signal cleanup, validity-aware charts, and prompt/history
-   transitions (`PL-014`, `PL-015`, `PL-022`, `PL-023`, `PL-025`–`PL-027`).
+   transitions are fixed (`PL-014`, `PL-015`, `PL-022`, `PL-023`,
+   `PL-025`–`PL-027`). Stable/MSRV tests, clippy, benchmark, and Docker E2E
+   passed.
 2. **Phase 5 — network accuracy** — fix UDP drops/rate scope, Unix socket
    parsing/state, queue semantics, partial netlink results, mapped loopback,
    and device truncation (`PL-016`–`PL-018`, `PL-020`–`PL-021`,

@@ -132,15 +132,27 @@ pub fn format_compact_size(value: u64, suffix: Option<&str>) -> String {
 }
 
 pub fn render_sparkline(values: &[u64]) -> String {
+    let values: Vec<Option<u64>> = values.iter().copied().map(Some).collect();
+    render_optional_sparkline(&values)
+}
+
+pub fn render_optional_sparkline(values: &[Option<u64>]) -> String {
     if values.is_empty() {
         return String::new();
     }
     let levels = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
-    let min = *values.iter().min().unwrap();
-    let max = *values.iter().max().unwrap();
-    let range = max - min;
+    let present: Vec<u64> = values.iter().flatten().copied().collect();
+    let Some(&min) = present.iter().min() else {
+        return "·".repeat(values.len());
+    };
+    let max = *present.iter().max().unwrap();
+    let range = (max as u128).saturating_sub(min as u128);
     let mut out = String::new();
-    for &v in values {
+    for value in values {
+        let Some(value) = *value else {
+            out.push('·');
+            continue;
+        };
         let glyph = if range == 0 {
             if max == 0 {
                 levels[0]
@@ -148,9 +160,10 @@ pub fn render_sparkline(values: &[u64]) -> String {
                 levels[levels.len() - 1]
             }
         } else {
+            let offset = (value as u128).saturating_sub(min as u128);
             let mut idx =
-                ((v - min) * (levels.len() as u64 - 1)).checked_div(range).unwrap_or(0) as usize;
-            if v > 0 && idx < levels.len() - 1 {
+                (offset * (levels.len() as u128 - 1)).checked_div(range).unwrap_or(0) as usize;
+            if value > min && idx < levels.len() - 1 {
                 idx += 1;
             }
             levels[idx]

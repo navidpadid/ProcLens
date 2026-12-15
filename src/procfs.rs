@@ -419,6 +419,7 @@ mod tests {
         assert_eq!(main.state, 'S');
         let thread = read_thread_stat("123", "123").unwrap();
         assert_eq!(thread.comm, "\u{fffd}bad");
+        assert_eq!(thread.starttime, 19);
 
         fs::write(dir.path().join("123/stat"), "123 (broken").unwrap();
         assert!(read_stat("123").is_err());
