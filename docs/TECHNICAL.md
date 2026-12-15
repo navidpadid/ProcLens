@@ -64,7 +64,10 @@ lifetime CPU is `N/A` rather than a fabricated percentage. Live mode uses
 consecutive tick snapshots divided by a monotonic elapsed interval; the first
 live sample is `N/A`. Thread count comes from `stat.num_threads`; when task
 enumeration fails, available fallback metadata is marked with validity flags
-and rendered as `N/A`.
+and rendered as `N/A`; process-wide CPU is never presented as a synthetic
+per-thread value. ELF map identity compares raw pathnames first and then the
+canonical kernel newline escape (`\012`), preserving literal backslashes,
+literal `\012` names, tabs, and trailing carriage returns.
 
 ## I/O Stats
 

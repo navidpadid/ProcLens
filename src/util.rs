@@ -104,6 +104,10 @@ pub fn calculate_total_faults(major: u64, minor: u64) -> u64 {
     major.saturating_add(minor)
 }
 
+pub fn saturating_sum(values: impl IntoIterator<Item = u64>) -> u64 {
+    values.into_iter().fold(0, u64::saturating_add)
+}
+
 pub fn socket_state_to_string(state: u8) -> &'static str {
     match state {
         1 => "ESTABLISHED",
@@ -226,6 +230,8 @@ mod tests {
         assert_eq!(calculate_io_intensity(u64::MAX, 1), u64::MAX);
         assert_eq!(calculate_total_faults(u64::MAX, 1), u64::MAX);
         assert_eq!(calculate_total_faults(7, 5), 12);
+        assert_eq!(saturating_sum([u64::MAX, 1, 2]), u64::MAX);
+        assert_eq!(saturating_sum([1, 2, 3]), 6);
     }
     #[test]
     fn test_terminal_safe() {

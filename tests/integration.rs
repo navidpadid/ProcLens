@@ -11,6 +11,21 @@ fn write(path: &Path, content: &str) {
     fs::write(path, content).unwrap();
 }
 
+fn spawn_retry(command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match command.spawn() {
+            Err(error)
+                if error.raw_os_error() == Some(libc::ETXTBSY)
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+}
+
 fn fake_proc() -> TempDir {
     let dir = TempDir::new().unwrap();
     let root = dir.path();
@@ -253,7 +268,7 @@ fn set_num_threads(proc: &TempDir, count: u64) {
     let mut fields: Vec<&str> = stat[rparen + 1..].split_whitespace().collect();
     let count = count.to_string();
     fields[17] = &count;
-    fs::write(&path, format!("{}) {}", &stat[..=rparen], fields.join(" "))).unwrap();
+    fs::write(&path, format!("{} {}", &stat[..=rparen], fields.join(" "))).unwrap();
 }
 
 #[test]
@@ -269,8 +284,8 @@ fn missing_task_directory_keeps_stat_thread_count_and_unknown_metadata() {
         .assert()
         .success()
         .stdout(predicate::str::contains("Total threads: 4"))
-        .stdout(predicate::str::contains("N/A"))
-        .stdout(predicate::str::contains("  0      0  none").not());
+        .stdout(predicate::str::is_match(r"123\s+my proc\s+N/A\s+S\s+N/A\s+N/A\s+N/A").unwrap())
+        .stdout(predicate::str::contains("CPU values are lifetime averages.").not());
 }
 
 #[test]
@@ -302,4 +317,49 @@ fn partial_io_record_is_unavailable_instead_of_zero_filled() {
         .stdout(predicate::str::contains("status: unavailable"))
         .stdout(predicate::str::contains("invalid /proc/<pid>/io contents"))
         .stdout(predicate::str::contains("io_intensity").not());
+}
+
+#[test]
+fn executable_layout_uses_real_kernel_maps_paths() {
+    let names = [
+        "line\nbreak",
+        "back\\slash",
+        r"literal\012name",
+        "tab\tname",
+        "space name",
+        "carriage\rreturn",
+        "ends\r",
+    ];
+    for name in names {
+        let dir = TempDir::new().unwrap();
+        let executable = dir.path().join(name);
+        fs::copy("/bin/sleep", &executable).unwrap();
+        let mut command = std::process::Command::new(&executable);
+        command.arg("10").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        let mut child = spawn_retry(&mut command).unwrap();
+        let pid = child.id();
+        let proc_exe = Path::new("/proc").join(pid.to_string()).join("exe");
+        let mut running = false;
+        for _ in 0..200 {
+            if fs::read_link(&proc_exe).is_ok_and(|path| path == executable) {
+                running = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let output = if running {
+            Some(Command::cargo_bin("proclens").unwrap().arg(pid.to_string()).output().unwrap())
+        } else {
+            None
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+        let output = output.unwrap_or_else(|| panic!("child did not exec for {name:?}"));
+        assert!(output.status.success(), "proclens failed for {name:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            !stdout.contains("Code Section:     unavailable"),
+            "missing ELF layout for {name:?}:\n{stdout}"
+        );
+    }
 }

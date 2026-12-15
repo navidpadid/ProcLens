@@ -8,7 +8,8 @@ Branch: `rust-userspace-migration`
 The pure userspace Rust migration is functionally complete and validated.
 The kernel module, C CLI, C tests, Kbuild, QEMU harness, and devcontainer are
 removed. The Rust binary builds, all tests pass, clippy is clean with
-`-D warnings`, `cargo audit` is clean, and Docker E2E passes on real Linux.
+`-D warnings`, `cargo audit` has only the pre-existing `paste` warning, and
+Docker E2E passes on real Linux.
 Post-migration accuracy gaps are tracked in `docs/KNOWN_ISSUES.md`. Phase 1
 numeric-correctness, Phase 2 robustness, and Phase 3 final hardening work are
 implemented. Phase 4 of the post-audit remediation plan is complete: live-mode
@@ -18,9 +19,9 @@ accuracy is also complete: UDP drops/rate scope, Unix byte parsing and listener
 state, queue/backlog/kernel-memory separation, partial netlink coverage,
 mapped IPv4 classification, and device-list truncation are fixed. The
 independent audit originally found 22 additional issues (`PL-014` through
-`PL-035`); all 22 are now fixed. The branch should not be
-considered release-ready until Phase 7 final verification and independent
-review are complete.
+`PL-035`); all 22 are now fixed. Phase 7 full verification and independent
+review are complete, including three residual Low findings from that review,
+with no open High, Medium, or unaddressed Low issues.
 
 ## Completed
 
@@ -48,16 +49,19 @@ review are complete.
       byte-safe Unix socket parsing, listener flags, queue/backlog/kernel-memory
       separation, per-family netlink coverage, mapped IPv4 classification, and
       uncapped observed device names
-- [x] Phase 6 robustness: section-aware multi-load ELF ranges, escaped maps
+- [x] Phase 6 robustness: section-aware multi-load ELF ranges, canonical maps
       path identity, stat-based thread-count fallback with validity flags,
       strict stat/IO records, optional uptime propagation, and saturating
       aggregate arithmetic
+- [x] Phase 7 final review: fallback CPU validity, real-kernel maps escaping
+      (including literal backslashes and trailing carriage returns),
+      saturating memory-region totals, and misleading thread CPU footer
 - [x] Version plumbing: `build.rs` injects `PROCLENS_VERSION`
 - [x] Release pipeline: binary-only `proclens-vX.Y.Z-linux.tar.gz` with
       userspace install/uninstall scripts
 - [x] Devbox, Makefile shim, Docker E2E with optional corporate CA bundle
 - [x] CI: build, fmt, clippy `-D warnings`, test, cargo-audit, Docker E2E
-- [x] Tests: 61 unit + 14 integration + 4 PTY + 14 Docker E2E assertions
+- [x] Tests: 60 unit + 15 integration + 4 PTY + 14 Docker E2E assertions
 - [x] Benchmark: `capture_snapshot` ~0.08ms (target <20ms)
 - [x] Docs: README, TECHNICAL, TESTING, CODE_QUALITY, SCRIPTS, RELEASE,
       copilot-instructions, update-docs-agent
@@ -79,9 +83,10 @@ review are complete.
    saturating aggregate arithmetic are fixed (`PL-019`, `PL-024`,
    `PL-031`–`PL-035`). Stable, release, and MSRV suites, clippy, benchmark,
    and Docker E2E passed.
-4. **Phase 7 — full verification** — rerun the audit reproductions, MSRV/stable
-   tests, clippy, audit, benchmark, Docker E2E, and a fresh independent
-   review; update issue statuses before merging to `main`.
+4. **Phase 7 — complete (2026-12-15)** — stable/release/MSRV tests, clippy,
+   audit, benchmark, Docker E2E, original audit reproductions, and independent
+   review passed. Final review fixes are covered by real-kernel path fixtures
+   and 20 repeated parallel integration runs.
 5. **Cut the first userspace release** — apply a `release:minor` label (or
    manual dispatch) to produce `proclens-vX.Y.Z-linux.tar.gz` after the
    remediation phases are complete.

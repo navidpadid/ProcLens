@@ -433,17 +433,19 @@ malformed-record tests must fail closed as invalid/partial and must not change
 CPU, memory, fault, or I/O totals.
 
 **Completed:** 2026-12-15. ELF ranges now prefer `.text`/`.data` sections and
-fall back to all matching load segments; kernel-escaped maps paths are decoded
-for identity comparison; thread count comes from `stat.num_threads` with
+fall back to all matching load segments; maps identity uses raw paths and the
+kernel's newline escaping; thread count comes from `stat.num_threads` with
 validity-aware fallback metadata; strict stat/IO completeness and optional
 uptime propagate failures; audited additions saturate. The multi-load fixture
-matches its `.text`/`.data`/`.bss` layout, and a real helper binary with
-newline, tab, and backslash in its executable path retained its ELF layout.
-The full suite now has 61 unit, 14 integration, and 4 PTY tests, including
-truncated stat, missing uptime, partial I/O, fallback-thread, and `u64::MAX`
-regressions. Stable, release, and MSRV 1.75 tests, fmt, clippy `-D warnings`,
-and 14/14 Docker E2E assertions passed; `cargo audit` has only the pre-existing
-`paste` warning. Benchmark is about 0.083 ms per capture.
+matches its `.text`/`.data`/`.bss` layout, and real helper binaries with
+newline, tab, backslash, literal `\012`, and trailing-carriage-return executable
+paths retained their ELF layout. The suite includes truncated stat, missing
+uptime, partial I/O, fallback-thread, and `u64::MAX` regressions. Stable,
+release, and MSRV 1.75 tests, fmt, clippy `-D warnings`, and 14/14 Docker E2E
+assertions passed; `cargo audit` has only the pre-existing `paste` warning.
+Benchmark is about 0.083 ms per capture. Phase 7 subsequently replaced the
+generic maps decoder with exact raw/canonical matching and added a real-kernel
+path regression; the final suite has 60 unit, 15 integration, and 4 PTY tests.
 
 ### Phase 7 — Full verification and release readiness
 
@@ -472,6 +474,17 @@ UDP-only/dropping-socket traffic, and multi-`PT_LOAD` layout inspection. Confirm
 no open High or Medium items remain before the release branch is considered
 ready. Any accepted residual limitation must be documented as such with its
 user-visible effect.
+
+**Completed:** 2026-12-15. Stable, release, and MSRV 1.75 test suites, fmt,
+clippy `-D warnings`, benchmark, and 14/14 Docker E2E assertions passed;
+`cargo audit` reports only the pre-existing `paste` warning. The controlling-
+TTY/PID-reuse/signal/UDP/live-gap reproductions passed, as did real multi-load
+ELF layout checks. A fresh independent review found and fixed three residual
+Low issues: synthetic-thread CPU validity, exact real-kernel maps escaping
+(including literal backslashes, `\012`, and trailing carriage returns), and
+saturating memory-region totals. The final suite has 60 unit, 15 integration,
+and 4 PTY tests; 20 repeated parallel integration runs passed. No open High,
+Medium, or unaddressed Low findings remain.
 
 ## PL-014 — Redirected live mode can hang with a controlling terminal
 
@@ -693,7 +706,11 @@ misleading metadata.
 
 **Implementation:** retain `stat.num_threads` independently of task listing.
 Render unavailable thread records as unknown/unavailable and use `Option` or
-validity flags for priority, nice, affinity, and CPU values.
+validity flags for priority, nice, affinity, and CPU values. Phase 7 review
+found that the synthetic record still claimed process-wide CPU as per-thread
+CPU in one-shot mode. Fallback CPU is now always invalid, and the lifetime-
+average footer only appears when at least one displayed thread CPU value is
+valid.
 
 **Verification:** create a four-thread process, make task enumeration fail in a
 fixture, and assert the process thread count remains four while unavailable
@@ -820,19 +837,22 @@ The preferred behavior is no silent loss of observed device names.
 
 **Files:** `src/procfs.rs:265`, `src/elf.rs:30-32`
 
-Kernel maps output escapes newline and some other path bytes (for example
-`\012`). ProcLens compares that escaped string directly with the raw
-`read_link("/proc/<pid>/exe")` path. An executable filename containing a
-newline therefore loses its maps/ELF layout.
+Kernel maps output escapes newline as `\012`. ProcLens originally compared that
+escaped string directly with the raw `read_link("/proc/<pid>/exe")` path, so an
+executable filename containing a newline lost its maps/ELF layout. A later
+generic decoder also treated literal backslashes and `\012` sequences as
+escapes; `str::lines()` additionally discarded a filename's trailing carriage
+return.
 
-**Implementation:** decode the kernel's maps pathname escaping for path
-comparison, or compare canonical escaped forms. Keep display escaping separate
-from identity comparison.
+**Implementation:** compare the raw maps path first, then compare against the
+canonical kernel form with newline replaced by `\012`. Do not decode literal
+backslashes or octal-looking filename bytes. Parse maps records with a
+newline-only splitter so trailing carriage returns are preserved.
 
-**Verification:** create a copy of a test executable with a newline in its
-filename, execute it, and assert its maps paths match the executable and ELF
-layout is available. Include tab and literal-backslash cases if supported by
-the chosen decoder.
+**Verification:** create copies of a test executable with newline, backslash,
+literal `\012`, tab, space, and trailing-carriage-return names; execute each and
+assert its ELF layout is available. Unit coverage uses the corresponding real
+kernel maps spellings.
 
 ## PL-032 — Truncated `stat` records are accepted as zero-valued
 
@@ -899,8 +919,11 @@ major faults with `+`. Hostile or corrupt proc values can wrap in release or
 panic in debug builds.
 
 **Implementation:** use saturating or explicitly checked arithmetic for every
-audited aggregate and define the overflow display behavior.
+audited aggregate and define the overflow display behavior. Phase 7 also found
+the memory-region `.sum()` used for visualization; it now uses a saturating
+sum helper.
 
 **Verification:** test `u64::MAX` plus a nonzero value in both debug and release
 tests. The result must saturate or return an explicit overflow/invalid state;
-it must never wrap to a small number or panic.
+it must never wrap to a small number or panic. This includes memory-region
+visualization totals.

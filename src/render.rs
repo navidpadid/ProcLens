@@ -149,7 +149,7 @@ fn print_memory_layout(snap: &Snapshot) {
             exists: ml.stack_start > ml.stack_end,
         },
     ];
-    let total: u64 = regions.iter().filter(|r| r.exists).map(|r| r.size).sum();
+    let total = util::saturating_sum(regions.iter().filter(|r| r.exists).map(|r| r.size));
     if total > 0 {
         println!();
         println!("Memory Layout Visualization:");
@@ -351,7 +351,7 @@ fn print_threads(snap: &Snapshot) {
     }
     println!("-----------------------------------------------------------------");
     println!("Total threads: {}", snap.thread_count);
-    if snap.basic.cpu_lifetime_average {
+    if snap.threads.iter().any(|thread| thread.cpu_valid && thread.cpu_lifetime_average) {
         println!("CPU values are lifetime averages.");
     }
 }

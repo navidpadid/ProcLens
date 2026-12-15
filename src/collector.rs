@@ -615,21 +615,12 @@ fn collect_threads(
 
     // Fallback: if no task dir, use main stat
     if threads.is_empty() {
-        let lifetime = uptime
-            .map(|uptime| lifetime_cpu(stat.utime, stat.stime, stat.starttime, clk_tck, uptime));
-        let (cpu_permyriad, cpu_valid, cpu_lifetime_average) = match sampler.as_mut() {
-            Some(_) => (0, false, false),
-            None => match lifetime {
-                Some(lifetime) => (lifetime, true, true),
-                None => (0, false, false),
-            },
-        };
         threads.push(ThreadInfo {
             tid: pid.parse().unwrap_or(0),
             name: stat.comm.clone(),
-            cpu_permyriad,
-            cpu_valid,
-            cpu_lifetime_average,
+            cpu_permyriad: 0,
+            cpu_valid: false,
+            cpu_lifetime_average: false,
             state: util::thread_state_char_from_str(&stat.state.to_string()),
             priority: 0,
             priority_valid: false,

@@ -27,8 +27,14 @@ fn normalize_path(value: &str) -> &str {
     value.strip_suffix(" (deleted)").unwrap_or(value)
 }
 
+fn escape_maps_path(value: &str) -> String {
+    value.replace('\n', "\\012")
+}
+
 fn path_matches(map_path: &str, exe_path: &str) -> bool {
-    normalize_path(&crate::procfs::decode_maps_path(map_path)) == normalize_path(exe_path)
+    let map_path = normalize_path(map_path);
+    let exe_path = normalize_path(exe_path);
+    map_path == exe_path || map_path == normalize_path(&escape_maps_path(exe_path))
 }
 
 fn load_bias(elf: &goblin::elf::Elf, maps: &[MapEntry], exe_path: &str) -> Option<u64> {
@@ -398,8 +404,13 @@ mod tests {
 
     #[test]
     fn matches_kernel_escaped_map_pathnames() {
+        assert!(path_matches("/tmp/proclens\\012bin", "/tmp/proclens\nbin"));
+        assert!(path_matches("/tmp/tab\tname", "/tmp/tab\tname"));
+        assert!(path_matches(r"/tmp/back\slash", r"/tmp/back\slash"));
+        assert!(path_matches(r"/tmp/literal\012name", r"/tmp/literal\012name"));
+
         let exe_path = "/tmp/proclens\nbin\\name\t";
-        let map_path = r"/tmp/proclens\012bin\\name\011";
+        let map_path = "/tmp/proclens\\012bin\\name\t";
         assert!(path_matches(map_path, exe_path));
         assert!(path_matches(&format!("{map_path} (deleted)"), &format!("{exe_path} (deleted)")));
     }

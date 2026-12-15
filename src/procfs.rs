@@ -248,37 +248,6 @@ pub struct MapEntry {
     pub pathname: String,
 }
 
-pub fn decode_maps_path(value: &str) -> String {
-    let bytes = value.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'\\' && index + 1 < bytes.len() {
-            if bytes[index + 1] == b'\\' {
-                decoded.push(b'\\');
-                index += 2;
-                continue;
-            }
-            if index + 3 < bytes.len()
-                && bytes[index + 1..=index + 3].iter().all(u8::is_ascii_digit)
-                && bytes[index + 1..=index + 3].iter().all(|digit| *digit <= b'7')
-            {
-                let value = u16::from(bytes[index + 1] - b'0') * 64
-                    + u16::from(bytes[index + 2] - b'0') * 8
-                    + u16::from(bytes[index + 3] - b'0');
-                if value <= u16::from(u8::MAX) {
-                    decoded.push(value as u8);
-                    index += 4;
-                    continue;
-                }
-            }
-        }
-        decoded.push(bytes[index]);
-        index += 1;
-    }
-    String::from_utf8_lossy(&decoded).into_owned()
-}
-
 fn next_maps_field<'a>(rest: &mut &'a str) -> &'a str {
     let trimmed = rest.trim_start();
     if trimmed.is_empty() {
@@ -295,7 +264,7 @@ pub fn read_maps(pid: &str) -> Result<Vec<MapEntry>> {
     let path = proc_file(pid, "maps");
     let content = read_file(&path)?;
     let mut entries = Vec::new();
-    for line in content.lines() {
+    for line in content.split_terminator('\n') {
         // format: 00400000-0040b000 r--p 00000000 00:00 0  /usr/bin/foo
         // or:     7f...-7f... rw-p 00000000 00:00 0  [heap]
         let mut rest = line;
@@ -530,13 +499,14 @@ mod tests {
     #[test]
     fn test_read_maps() {
         let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
-        let dir = setup_fake_proc(&[("123/maps", "00400000-0040b000 r--p 00000000 00:00 0 /usr/bin/foo\n0040b000-00410000 r-xp 0000b000 00:00 0 /usr/bin/foo\n01a00000-01a21000 rw-p 00000000 00:00 0 [heap]\n7ffd12345000-7ffd12366000 rw-p 00000000 00:00 0 [stack]\n")]);
+        let dir = setup_fake_proc(&[("123/maps", "00400000-0040b000 r--p 00000000 00:00 0 /usr/bin/foo\n0040b000-00410000 r-xp 0000b000 00:00 0 /usr/bin/foo\n01a00000-01a21000 rw-p 00000000 00:00 0 [heap]\n7ffd12345000-7ffd12366000 rw-p 00000000 00:00 0 [stack]\n7ffd12345000-7ffd12366000 rw-p 00000000 00:00 0 /tmp/trailing\r\n")]);
         std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
         let maps = read_maps("123").unwrap();
-        assert_eq!(maps.len(), 4);
+        assert_eq!(maps.len(), 5);
         assert_eq!(maps[0].pathname, "/usr/bin/foo");
         assert_eq!(maps[2].pathname, "[heap]");
         assert_eq!(maps[3].pathname, "[stack]");
+        assert_eq!(maps[4].pathname, "/tmp/trailing\r");
         std::env::remove_var("PROCLENS_PROC_DIR");
     }
 
@@ -624,12 +594,5 @@ write_bytes: 6
         .unwrap();
         assert_eq!(read_uptime_secs(), None);
         std::env::remove_var("PROCLENS_PROC_DIR");
-    }
-
-    #[test]
-    fn test_decodes_kernel_escaped_maps_paths() {
-        assert_eq!(decode_maps_path(r"/tmp/a\012b\011c\\d"), "/tmp/a\nb\tc\\d");
-        assert_eq!(decode_maps_path(r"/tmp/\377"), "/tmp/\u{fffd}");
-        assert_eq!(decode_maps_path(r"/tmp/literal\\012"), r"/tmp/literal\012");
     }
 }
