@@ -3,6 +3,7 @@ use goblin::elf::header::{ET_DYN, ET_EXEC};
 use goblin::elf::program_header::{PF_W, PF_X, PT_LOAD};
 use goblin::elf::section_header::SHT_NOBITS;
 use goblin::Object;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -15,6 +16,110 @@ pub struct ExecutableLayout {
     pub bss_end: u64,
     pub elf_base: u64,
     pub bss_present: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LoadSegment {
+    offset: u64,
+    vaddr: u64,
+    filesz: u64,
+    memsz: u64,
+    flags: u32,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ExecutableDescription {
+    elf_type: u16,
+    loads: Vec<LoadSegment>,
+    text: Option<(u64, u64)>,
+    data: Option<(u64, u64)>,
+    bss: Option<(u64, u64)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ExecutableIdentity {
+    device: u64,
+    inode: u64,
+    size: u64,
+    mtime_seconds: i64,
+    mtime_nanoseconds: i64,
+}
+
+impl ExecutableIdentity {
+    fn from_metadata(metadata: &std::fs::Metadata) -> Self {
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            size: metadata.size(),
+            mtime_seconds: metadata.mtime(),
+            mtime_nanoseconds: metadata.mtime_nsec(),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct ExecutableCache {
+    identity: Option<ExecutableIdentity>,
+    exe_path: Option<String>,
+    description: Option<ExecutableDescription>,
+    read_count: usize,
+    parse_count: usize,
+}
+
+impl ExecutableCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn clear(&mut self) {
+        self.identity = None;
+        self.exe_path = None;
+        self.description = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn read_count(&self) -> usize {
+        self.read_count
+    }
+
+    #[cfg(test)]
+    pub(crate) fn parse_count(&self) -> usize {
+        self.parse_count
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_cached(&self) -> bool {
+        self.identity.is_some()
+    }
+
+    pub fn layout(&mut self, exe_link: &Path, maps: &[MapEntry]) -> Option<ExecutableLayout> {
+        let metadata = match std::fs::metadata(exe_link) {
+            Ok(metadata) => metadata,
+            Err(_) => {
+                self.clear();
+                return None;
+            }
+        };
+        let identity = ExecutableIdentity::from_metadata(&metadata);
+        let exe_path = std::fs::read_link(exe_link)
+            .map(|path| path.to_string_lossy().to_string())
+            .unwrap_or_else(|_| exe_link.to_string_lossy().to_string());
+        let refresh =
+            self.identity != Some(identity) || self.exe_path.as_deref() != Some(exe_path.as_str());
+        if refresh {
+            self.clear();
+            let bytes = match std::fs::read(exe_link) {
+                Ok(bytes) => bytes,
+                Err(_) => return None,
+            };
+            self.read_count = self.read_count.saturating_add(1);
+            self.parse_count = self.parse_count.saturating_add(1);
+            self.identity = Some(identity);
+            self.exe_path = Some(exe_path.clone());
+            self.description = parse_description(&bytes);
+        }
+        self.description.as_ref()?.layout(maps, &exe_path)
+    }
 }
 
 fn page_start(value: u64) -> u64 {
@@ -37,18 +142,12 @@ fn path_matches(map_path: &str, exe_path: &str) -> bool {
     map_path == exe_path || map_path == normalize_path(&escape_maps_path(exe_path))
 }
 
-fn load_bias(elf: &goblin::elf::Elf, maps: &[MapEntry], exe_path: &str) -> Option<u64> {
-    if elf.header.e_type == ET_EXEC {
-        return Some(0);
-    }
-    if elf.header.e_type != ET_DYN {
-        return None;
-    }
-    for load in elf.program_headers.iter().filter(|ph| ph.p_type == PT_LOAD) {
+fn load_bias(loads: &[LoadSegment], maps: &[MapEntry], exe_path: &str) -> Option<u64> {
+    for load in loads {
         if let Some(map) = maps.iter().find(|entry| {
-            entry.offset == page_start(load.p_offset) && path_matches(&entry.pathname, exe_path)
+            entry.offset == page_start(load.offset) && path_matches(&entry.pathname, exe_path)
         }) {
-            return Some(map.start.saturating_sub(page_start(load.p_vaddr)));
+            return Some(map.start.saturating_sub(page_start(load.vaddr)));
         }
     }
     None
@@ -63,68 +162,96 @@ fn named_section_range(elf: &goblin::elf::Elf, name: &str) -> Option<(u64, u64)>
         .map(|section| (section.sh_addr, section.sh_addr.saturating_add(section.sh_size)))
 }
 
-fn parse_executable(bytes: &[u8], maps: &[MapEntry], exe_path: &str) -> Option<ExecutableLayout> {
+fn parse_description(bytes: &[u8]) -> Option<ExecutableDescription> {
     let elf = match Object::parse(bytes) {
         Ok(Object::Elf(elf)) => elf,
         _ => return None,
     };
-    let bias = load_bias(&elf, maps, exe_path)?;
-    let mut layout = ExecutableLayout::default();
-    let mut first_load_vaddr = u64::MAX;
-    let mut code_start = u64::MAX;
-    let mut code_end = 0u64;
-    let mut data_start = u64::MAX;
-    let mut data_end = 0u64;
+    let loads = elf
+        .program_headers
+        .iter()
+        .filter(|header| header.p_type == PT_LOAD)
+        .map(|header| LoadSegment {
+            offset: header.p_offset,
+            vaddr: header.p_vaddr,
+            filesz: header.p_filesz,
+            memsz: header.p_memsz,
+            flags: header.p_flags,
+        })
+        .collect();
+    let bss = elf
+        .section_headers
+        .iter()
+        .find(|section| {
+            section.sh_type == SHT_NOBITS && elf.shdr_strtab.get_at(section.sh_name) == Some(".bss")
+        })
+        .map(|section| (section.sh_addr, section.sh_addr.saturating_add(section.sh_size)));
+    Some(ExecutableDescription {
+        elf_type: elf.header.e_type,
+        loads,
+        text: named_section_range(&elf, ".text"),
+        data: named_section_range(&elf, ".data"),
+        bss,
+    })
+}
 
-    for load in elf.program_headers.iter().filter(|ph| ph.p_type == PT_LOAD) {
-        first_load_vaddr = first_load_vaddr.min(page_start(load.p_vaddr));
-        let start = bias.saturating_add(load.p_vaddr);
-        if load.p_flags & PF_X != 0 {
-            code_start = code_start.min(start);
-            code_end = code_end.max(start.saturating_add(load.p_memsz.max(load.p_filesz)));
+impl ExecutableDescription {
+    fn layout(&self, maps: &[MapEntry], exe_path: &str) -> Option<ExecutableLayout> {
+        let bias = if self.elf_type == ET_EXEC {
+            0
+        } else if self.elf_type == ET_DYN {
+            load_bias(&self.loads, maps, exe_path)?
+        } else {
+            return None;
+        };
+        let mut layout = ExecutableLayout::default();
+        let mut first_load_vaddr = u64::MAX;
+        let mut code_start = u64::MAX;
+        let mut code_end = 0u64;
+        let mut data_start = u64::MAX;
+        let mut data_end = 0u64;
+
+        for load in &self.loads {
+            first_load_vaddr = first_load_vaddr.min(page_start(load.vaddr));
+            let start = bias.saturating_add(load.vaddr);
+            if load.flags & PF_X != 0 {
+                code_start = code_start.min(start);
+                code_end = code_end.max(start.saturating_add(load.memsz.max(load.filesz)));
+            }
+            if load.flags & PF_W != 0 {
+                data_start = data_start.min(start);
+                data_end = data_end.max(start.saturating_add(load.filesz));
+            }
         }
-        if load.p_flags & PF_W != 0 {
-            data_start = data_start.min(start);
-            data_end = data_end.max(start.saturating_add(load.p_filesz));
+
+        if let Some((start, end)) = self.text {
+            layout.code_start = bias.saturating_add(start);
+            layout.code_end = bias.saturating_add(end);
+        } else if code_start != u64::MAX {
+            layout.code_start = code_start;
+            layout.code_end = code_end;
         }
+        if let Some((start, end)) = self.data {
+            layout.data_start = bias.saturating_add(start);
+            layout.data_end = bias.saturating_add(end);
+        } else if data_start != u64::MAX {
+            layout.data_start = data_start;
+            layout.data_end = data_end;
+        }
+        if first_load_vaddr != u64::MAX {
+            layout.elf_base = bias.saturating_add(first_load_vaddr);
+        }
+        if let Some((start, end)) = self.bss {
+            layout.bss_start = bias.saturating_add(start);
+            layout.bss_end = bias.saturating_add(end);
+            layout.bss_present = true;
+        }
+        Some(layout)
     }
-
-    if let Some((start, end)) = named_section_range(&elf, ".text") {
-        layout.code_start = bias.saturating_add(start);
-        layout.code_end = bias.saturating_add(end);
-    } else if code_start != u64::MAX {
-        layout.code_start = code_start;
-        layout.code_end = code_end;
-    }
-    if let Some((start, end)) = named_section_range(&elf, ".data") {
-        layout.data_start = bias.saturating_add(start);
-        layout.data_end = bias.saturating_add(end);
-    } else if data_start != u64::MAX {
-        layout.data_start = data_start;
-        layout.data_end = data_end;
-    }
-
-    if first_load_vaddr != u64::MAX {
-        layout.elf_base = bias.saturating_add(first_load_vaddr);
-    }
-
-    if let Some(bss) = elf.section_headers.iter().find(|section| {
-        section.sh_type == SHT_NOBITS && elf.shdr_strtab.get_at(section.sh_name) == Some(".bss")
-    }) {
-        layout.bss_start = bias.saturating_add(bss.sh_addr);
-        layout.bss_end = layout.bss_start.saturating_add(bss.sh_size);
-        layout.bss_present = true;
-    }
-
-    Some(layout)
 }
 
 pub fn executable_layout(exe_link: &Path, maps: &[MapEntry]) -> Option<ExecutableLayout> {
-    let bytes = std::fs::read(exe_link).ok()?;
-    let exe_path = std::fs::read_link(exe_link)
-        .map(|path| path.to_string_lossy().to_string())
-        .unwrap_or_else(|_| exe_link.to_string_lossy().to_string());
-    parse_executable(&bytes, maps, &exe_path)
+    ExecutableCache::new().layout(exe_link, maps)
 }
 
 pub fn exact_bss_range(exe_link: &Path, maps: &[MapEntry]) -> Option<(u64, u64)> {
@@ -270,6 +397,54 @@ mod tests {
             pathname: exe.to_string_lossy().to_string(),
         }];
         assert_eq!(exact_bss_range(&exe, &maps), Some((0x504000, 0x504100)));
+    }
+
+    fn map_at(path: &Path, start: u64) -> MapEntry {
+        MapEntry {
+            start,
+            end: start + 0x1000,
+            perms: "r-xp".to_string(),
+            offset: 0,
+            device: "00:00".to_string(),
+            inode: 1,
+            pathname: path.to_string_lossy().to_string(),
+        }
+    }
+
+    #[test]
+    fn static_description_is_cached_while_load_bias_is_recomputed() {
+        let dir = TempDir::new().unwrap();
+        let exe = dir.path().join("fixture");
+        fs::write(&exe, elf_fixture_with_data(ET_DYN, 0x5000, 0x100, true)).unwrap();
+        let mut cache = ExecutableCache::new();
+
+        let first = cache.layout(&exe, &[map_at(&exe, 0x500000)]).unwrap();
+        assert_eq!((first.code_start, first.data_start), (0x500000, 0x504000));
+        assert_eq!((cache.read_count(), cache.parse_count()), (1, 1));
+
+        let relocated = cache.layout(&exe, &[map_at(&exe, 0x700000)]).unwrap();
+        assert_eq!((relocated.code_start, relocated.data_start), (0x700000, 0x704000));
+        assert_eq!((cache.read_count(), cache.parse_count()), (1, 1));
+    }
+
+    #[test]
+    fn executable_identity_change_invalidates_cached_description() {
+        let dir = TempDir::new().unwrap();
+        let exe = dir.path().join("fixture");
+        let replacement = dir.path().join("replacement");
+        fs::write(&exe, elf_fixture_with_data(ET_DYN, 0x5000, 0x100, true)).unwrap();
+        fs::write(&replacement, elf_fixture(ET_EXEC, 0x6000, 0x200)).unwrap();
+        let mut cache = ExecutableCache::new();
+
+        assert!(cache.layout(&exe, &[map_at(&exe, 0x500000)]).is_some());
+        fs::rename(&replacement, &exe).unwrap();
+        let layout = cache.layout(&exe, &[]).unwrap();
+        assert_eq!((layout.code_start, layout.bss_start), (0, 0x6000));
+        assert_eq!((cache.read_count(), cache.parse_count()), (2, 2));
+
+        fs::remove_file(&exe).unwrap();
+        assert!(cache.layout(&exe, &[]).is_none());
+        assert_eq!((cache.read_count(), cache.parse_count()), (2, 2));
     }
 
     fn multi_load_elf_fixture(elf_type: u16, with_sections: bool) -> Vec<u8> {

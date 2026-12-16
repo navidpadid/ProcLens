@@ -46,6 +46,18 @@ Status values: `Open`, `In progress`, `Fixed`, `Accepted limitation`.
 | PL-033 | Low | CPU | An uptime read failure becomes zero and can produce impossible CPU percentages | Fixed |
 | PL-034 | Low | I/O | A partially parsed `/proc/<pid>/io` file is treated as complete | Fixed |
 | PL-035 | Low | Arithmetic | Unchecked additions can wrap or panic in debug builds | Fixed |
+| PL-036 | Medium | Network | FD/table read errors silently become an empty socket inventory | Fixed |
+| PL-037 | Medium | Network | Connected-socket interface inference uses the local instead of destination address | Fixed |
+| PL-038 | Medium/Low | Netlink | Completeness ignores required families and `NLM_F_DUMP_INTR` | Fixed |
+| PL-039 | Low | Network | `sockets_total` counts FDs while protocol counts use unique inodes | Fixed |
+| PL-040 | Low | Threads | `PRIORITY` shows kernel priority but is documented as nice | Fixed |
+| PL-041 | Low/Performance | ELF | Live mode rereads and reparses the executable every second | Fixed |
+| PL-042 | Low | Threads | Hotspot sorting ranks invalid CPU samples using fallback values | Fixed |
+| PL-043 | Low | CPU | `clk_tck()` casts failed `sysconf` to a huge `u64` | Fixed |
+| PL-044 | Low | Visualization | Sparklines use per-window min/max normalization without a visible scale | Fixed |
+| PL-045 | Low | Visualization | Memory bars imply an address map and exaggerate tiny regions | Fixed |
+| PL-046 | Low | Visualization | Network view lacks per-socket rates and explicit `N/A` reasons | Fixed |
+| PL-047 | Low | Visualization | Thread CPU bars/hotspots need a common scale and clear invalid placement | Fixed |
 
 ## PL-001 — CPU metrics are lifetime averages
 
@@ -927,3 +939,168 @@ sum helper.
 tests. The result must saturate or return an explicit overflow/invalid state;
 it must never wrap to a small number or panic. This includes memory-region
 visualization totals.
+
+## PL-036 — Socket inventory failures become empty/zero results
+
+**Phase:** 8 · **Status:** Fixed
+
+**Files:** `src/net.rs`, `src/collector.rs`, `src/render.rs`, `src/live.rs`
+
+**Implementation:** FD directory and protocol-table reads return typed coverage
+errors. Vanished FDs are ignored, while permission/other read failures make the
+inventory partial or unavailable, suppress scoped counters/rates, and prevent
+`No open sockets` or `drops_complete: true` from being printed. Independent
+Unix/TCP/UDP table coverage remains scoped.
+
+**Verification:** fake-proc tests cover missing FD directories, regular-file FD
+paths, missing UDP tables, and rendered failures. A non-root real-kernel run
+against PID 1 reports `permission denied` rather than zero sockets.
+
+## PL-037 — Connected-socket interface uses the wrong route
+
+**Phase:** 8 · **Status:** Fixed
+
+**File:** `src/net.rs`
+
+**Implementation:** connected TCP/UDP sockets use the remote destination for
+route lookup; listeners and unconnected sockets use the local/bind address.
+IPv4-mapped IPv6 is normalized first. A failed destination route reports
+`unknown` instead of falling back to a different interface.
+
+**Verification:** route fixtures place the local route on `eth1` and the
+default/destination route on `eth0`; listener coverage remains local. A real
+UDP `connect` to `8.8.8.8` reported `eth0`, matching `ip route get 8.8.8.8`.
+
+## PL-038 — Netlink completeness ignores required family and interruption
+
+**Phase:** 8 · **Status:** Fixed
+
+**File:** `src/netlink.rs`
+
+**Implementation:** `TcpDiagSnapshot::complete_for(need_ipv4, need_ipv6)` scopes
+coverage to families observed for the target. Every response header is checked
+for `NLM_F_DUMP_INTR`; interrupted dumps return an error instead of completing.
+
+**Verification:** unit tests preserve IPv4-only results across an IPv6 failure,
+reject an unused-family failure, and reject interrupted flags.
+
+## PL-039 — Unique sockets and socket FDs are conflated
+
+**Phase:** 8 · **Status:** Fixed
+
+**Files:** `src/collector.rs`, `src/net.rs`, `src/render.rs`
+
+**Implementation:** `sockets_total` and protocol counts use deduplicated
+inodes; `socket_fds` counts directory entries before deduplication.
+
+**Verification:** duplicate symlink fixtures assert one unique socket/two FDs
+and one protocol count. A real `dup()` socket reproduced the same distinction
+without doubled TCP counters.
+
+## PL-040 — Kernel priority is mislabeled as nice
+
+**Phase:** 8 · **Status:** Fixed
+
+**Files:** `src/render.rs`, `src/live.rs`
+
+**Implementation:** the raw stat priority column is named `KPRIO`; `NICE` stays
+separate. Documentation explains normal `nice + 20` values.
+
+**Verification:** fake nice-0 output exposes kernel priority 20 and nice 0. A
+real `nice -n 5 sleep` run matched stat field 18 (`25`) and `ps -o ni=` (`5`).
+
+## PL-041 — Live ELF parsing repeats whole-file work
+
+**Phase:** 8 · **Status:** Fixed
+
+**Files:** `src/elf.rs`, `src/collector.rs`
+
+**Implementation:** static ELF descriptions are cached by executable
+device/inode/size/mtime identity in the sampler. Current maps are applied on
+every capture for load bias; identity changes invalidate the cache.
+
+**Verification:** parser/read counters prove two identical captures parse once,
+relocated maps reuse the static description with a new bias, replacement
+executables invalidate, and metadata failure never reuses stale data. A
+strace real-kernel live run opened `/proc/<sleep-pid>/exe` once across several
+captures.
+
+## PL-042 — Invalid hotspot CPU values sort first
+
+**Phase:** 8 · **Status:** Fixed
+
+**File:** `src/live.rs`
+
+**Implementation:** valid CPU samples sort ahead of invalid samples by
+descending CPU; TID breaks ties and orders all-invalid rows.
+
+**Verification:** an invalid `u64::MAX` sample is placed after every valid
+sample, valid ties use TID, and full thread output remains TID ordered.
+
+## PL-043 — `sysconf` failure becomes a huge clock rate
+
+**Phase:** 8 · **Status:** Fixed
+
+**File:** `src/procfs.rs`
+
+**Implementation:** `normalize_clk_tck()` accepts only positive values that fit
+in `u64`; otherwise it uses the Linux USER_HZ fallback of 100.
+
+**Verification:** unit tests cover `-1`, zero, and ordinary positive values.
+
+## PL-044 — Sparklines have no trustworthy scale
+
+**Phase:** 8 · **Status:** Fixed
+
+**Files:** `src/util.rs`, `src/live.rs`
+
+**Implementation:** one zero-based scaled renderer is used with explicit CPU
+and byte/rate ceilings computed over full retained history. Every lane prints
+its scale; invalid samples remain gaps.
+
+**Verification:** exact glyph tests cover zero/ceiling/gaps/`u64::MAX`, CPU
+ceilings, headroom saturation, and an old large sample outside the visible
+32-point window. PTY output checks scale labels and gaps under `NO_COLOR`.
+
+## PL-045 — Memory bars imply address layout and exaggerate regions
+
+**Phase:** 8 · **Status:** Fixed
+
+**Files:** `src/util.rs`, `src/render.rs`
+
+**Implementation:** the chart is labeled as relative region sizes, removes
+Low/High address implications, prints exact bytes and percentages, retains a
+visibility marker for tiny regions, and uses saturating totals.
+
+**Verification:** integration output checks the note, exact bytes, 50.0000%
+shares, and absence of Low/High; utility tests cover `u64::MAX` totals and
+`<0.0001%` tiny regions.
+
+## PL-046 — Per-socket rates are absent or misleading
+
+**Phase:** 8 · **Status:** Fixed
+
+**Files:** `src/collector.rs`, `src/render.rs`, `src/live.rs`
+
+**Implementation:** per-socket state keeps RX/TX/retransmit counters and
+validity/reasons. Rates require compatible consecutive samples; one-shot output
+says they need live samples. Network overview labels explain unavailable rates.
+
+**Verification:** collector tests cover first sample, expected per-second rates,
+counter reset, and membership changes. Integration/PTY checks keep lifetime
+and rate lines distinct, preserve UDP/queue `N/A`, and show reasons. A real
+loopback client/server showed distinct live RX/TX rates on both connected TCP
+sockets, with zero listener rates.
+
+## PL-047 — Thread bars/hotspots lack a common scale
+
+**Phase:** 8 · **Status:** Fixed
+
+**Files:** `src/render.rs`, `src/live.rs`
+
+**Implementation:** full thread and hotspot views share a renderer with a
+100%-or-next-whole-100% ceiling. Invalid rows show `N/A` without bars, and
+hotspots use valid-first ordering.
+
+**Verification:** renderer tests check one common ceiling and invalid rows;
+integration and PTY checks assert the scale label and hotspot behavior.

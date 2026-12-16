@@ -43,6 +43,15 @@ No kernel module is required. No `insmod`/`rmmod`. No kernel headers at build ti
 | **Stack** | Stack region | `maps` [stack] |
 | **ELF Base** | Load bias plus first `PT_LOAD` address | ELF program headers |
 
+The memory visualization is a relative-size chart, not an address map. Bars are
+normalized to the saturating sum of available region sizes, with exact bytes
+and percentages printed for each region; unmapped gaps and regions without
+exact bounds are omitted. Static ELF descriptions (type, load ranges, and
+section ranges) are cached by executable device/inode/size/mtime identity.
+Per-capture load bias is always recomputed from the current maps, so ASLR or
+`execve()` changes cannot reuse stale absolute addresses. Metadata/read
+failures invalidate the cache and report the layout as unavailable.
+
 ## Memory Pressure Statistics
 
 | Field | Description | Source |
@@ -67,7 +76,9 @@ enumeration fails, available fallback metadata is marked with validity flags
 and rendered as `N/A`; process-wide CPU is never presented as a synthetic
 per-thread value. ELF map identity compares raw pathnames first and then the
 canonical kernel newline escape (`\012`), preserving literal backslashes,
-literal `\012` names, tabs, and trailing carriage returns.
+literal `\012` names, tabs, and trailing carriage returns. A failed
+`sysconf(_SC_CLK_TCK)` uses the documented Linux USER_HZ fallback of 100
+instead of casting `-1` to a large unsigned value.
 
 ## I/O Stats
 
@@ -91,21 +102,55 @@ overflow.
 
 | Field | Description | Source |
 |-------|-------------|--------|
-| **sockets_total** | Total socket FDs | `fd/` scan |
-| **tcp/udp/unix** | Socket counts by protocol | `/proc/net/*` inode join |
-| **rx/tx bytes/packets** | TCP lifetime counters only | `NETLINK_SOCK_DIAG` |
+| **sockets_total** | Unique socket inodes, including protocol counts | `fd/` inode deduplication |
+| **socket_fds** | Socket directory entries, including duplicate FDs for one socket | `fd/` scan |
+| **tcp/udp/unix** | Unique sockets by protocol, or `?` when that family is incomplete | `/proc/net/*` inode join |
+| **socket_inventory** | FD scan and per-table coverage; failures are `unavailable`/`partial`, not zero sockets | `fd/` and `/proc/net/*` read results |
+| **rx/tx bytes/packets** | TCP lifetime counters only; `N/A` when the scoped counters are unavailable | `NETLINK_SOCK_DIAG` |
 | **tcp_queue_bytes** | Established TCP queue occupancy | `/proc/net/*` |
 | **tcp_listen_backlog** | Pending TCP listener connections | `/proc/net/tcp{,6}` receive queue |
 | **udp_kernel_memory** | UDP `sk_wmem_alloc`/`sk_rmem_alloc` accounting, not payload bytes | `/proc/net/udp{,6}` |
 | **tcp_retransmits** | Lifetime retransmitted segments | `NETLINK_SOCK_DIAG` |
-| **drops** | UDP/UDP6 `sk_drops`; `drops_complete` reports field coverage | `/proc/net/udp{,6}` |
+| **drops** | UDP/UDP6 `sk_drops`; `drops_complete` reports field/table coverage | `/proc/net/udp{,6}` |
 | **rate_scope** | Protocol scope for live rates (`TCP socket counters only` or `unavailable`) | `NETLINK_SOCK_DIAG` TCP coverage |
+| **rate_reason** | Why a live rate is `N/A` (first sample, inventory/counter coverage, membership change, reset) | Sampler validity state |
 | **top_talkers** | Top TCP sockets by lifetime bytes | Socket counters |
 | **net_devices** | Socket interface index, route lookup, or `unknown`; all observed devices retained | `inet_diag_msg.idiag_if`, `/proc/<pid>/net/*_route` |
 
+FD and table reads carry typed errors. An FD that disappears between `readdir`
+and `readlink` is ignored, but permission/read failures make the inventory
+partial or unavailable. A Unix-table failure does not invalidate complete TCP
+coverage. `sockets_total` and protocol counts are unique inodes while
+`socket_fds` counts directory entries, so `dup()` does not double counters.
+Connected TCP/UDP route inference uses the destination address; listeners and
+unconnected sockets use the local/bind address. Route-table lookup remains a
+fallback, not full policy-routing parity.
+
+Netlink completeness is scoped to the address families used by the target.
+An unused IPv6 failure does not invalidate IPv4-only rates, while
+`NLM_F_DUMP_INTR` rejects the affected dump instead of accepting interrupted
+results. Aggregate and per-socket rates require two samples of the same TCP
+socket set. One-shot per-socket rates are `N/A (needs two live samples)`;
+lifetime counters stay separate from queue occupancy and UDP socket memory.
+
 ## Thread Information
 
-Enumerated via `/proc/<pid>/task/`. Each thread shows TID, name, CPU%, state, priority, nice, and CPU affinity.
+Enumerated via `/proc/<pid>/task/`. Each thread shows TID, name, CPU%, state,
+raw kernel priority (`KPRIO`), nice value (`NICE`), CPU affinity, and a CPU bar.
+Normal threads commonly have kernel priority `nice + 20`, so nice 0 normally
+shows `KPRIO=20`. Full thread rows stay in deterministic TID order; live
+hotspots sort valid CPU values first by descending CPU, with invalid values
+last. CPU bars use a common zero-based ceiling (100% or the next whole 100%
+for multicore values); invalid rows show `N/A` without a bar.
+
+## Live Trends
+
+Overview sparklines are zero-based and print an explicit ceiling for every
+lane. CPU uses 100% or the next whole 100%; byte/rate lanes use a deterministic
+headroom ceiling (normally the next power of two). Ceilings are computed from
+the full retained history, not only the visible 32 samples. Invalid samples
+remain `·` gaps and never affect the scale. Current values are printed
+separately from their scale labels.
 
 ## Limitations
 
@@ -114,5 +159,6 @@ Enumerated via `/proc/<pid>/task/`. Each thread shows TID, name, CPU%, state, pr
 - Lifetime TCP counters require a complete same-network-namespace `NETLINK_SOCK_DIAG` dump; otherwise queue occupancy is shown separately
 - TCP listener receive queues are reported as pending connection counts, never added to queue-byte totals
 - UDP receive/transmit values are kernel socket-memory allocation counters, not payload throughput; live rates are explicitly TCP-scoped or unavailable
-- UDP/UDP6 `drops` are summed only for sockets owned by the target process; missing drop fields make `drops_complete` false
+- UDP/UDP6 `drops` are summed only for sockets owned by the target process; missing drop fields or UDP table/FD coverage make `drops_complete` false
 - UDP interface association uses target route-table lookup and is reported as `unknown` when no safe route exists
+- Connected-socket interface inference uses `/proc/net/route`/`ipv6_route`, not a full `RTM_GETROUTE` policy-routing implementation

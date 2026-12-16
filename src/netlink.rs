@@ -19,8 +19,13 @@ pub struct TcpDiagSnapshot {
 }
 
 impl TcpDiagSnapshot {
+    #[cfg(test)]
     pub fn complete(&self) -> bool {
-        self.ipv4_error.is_none() && self.ipv6_error.is_none()
+        self.complete_for(true, true)
+    }
+
+    pub fn complete_for(&self, need_ipv4: bool, need_ipv6: bool) -> bool {
+        (!need_ipv4 || self.ipv4_error.is_none()) && (!need_ipv6 || self.ipv6_error.is_none())
     }
 }
 
@@ -79,7 +84,8 @@ mod imp {
     use std::time::{Duration, Instant};
 
     use netlink_packet_core::{
-        DoneMessage, NetlinkHeader, NetlinkMessage, NetlinkPayload, NLM_F_DUMP, NLM_F_REQUEST,
+        DoneMessage, NetlinkHeader, NetlinkMessage, NetlinkPayload, NLM_F_DUMP, NLM_F_DUMP_INTR,
+        NLM_F_REQUEST,
     };
     use netlink_packet_sock_diag::inet::nlas::Nla;
     use netlink_packet_sock_diag::inet::{ExtensionFlags, InetRequest, SocketId, StateFlags};
@@ -113,6 +119,17 @@ mod imp {
             Ok(stats)
         } else {
             Err(io::Error::other(format!("netlink sock_diag dump failed with code {}", done.code)))
+        }
+    }
+
+    fn ensure_dump_not_interrupted(flags: u16) -> io::Result<()> {
+        if flags & NLM_F_DUMP_INTR != 0 {
+            Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "netlink sock_diag dump was interrupted by a table change",
+            ))
+        } else {
+            Ok(())
         }
     }
 
@@ -177,6 +194,7 @@ mod imp {
                                 "invalid netlink message length",
                             ));
                         }
+                        ensure_dump_not_interrupted(response.header.flags)?;
                         match response.payload {
                             NetlinkPayload::Done(done) => return finish_dump(&done, stats),
                             NetlinkPayload::Error(error) => {
@@ -247,6 +265,15 @@ mod imp {
             done.code = 0;
             assert!(finish_dump(&done, HashMap::new()).is_ok());
         }
+
+        #[test]
+        fn interrupted_dump_flag_is_rejected() {
+            assert!(ensure_dump_not_interrupted(0).is_ok());
+            assert!(ensure_dump_not_interrupted(NLM_F_DUMP).is_ok());
+            let error = ensure_dump_not_interrupted(NLM_F_DUMP | NLM_F_DUMP_INTR).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+            assert!(error.to_string().contains("interrupted"));
+        }
     }
 }
 
@@ -302,6 +329,8 @@ mod tests {
             merge_family_results(Ok(ipv4), Err(io::Error::other("injected IPv6 failure"))).unwrap();
         assert_eq!(merged.stats.get(&1).map(|stats| stats.rx_bytes), Some(100));
         assert!(!merged.complete());
+        assert!(merged.complete_for(true, false));
+        assert!(!merged.complete_for(false, true));
         assert!(merged.ipv4_error.is_none());
         assert!(merged.ipv6_error.unwrap().contains("IPv6"));
     }
@@ -314,6 +343,8 @@ mod tests {
             merge_family_results(Err(io::Error::other("injected IPv4 failure")), Ok(ipv6)).unwrap();
         assert_eq!(merged.stats.get(&2).map(|stats| stats.tx_bytes), Some(200));
         assert!(!merged.complete());
+        assert!(merged.complete_for(false, true));
+        assert!(!merged.complete_for(true, false));
         assert!(merged.ipv4_error.unwrap().contains("IPv4"));
         assert!(merged.ipv6_error.is_none());
     }

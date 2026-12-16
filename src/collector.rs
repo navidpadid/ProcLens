@@ -106,9 +106,84 @@ impl NetworkRateScope {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NetworkRateReason {
+    #[default]
+    NeedsLiveSamples,
+    FirstSample,
+    NoTcpLifetimeCounters,
+    InventoryUnavailable,
+    TcpCountersIncomplete,
+    SocketSetChanged,
+    CounterReset,
+    NoElapsedTime,
+    Valid,
+}
+
+impl NetworkRateReason {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NeedsLiveSamples => "needs two live samples",
+            Self::FirstSample => "first sample",
+            Self::NoTcpLifetimeCounters => "no TCP lifetime counters",
+            Self::InventoryUnavailable => "socket inventory incomplete",
+            Self::TcpCountersIncomplete => "TCP counters incomplete",
+            Self::SocketSetChanged => "socket set changed",
+            Self::CounterReset => "counter reset",
+            Self::NoElapsedTime => "no elapsed time",
+            Self::Valid => "valid",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetworkReadError {
+    PermissionDenied,
+    NotFound,
+    InvalidData,
+    Other(std::io::ErrorKind),
+}
+
+impl NetworkReadError {
+    pub fn from_io(error: &std::io::Error) -> Self {
+        match error.kind() {
+            std::io::ErrorKind::PermissionDenied => Self::PermissionDenied,
+            std::io::ErrorKind::NotFound => Self::NotFound,
+            std::io::ErrorKind::InvalidData => Self::InvalidData,
+            kind => Self::Other(kind),
+        }
+    }
+
+    pub fn reason(self) -> String {
+        match self {
+            Self::PermissionDenied => "permission denied".to_string(),
+            Self::NotFound => "not found".to_string(),
+            Self::InvalidData => "invalid data".to_string(),
+            Self::Other(kind) => format!("{kind:?}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetworkTableError {
+    pub table: &'static str,
+    pub error: NetworkReadError,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct NetworkBrief {
+    /// Unique socket inodes, matching the protocol counts.
     pub sockets_total: usize,
+    /// Number of socket file descriptors, including duplicates.
+    pub socket_fds: usize,
+    /// Whether the FD directory could be opened.
+    pub fd_scan_available: bool,
+    /// Whether every FD entry could be inspected without a collection error.
+    pub fd_scan_complete: bool,
+    /// Whether FD and protocol-table collection are complete.
+    pub inventory_complete: bool,
+    pub inventory_error: Option<NetworkReadError>,
+    pub table_errors: Vec<NetworkTableError>,
     pub tcp_count: usize,
     pub udp_count: usize,
     pub unix_count: usize,
@@ -126,11 +201,30 @@ pub struct NetworkBrief {
     pub rx_bps: u64,
     pub tx_bps: u64,
     pub rates_valid: bool,
+    pub rate_reason: NetworkRateReason,
     pub rate_scope: NetworkRateScope,
     pub drops: u64,
     pub drops_complete: bool,
     pub net_devices: Vec<(String, usize)>,
     pub top_talkers: Vec<TopTalker>,
+}
+
+impl NetworkBrief {
+    pub fn table_complete(&self, table: &str) -> bool {
+        !self.table_errors.iter().any(|entry| entry.table == table)
+    }
+
+    pub fn tcp_counts_complete(&self) -> bool {
+        self.fd_scan_complete && self.table_complete("tcp") && self.table_complete("tcp6")
+    }
+
+    pub fn udp_counts_complete(&self) -> bool {
+        self.fd_scan_complete && self.table_complete("udp") && self.table_complete("udp6")
+    }
+
+    pub fn unix_counts_complete(&self) -> bool {
+        self.fd_scan_complete && self.table_complete("unix")
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -165,6 +259,11 @@ pub struct SocketInfo {
     pub udp_tx_alloc_bytes: u64,
     pub drops: Option<u64>,
     pub tcp_retransmits: u64,
+    pub rx_bps: u64,
+    pub tx_bps: u64,
+    pub retransmits_per_second: u64,
+    pub rates_valid: bool,
+    pub rate_reason: NetworkRateReason,
     pub local: String,
     pub remote: String,
 }
@@ -221,6 +320,7 @@ struct ProcessIdentity {
 struct CounterSample {
     rx: u64,
     tx: u64,
+    retransmits: u64,
     at: Instant,
 }
 
@@ -239,6 +339,7 @@ pub struct Sampler {
     network: HashMap<u64, CounterSample>,
     network_initialized: bool,
     io: Option<IoSample>,
+    executable: crate::elf::ExecutableCache,
 }
 
 impl Sampler {
@@ -258,6 +359,7 @@ impl Sampler {
             self.network.clear();
             self.network_initialized = false;
             self.io = None;
+            self.executable.clear();
         }
         changed
     }
@@ -272,42 +374,122 @@ impl Sampler {
             || self.io.is_some()
     }
 
-    fn network_rates(&mut self, sockets: &[SocketInfo]) -> (bool, u64, u64) {
-        let now = Instant::now();
-        let mut current = HashMap::new();
-        let mut rx_total = 0u128;
-        let mut tx_total = 0u128;
-        let mut counters_valid = true;
+    fn network_rates(
+        &mut self,
+        sockets: &mut [SocketInfo],
+        coverage_reason: Option<NetworkRateReason>,
+    ) -> (bool, u64, u64, NetworkRateReason) {
+        self.network_rates_at(sockets, coverage_reason, Instant::now())
+    }
 
+    fn network_rates_at(
+        &mut self,
+        sockets: &mut [SocketInfo],
+        coverage_reason: Option<NetworkRateReason>,
+        now: Instant,
+    ) -> (bool, u64, u64, NetworkRateReason) {
+        let mut current = HashMap::new();
         for socket in sockets.iter().filter(|s| s.traffic_source == TrafficSource::TcpLifetime) {
-            if current.contains_key(&socket.inode) {
+            current.entry(socket.inode).or_insert(CounterSample {
+                rx: socket.rx_bytes,
+                tx: socket.tx_bytes,
+                retransmits: socket.tcp_retransmits,
+                at: now,
+            });
+        }
+
+        let first_sample = !self.network_initialized;
+        let membership_changed = self.network_initialized
+            && (current.len() != self.network.len()
+                || current.keys().any(|inode| !self.network.contains_key(inode)));
+        let previous = std::mem::replace(&mut self.network, current);
+        self.network_initialized = true;
+
+        let scope_reason = coverage_reason.or(if first_sample {
+            Some(NetworkRateReason::FirstSample)
+        } else if membership_changed {
+            Some(NetworkRateReason::SocketSetChanged)
+        } else {
+            None
+        });
+
+        let mut counters_valid = true;
+        for socket in sockets.iter_mut() {
+            socket.rx_bps = 0;
+            socket.tx_bps = 0;
+            socket.retransmits_per_second = 0;
+            socket.rates_valid = false;
+            if socket.traffic_source != TrafficSource::TcpLifetime {
+                socket.rate_reason = NetworkRateReason::NoTcpLifetimeCounters;
                 continue;
             }
-            current.insert(
-                socket.inode,
-                CounterSample { rx: socket.rx_bytes, tx: socket.tx_bytes, at: now },
-            );
-            if let Some(previous) = self.network.get(&socket.inode) {
-                let elapsed_ns = now.saturating_duration_since(previous.at).as_nanos();
-                if socket.rx_bytes < previous.rx || socket.tx_bytes < previous.tx {
+            if let Some(reason) = scope_reason {
+                socket.rate_reason = reason;
+                continue;
+            }
+            let Some(previous_sample) = previous.get(&socket.inode) else {
+                socket.rate_reason = NetworkRateReason::FirstSample;
+                counters_valid = false;
+                continue;
+            };
+            let elapsed_ns = now.saturating_duration_since(previous_sample.at).as_nanos();
+            if socket.rx_bytes < previous_sample.rx
+                || socket.tx_bytes < previous_sample.tx
+                || socket.tcp_retransmits < previous_sample.retransmits
+            {
+                socket.rate_reason = NetworkRateReason::CounterReset;
+                counters_valid = false;
+            } else if elapsed_ns == 0 {
+                socket.rate_reason = NetworkRateReason::NoElapsedTime;
+                counters_valid = false;
+            } else {
+                socket.rx_bps =
+                    cap_u128(rate_per_second(socket.rx_bytes, previous_sample.rx, elapsed_ns));
+                socket.tx_bps =
+                    cap_u128(rate_per_second(socket.tx_bytes, previous_sample.tx, elapsed_ns));
+                socket.retransmits_per_second = cap_u128(rate_per_second(
+                    socket.tcp_retransmits,
+                    previous_sample.retransmits,
+                    elapsed_ns,
+                ));
+                socket.rates_valid = true;
+                socket.rate_reason = NetworkRateReason::Valid;
+            }
+        }
+
+        let mut rx_total = 0u128;
+        let mut tx_total = 0u128;
+        if scope_reason.is_none() {
+            for (inode, sample) in &self.network {
+                let Some(previous_sample) = previous.get(inode) else {
                     counters_valid = false;
-                } else if elapsed_ns > 0 {
-                    rx_total += rate_per_second(socket.rx_bytes, previous.rx, elapsed_ns);
-                    tx_total += rate_per_second(socket.tx_bytes, previous.tx, elapsed_ns);
+                    continue;
+                };
+                let elapsed_ns = now.saturating_duration_since(previous_sample.at).as_nanos();
+                if sample.rx < previous_sample.rx
+                    || sample.tx < previous_sample.tx
+                    || sample.retransmits < previous_sample.retransmits
+                    || elapsed_ns == 0
+                {
+                    counters_valid = false;
+                } else {
+                    rx_total += rate_per_second(sample.rx, previous_sample.rx, elapsed_ns);
+                    tx_total += rate_per_second(sample.tx, previous_sample.tx, elapsed_ns);
                 }
             }
         }
 
-        let membership_changed = self.network_initialized
-            && (current.len() != self.network.len()
-                || current.keys().any(|inode| !self.network.contains_key(inode)));
-        self.network = current;
-        let valid = self.network_initialized
-            && counters_valid
-            && !membership_changed
-            && !self.network.is_empty();
-        self.network_initialized = true;
-        (valid, cap_u128(rx_total), cap_u128(tx_total))
+        let valid = scope_reason.is_none() && counters_valid && !self.network.is_empty();
+        let reason = if let Some(reason) = scope_reason {
+            reason
+        } else if !counters_valid {
+            NetworkRateReason::CounterReset
+        } else if self.network.is_empty() {
+            NetworkRateReason::NoTcpLifetimeCounters
+        } else {
+            NetworkRateReason::Valid
+        };
+        (valid, cap_u128(rx_total), cap_u128(tx_total), reason)
     }
 
     fn io_rates(&mut self, io: &mut IoStats) {
@@ -392,6 +574,34 @@ fn lifetime_cpu(utime: u64, stime: u64, starttime: u64, clk_tck: u64, uptime: f6
         .min(u64::MAX as u128) as u64;
     let delta_ns = (elapsed * 1e9).min(u64::MAX as f64) as u64;
     util::compute_usage_permyriad(total_ns, delta_ns.max(1))
+}
+
+fn network_coverage_reason(
+    brief: &NetworkBrief,
+    has_tcp_lifetime: bool,
+) -> Option<NetworkRateReason> {
+    if !brief.fd_scan_available || !brief.fd_scan_complete {
+        Some(NetworkRateReason::InventoryUnavailable)
+    } else if !brief.tcp_counts_complete() {
+        Some(NetworkRateReason::TcpCountersIncomplete)
+    } else if !has_tcp_lifetime {
+        Some(NetworkRateReason::NoTcpLifetimeCounters)
+    } else if !brief.tcp_counters_complete {
+        Some(NetworkRateReason::TcpCountersIncomplete)
+    } else {
+        None
+    }
+}
+
+fn initialize_socket_rates(sockets: &mut [SocketInfo], coverage_reason: Option<NetworkRateReason>) {
+    for socket in sockets {
+        socket.rates_valid = false;
+        socket.rate_reason = if socket.traffic_source == TrafficSource::TcpLifetime {
+            coverage_reason.unwrap_or(NetworkRateReason::NeedsLiveSamples)
+        } else {
+            NetworkRateReason::NoTcpLifetimeCounters
+        };
+    }
 }
 
 fn stat_pid(pid: &str) -> u32 {
@@ -480,7 +690,11 @@ fn capture_snapshot_inner(
         }
     }
     let exe_link = proc_root().join(pid).join("exe");
-    if let Some(exe_layout) = crate::elf::executable_layout(&exe_link, &maps) {
+    let exe_layout = match sampler.as_mut() {
+        Some(sampler) => sampler.executable.layout(&exe_link, &maps),
+        None => crate::elf::executable_layout(&exe_link, &maps),
+    };
+    if let Some(exe_layout) = exe_layout {
         layout.code_start = exe_layout.code_start;
         layout.code_end = exe_layout.code_end;
         layout.data_start = exe_layout.data_start;
@@ -516,22 +730,25 @@ fn capture_snapshot_inner(
     io_stats.error = io_raw.error.clone();
 
     // Sockets & network brief
-    let (sockets, mut network_brief) = crate::net::collect(pid);
+    let (mut sockets, mut network_brief) = crate::net::collect(pid);
+    let has_tcp_lifetime =
+        sockets.iter().any(|socket| socket.traffic_source == TrafficSource::TcpLifetime);
+    let coverage_reason = network_coverage_reason(&network_brief, has_tcp_lifetime);
+    initialize_socket_rates(&mut sockets, coverage_reason);
+    network_brief.rate_scope = if has_tcp_lifetime {
+        NetworkRateScope::TcpLifetime
+    } else {
+        NetworkRateScope::Unavailable
+    };
+    network_brief.rate_reason = coverage_reason.unwrap_or(NetworkRateReason::NeedsLiveSamples);
 
     if let Some(sampler) = sampler.as_mut() {
         sampler.io_rates(&mut io_stats);
-        let has_tcp_lifetime =
-            sockets.iter().any(|socket| socket.traffic_source == TrafficSource::TcpLifetime);
-        network_brief.rate_scope = if has_tcp_lifetime {
-            NetworkRateScope::TcpLifetime
-        } else {
-            NetworkRateScope::Unavailable
-        };
-        let (valid, rx_bps, tx_bps) = sampler.network_rates(&sockets);
-        network_brief.rates_valid =
-            valid && network_brief.tcp_counters_complete && has_tcp_lifetime;
+        let (valid, rx_bps, tx_bps, reason) = sampler.network_rates(&mut sockets, coverage_reason);
+        network_brief.rates_valid = valid;
         network_brief.rx_bps = rx_bps;
         network_brief.tx_bps = tx_bps;
+        network_brief.rate_reason = reason;
     }
 
     // Threads
@@ -636,9 +853,10 @@ fn collect_threads(
 #[cfg(test)]
 mod tests {
     use super::{
-        capture_snapshot_with_sampler, lifetime_cpu, rate_per_second, sample_cpu_at,
-        sampled_permyriad, CounterSample, CpuSample, IoSample, IoStats, Sampler, SocketInfo,
-        TrafficSource, View,
+        capture_snapshot_with_sampler, initialize_socket_rates, lifetime_cpu,
+        network_coverage_reason, rate_per_second, sample_cpu_at, sampled_permyriad, CounterSample,
+        CpuSample, IoSample, IoStats, NetworkBrief, NetworkRateReason, NetworkReadError,
+        NetworkTableError, Sampler, SocketInfo, TrafficSource, View,
     };
     use std::fs;
     use std::time::{Duration, Instant};
@@ -660,6 +878,68 @@ mod tests {
         )
         .unwrap();
         fs::write(root.join("uptime"), "1000.00 0.00\n").unwrap();
+    }
+
+    #[test]
+    fn network_read_errors_preserve_io_error_kinds() {
+        use std::io::{Error, ErrorKind};
+
+        assert_eq!(
+            NetworkReadError::from_io(&Error::from(ErrorKind::PermissionDenied)),
+            NetworkReadError::PermissionDenied
+        );
+        assert_eq!(
+            NetworkReadError::from_io(&Error::from(ErrorKind::NotFound)),
+            NetworkReadError::NotFound
+        );
+        assert_eq!(
+            NetworkReadError::from_io(&Error::from(ErrorKind::InvalidData)),
+            NetworkReadError::InvalidData
+        );
+        assert!(matches!(
+            NetworkReadError::from_io(&Error::from(ErrorKind::TimedOut)),
+            NetworkReadError::Other(ErrorKind::TimedOut)
+        ));
+    }
+
+    #[test]
+    fn missing_inventory_takes_precedence_over_absent_tcp_counters() {
+        let brief = NetworkBrief::default();
+        assert_eq!(
+            network_coverage_reason(&brief, false),
+            Some(NetworkRateReason::InventoryUnavailable)
+        );
+    }
+
+    #[test]
+    fn one_shot_tcp_rates_require_two_live_samples() {
+        let mut sockets =
+            [SocketInfo { traffic_source: TrafficSource::TcpLifetime, ..Default::default() }];
+        initialize_socket_rates(&mut sockets, None);
+        assert!(!sockets[0].rates_valid);
+        assert_eq!(sockets[0].rate_reason, NetworkRateReason::NeedsLiveSamples);
+    }
+
+    #[test]
+    fn unix_table_failure_does_not_invalidate_tcp_coverage() {
+        let mut brief = NetworkBrief {
+            fd_scan_available: true,
+            fd_scan_complete: true,
+            tcp_counters_complete: true,
+            table_errors: vec![NetworkTableError {
+                table: "unix",
+                error: NetworkReadError::PermissionDenied,
+            }],
+            ..Default::default()
+        };
+        assert!(brief.tcp_counts_complete());
+        assert!(!brief.unix_counts_complete());
+        assert_eq!(network_coverage_reason(&brief, true), None);
+        brief.tcp_counters_complete = false;
+        assert_eq!(
+            network_coverage_reason(&brief, true),
+            Some(NetworkRateReason::TcpCountersIncomplete)
+        );
     }
 
     #[test]
@@ -696,19 +976,68 @@ mod tests {
             ..Default::default()
         };
         let mut sampler = Sampler::new();
-        assert_eq!(sampler.network_rates(std::slice::from_ref(&queue)), (false, 0, 0));
-        assert_eq!(sampler.network_rates(&[queue]), (false, 0, 0));
+        let mut queue_sockets = [queue];
+        let now = Instant::now();
+        let (valid, _, _, reason) = sampler.network_rates_at(
+            &mut queue_sockets,
+            Some(NetworkRateReason::NoTcpLifetimeCounters),
+            now,
+        );
+        assert!(!valid);
+        assert_eq!(reason, NetworkRateReason::NoTcpLifetimeCounters);
+        assert_eq!(queue_sockets[0].rate_reason, NetworkRateReason::NoTcpLifetimeCounters);
+        assert!(!queue_sockets[0].rates_valid);
 
         let tcp = SocketInfo {
             inode: 2,
             traffic_source: TrafficSource::TcpLifetime,
             rx_bytes: 100,
             tx_bytes: 200,
+            tcp_retransmits: 1,
             ..Default::default()
         };
         let mut sampler = Sampler::new();
-        assert_eq!(sampler.network_rates(std::slice::from_ref(&tcp)), (false, 0, 0));
-        assert_eq!(sampler.network_rates(&[tcp]), (true, 0, 0));
+        let mut sockets = [tcp];
+        let first = sampler.network_rates_at(&mut sockets, None, now);
+        assert!(!first.0);
+        assert_eq!(first.3, NetworkRateReason::FirstSample);
+        assert_eq!(sockets[0].rate_reason, NetworkRateReason::FirstSample);
+        assert!(!sockets[0].rates_valid);
+
+        sockets[0].rx_bytes = 1_100;
+        sockets[0].tx_bytes = 2_400;
+        sockets[0].tcp_retransmits = 3;
+        let second = sampler.network_rates_at(&mut sockets, None, now + Duration::from_secs(1));
+        assert!(second.0);
+        assert_eq!(second.1, 1_000);
+        assert_eq!(second.2, 2_200);
+        assert_eq!(sockets[0].rx_bps, 1_000);
+        assert_eq!(sockets[0].tx_bps, 2_200);
+        assert_eq!(sockets[0].retransmits_per_second, 2);
+        assert!(sockets[0].rates_valid);
+    }
+
+    #[test]
+    fn per_socket_rates_reject_counter_resets() {
+        let tcp = |rx_bytes, tx_bytes, retransmits| SocketInfo {
+            inode: 1,
+            traffic_source: TrafficSource::TcpLifetime,
+            rx_bytes,
+            tx_bytes,
+            tcp_retransmits: retransmits,
+            ..Default::default()
+        };
+        let now = Instant::now();
+        let mut sampler = Sampler::new();
+        let mut sockets = [tcp(1_000, 2_000, 5)];
+        sampler.network_rates_at(&mut sockets, None, now);
+        sockets[0].rx_bytes = 500;
+        let result = sampler.network_rates_at(&mut sockets, None, now + Duration::from_secs(1));
+        assert!(!result.0);
+        assert_eq!(result.3, NetworkRateReason::CounterReset);
+        assert!(!sockets[0].rates_valid);
+        assert_eq!(sockets[0].rate_reason, NetworkRateReason::CounterReset);
+        assert_eq!((sockets[0].rx_bps, sockets[0].tx_bps), (0, 0));
     }
 
     #[test]
@@ -721,14 +1050,18 @@ mod tests {
             ..Default::default()
         };
 
+        let now = Instant::now();
         let mut sampler = Sampler::new();
-        assert!(!sampler.network_rates(&[tcp(1, 100, 200), tcp(2, 10, 20)]).0);
-        let changed = sampler.network_rates(&[tcp(1, 300, 400), tcp(3, 5, 6)]);
-        assert!(!changed.0);
-
-        let mut sampler = Sampler::new();
-        assert!(!sampler.network_rates(&[tcp(1, 100, 200), tcp(2, 10, 20)]).0);
-        assert!(!sampler.network_rates(&[tcp(1, 300, 400)]).0);
+        let mut first = [tcp(1, 100, 200), tcp(2, 10, 20)];
+        assert!(!sampler.network_rates_at(&mut first, None, now).0);
+        let mut changed = [tcp(1, 300, 400), tcp(3, 5, 6)];
+        let result = sampler.network_rates_at(&mut changed, None, now + Duration::from_secs(1));
+        assert!(!result.0);
+        assert_eq!(result.3, NetworkRateReason::SocketSetChanged);
+        assert!(changed.iter().all(|socket| !socket.rates_valid));
+        assert!(changed
+            .iter()
+            .all(|socket| socket.rate_reason == NetworkRateReason::SocketSetChanged));
     }
 
     #[test]
@@ -738,7 +1071,7 @@ mod tests {
         let now = Instant::now();
         sampler.process_cpu = Some(CpuSample { ticks: 10, start_time_ticks: 100, at: now });
         sampler.thread_cpu.insert(123, CpuSample { ticks: 5, start_time_ticks: 100, at: now });
-        sampler.network.insert(1, CounterSample { rx: 10, tx: 20, at: now });
+        sampler.network.insert(1, CounterSample { rx: 10, tx: 20, retransmits: 2, at: now });
         sampler.network_initialized = true;
         sampler.io = Some(IoSample { read: 30, write: 40, at: now });
 
@@ -748,6 +1081,17 @@ mod tests {
         assert!(sampler.network.is_empty());
         assert!(!sampler.network_initialized);
         assert!(sampler.io.is_none());
+    }
+
+    #[test]
+    fn process_identity_change_clears_executable_cache() {
+        let mut sampler = Sampler::new();
+        assert!(!sampler.begin_process(123, 100));
+        let _ = sampler.executable.layout(std::path::Path::new("/proc/self/exe"), &[]);
+        assert!(sampler.executable.is_cached());
+
+        assert!(sampler.begin_process(123, 200));
+        assert!(!sampler.executable.is_cached());
     }
 
     #[test]

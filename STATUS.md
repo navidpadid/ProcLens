@@ -17,11 +17,13 @@ PID reuse, redirected-PTY behavior, invalid chart samples, signal cleanup, and
 prompt/history state transitions are fixed and verified. Phase 5 network
 accuracy is also complete: UDP drops/rate scope, Unix byte parsing and listener
 state, queue/backlog/kernel-memory separation, partial netlink coverage,
-mapped IPv4 classification, and device-list truncation are fixed. The
-independent audit originally found 22 additional issues (`PL-014` through
-`PL-035`); all 22 are now fixed. Phase 7 full verification and independent
-review are complete, including three residual Low findings from that review,
-with no open High, Medium, or unaddressed Low issues.
+mapped IPv4 classification, and device-list truncation are fixed. Phase 6 and
+Phase 7 robustness/final-review work is complete. The independent audit found
+34 additional issues (`PL-014` through `PL-047`); all are now fixed. Phase 8
+completes the residual network validity, CPU/priority/ELF-cache, and
+visualization work, including explicit rate/inventory reasons, zero-based
+full-history chart scales, relative memory-size bars, and common-scale thread
+bars. No open High, Medium, or unaddressed Low issues remain.
 
 ## Completed
 
@@ -56,12 +58,17 @@ with no open High, Medium, or unaddressed Low issues.
 - [x] Phase 7 final review: fallback CPU validity, real-kernel maps escaping
       (including literal backslashes and trailing carriage returns),
       saturating memory-region totals, and misleading thread CPU footer
+- [x] Phase 8 correctness and visualization: scoped network inventory/netlink
+      validity, unique-socket versus FD accounting, destination route
+      inference, `KPRIO`/`NICE`, cached static ELF descriptions, safe CLK_TCK
+      fallback, valid-first hotspots, explicit per-socket rate reasons, and
+      zero-based/full-history/common-scale visualizations
 - [x] Version plumbing: `build.rs` injects `PROCLENS_VERSION`
 - [x] Release pipeline: binary-only `proclens-vX.Y.Z-linux.tar.gz` with
       userspace install/uninstall scripts
 - [x] Devbox, Makefile shim, Docker E2E with optional corporate CA bundle
 - [x] CI: build, fmt, clippy `-D warnings`, test, cargo-audit, Docker E2E
-- [x] Tests: 60 unit + 15 integration + 4 PTY + 14 Docker E2E assertions
+- [x] Tests: 81 unit + 19 integration + 5 PTY + 14 Docker E2E assertions
 - [x] Benchmark: `capture_snapshot` ~0.08ms (target <20ms)
 - [x] Docs: README, TECHNICAL, TESTING, CODE_QUALITY, SCRIPTS, RELEASE,
       copilot-instructions, update-docs-agent
@@ -87,7 +94,11 @@ with no open High, Medium, or unaddressed Low issues.
    audit, benchmark, Docker E2E, original audit reproductions, and independent
    review passed. Final review fixes are covered by real-kernel path fixtures
    and 20 repeated parallel integration runs.
-5. **Cut the first userspace release** — apply a `release:minor` label (or
+5. **Phase 8 — complete (2026-12-15)** — network inventory/route/netlink
+   correctness (`PL-036`–`PL-039`), CPU/priority/ELF/cache correctness
+   (`PL-040`–`PL-043`), and explicitly scaled/reasoned visualizations
+   (`PL-044`–`PL-047`) are fixed and verified.
+6. **Cut the first userspace release** — apply a `release:minor` label (or
    manual dispatch) to produce `proclens-vX.Y.Z-linux.tar.gz` after the
    remediation phases are complete.
 

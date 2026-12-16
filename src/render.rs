@@ -1,4 +1,4 @@
-use crate::collector::Snapshot;
+use crate::collector::{NetworkBrief, Snapshot, ThreadInfo};
 use crate::config::{color_code, C_BOLD, C_CYAN, C_MAGENTA, C_RESET, C_YELLOW};
 use crate::procfs::IoReadError;
 use crate::util;
@@ -152,18 +152,59 @@ fn print_memory_layout(snap: &Snapshot) {
     let total = util::saturating_sum(regions.iter().filter(|r| r.exists).map(|r| r.size));
     if total > 0 {
         println!();
-        println!("Memory Layout Visualization:");
+        println!("Memory Region Sizes (relative; not an address map):");
         println!("-----------------------------------------------------------------");
-        println!("Low:  0x{:016x}", ml.code_start);
+        println!(
+            "Bars use the sum of available region sizes ({} bytes); unmapped gaps and regions without exact bounds are omitted.",
+            total
+        );
         println!();
         for r in &regions {
             let w = util::calculate_bar_width(r.size, total, 50);
-            if let Some(viz) = util::generate_region_visualization(r, w, 50) {
+            if let Some(viz) = util::generate_region_visualization(r, w, 50, total) {
                 print!("{}", viz);
             }
         }
-        println!("High: 0x{:016x}", ml.stack_start);
         println!("-----------------------------------------------------------------");
+    }
+}
+
+pub fn print_network_socket_counts(nb: &NetworkBrief) {
+    if nb.inventory_complete {
+        println!(
+            "sockets_total: {} (tcp: {}, udp: {}, unix: {})",
+            nb.sockets_total, nb.tcp_count, nb.udp_count, nb.unix_count
+        );
+        println!("socket_fds: {}", nb.socket_fds);
+    } else if !nb.fd_scan_available {
+        let reason = nb
+            .inventory_error
+            .map(|error| error.reason())
+            .unwrap_or_else(|| "unknown error".to_string());
+        println!("sockets_total: unavailable ({reason})");
+        println!("socket_fds: unavailable");
+    } else {
+        let tcp = if nb.tcp_counts_complete() { nb.tcp_count.to_string() } else { "?".to_string() };
+        let udp = if nb.udp_counts_complete() { nb.udp_count.to_string() } else { "?".to_string() };
+        let unix =
+            if nb.unix_counts_complete() { nb.unix_count.to_string() } else { "?".to_string() };
+        println!(
+            "sockets_total: {} (tcp: {}, udp: {}, unix: {}) (partial)",
+            nb.sockets_total, tcp, udp, unix
+        );
+        println!("socket_fds: {} (partial)", nb.socket_fds);
+    }
+    if !nb.fd_scan_available || !nb.fd_scan_complete {
+        if let Some(error) = nb.inventory_error {
+            println!(
+                "socket_inventory: {} ({})",
+                if nb.fd_scan_available { "partial" } else { "unavailable" },
+                error.reason()
+            );
+        }
+    }
+    for table in &nb.table_errors {
+        println!("socket_table {}: unavailable ({})", table.table, table.error.reason());
     }
 }
 
@@ -171,24 +212,48 @@ fn print_network(snap: &Snapshot) {
     let nb = &snap.network_brief;
     println!();
     println!("[network]");
-    println!(
-        "sockets_total: {} (tcp: {}, udp: {}, unix: {})",
-        nb.sockets_total, nb.tcp_count, nb.udp_count, nb.unix_count
-    );
-    println!("rx_packets: {} (TCP lifetime segments)", nb.rx_packets);
-    println!("tx_packets: {} (TCP lifetime segments)", nb.tx_packets);
-    println!("rx_bytes: {} (TCP lifetime)", nb.rx_bytes);
-    println!("tx_bytes: {} (TCP lifetime)", nb.tx_bytes);
-    println!("tcp_retransmits: {}", nb.tcp_retransmits);
-    println!("tcp_queue_bytes: rx={} tx={} (queued)", nb.tcp_queue_rx_bytes, nb.tcp_queue_tx_bytes);
-    println!("tcp_listen_backlog: {} (pending connections)", nb.tcp_listen_backlog);
+    print_network_socket_counts(nb);
+    let tcp_lifetime_available = nb.rate_scope == crate::collector::NetworkRateScope::TcpLifetime
+        && nb.tcp_counters_complete;
+    if tcp_lifetime_available {
+        println!("rx_packets: {} (TCP lifetime segments)", nb.rx_packets);
+        println!("tx_packets: {} (TCP lifetime segments)", nb.tx_packets);
+        println!("rx_bytes: {} (TCP lifetime)", nb.rx_bytes);
+        println!("tx_bytes: {} (TCP lifetime)", nb.tx_bytes);
+        println!("tcp_retransmits: {}", nb.tcp_retransmits);
+    } else {
+        let reason = nb.rate_reason.label();
+        println!("rx_packets: N/A ({reason})");
+        println!("tx_packets: N/A ({reason})");
+        println!("rx_bytes: N/A ({reason})");
+        println!("tx_bytes: N/A ({reason})");
+        println!("tcp_retransmits: N/A ({reason})");
+    }
+    if nb.tcp_counts_complete() {
+        println!(
+            "tcp_queue_bytes: rx={} tx={} (queued)",
+            nb.tcp_queue_rx_bytes, nb.tcp_queue_tx_bytes
+        );
+        println!("tcp_listen_backlog: {} (pending connections)", nb.tcp_listen_backlog);
+    } else {
+        println!("tcp_queue_bytes: N/A (TCP table incomplete)");
+        println!("tcp_listen_backlog: N/A (TCP table incomplete)");
+    }
     println!("tcp_counters_complete: {}", nb.tcp_counters_complete);
     println!("rate_scope: {}", nb.rate_scope.label());
-    println!(
-        "udp_kernel_memory: rx_alloc={} tx_alloc={} (bytes)",
-        nb.udp_rx_alloc_bytes, nb.udp_tx_alloc_bytes
-    );
-    println!("drops: {}", nb.drops);
+    if nb.udp_counts_complete() {
+        println!(
+            "udp_kernel_memory: rx_alloc={} tx_alloc={} (bytes)",
+            nb.udp_rx_alloc_bytes, nb.udp_tx_alloc_bytes
+        );
+    } else {
+        println!("udp_kernel_memory: N/A (UDP table or socket inventory incomplete)");
+    }
+    if nb.drops_complete {
+        println!("drops: {}", nb.drops);
+    } else {
+        println!("drops: N/A (UDP drop counters incomplete)");
+    }
     println!("drops_complete: {}", nb.drops_complete);
     if nb.net_devices.is_empty() {
         println!("net_devices: none");
@@ -201,7 +266,9 @@ fn print_network(snap: &Snapshot) {
         println!("net_devices: {}", devs.join(" "));
     }
     println!("top_talkers (TCP lifetime):");
-    if nb.top_talkers.is_empty() {
+    if !tcp_lifetime_available {
+        println!("  N/A ({})", nb.rate_reason.label());
+    } else if nb.top_talkers.is_empty() {
         println!("  none");
     } else {
         for t in &nb.top_talkers {
@@ -223,8 +290,19 @@ fn print_sockets(snap: &Snapshot) {
     println!();
     println!("Open Sockets:");
     println!("-----------------------------------------------------------------");
+    if !snap.network_brief.fd_scan_complete {
+        let reason = snap
+            .network_brief
+            .inventory_error
+            .map(|error| error.reason())
+            .unwrap_or_else(|| "unknown error".to_string());
+        let status = if snap.network_brief.fd_scan_available { "partial" } else { "unavailable" };
+        println!("  Socket inventory {status} ({reason})");
+    }
     if snap.sockets.is_empty() {
-        println!("  No open sockets");
+        if snap.network_brief.fd_scan_complete {
+            println!("  No open sockets");
+        }
     } else {
         for s in &snap.sockets {
             let family = util::terminal_safe(&s.family);
@@ -271,6 +349,16 @@ fn print_sockets(snap: &Snapshot) {
                         println!("          Traffic: unavailable");
                     }
                 }
+            }
+            if s.traffic_source == crate::collector::TrafficSource::TcpLifetime && s.rates_valid {
+                println!(
+                    "          Rates: RX={}/s TX={}/s retransmits={}/s",
+                    util::format_compact_size(s.rx_bps, None),
+                    util::format_compact_size(s.tx_bps, None),
+                    s.retransmits_per_second
+                );
+            } else {
+                println!("          Rates: N/A ({})", s.rate_reason.label());
             }
             println!("          Local:  {}  Remote: {}", local, remote);
         }
@@ -328,9 +416,31 @@ pub fn format_cpu_value(valid: bool, permyriad: u64) -> String {
     format!("{:>4}.{:02}", permyriad / 100, permyriad % 100)
 }
 
+pub fn cpu_ceiling_for_threads(threads: &[ThreadInfo]) -> u64 {
+    util::cpu_scale_ceiling(
+        threads
+            .iter()
+            .filter(|thread| thread.cpu_valid)
+            .map(|thread| thread.cpu_permyriad)
+            .max()
+            .unwrap_or(0),
+    )
+}
+
+pub fn cpu_bar(valid: bool, permyriad: u64, ceiling: u64, width: usize) -> String {
+    if !valid {
+        return "N/A".to_string();
+    }
+    let ceiling = ceiling.max(1) as u128;
+    let value = (permyriad as u128).min(ceiling);
+    let filled = (value * width as u128 / ceiling) as usize;
+    format!("[{}{}]", "=".repeat(filled), " ".repeat(width.saturating_sub(filled)))
+}
+
 fn print_threads(snap: &Snapshot) {
-    println!("TID    NAME             CPU(%)   STATE  PRIORITY  NICE  CPU_AFFINITY");
-    println!("-----  ---------------  -------  -----  --------  ----  ----------------");
+    let cpu_ceiling = cpu_ceiling_for_threads(&snap.threads);
+    println!("TID    NAME             CPU(%)   STATE  KPRIO  NICE  CPU_AFFINITY  CPU_BAR");
+    println!("-----  ---------------  -------  -----  -----  ----  ----------------  ----------------------");
     for t in &snap.threads {
         let short_name: String = t.name.chars().take(15).collect();
         let name = util::terminal_safe(&short_name);
@@ -339,18 +449,20 @@ fn print_threads(snap: &Snapshot) {
         let affinity =
             if t.affinity_valid { util::terminal_safe(&t.affinity) } else { "N/A".to_string() };
         println!(
-            "{:<5}  {:<15}  {:>7}   {}      {:>4}      {:>4}  {}",
+            "{:<5}  {:<15}  {:>7}   {}      {:>5}      {:>4}  {:<16}  {}",
             t.tid,
             name,
             format_cpu_value(t.cpu_valid, t.cpu_permyriad),
             t.state,
             priority,
             nice,
-            affinity
+            affinity,
+            cpu_bar(t.cpu_valid, t.cpu_permyriad, cpu_ceiling, 20)
         );
     }
     println!("-----------------------------------------------------------------");
     println!("Total threads: {}", snap.thread_count);
+    println!("CPU bar scale: 0..{}.{:02}%", cpu_ceiling / 100, cpu_ceiling % 100);
     if snap.threads.iter().any(|thread| thread.cpu_valid && thread.cpu_lifetime_average) {
         println!("CPU values are lifetime averages.");
     }

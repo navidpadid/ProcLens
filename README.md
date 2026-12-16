@@ -296,19 +296,21 @@ ProcLens/
 
 ## Output Notes
 
-- **Memory Visualization**: Each region's bar length is proportional to its actual size
-- Sizes are automatically displayed in appropriate units (B, KB, or MB)
-- Low/High addresses show the memory address range of the process
-- Code, data, and ELF load bias come from ELF `PT_LOAD` headers; BSS bounds come from `.bss` via `goblin`. Regions that cannot be established are shown as `unavailable` rather than inferred from unrelated mappings.
-- **Open Sockets**: Shows file descriptor, socket family, type, state, protocol, addresses, and traffic stats for TCP/UDP sockets
-- Socket families: AF_INET (IPv4), AF_INET6 (IPv6), AF_UNIX (Unix domain); other socket FDs are reported as unknown
+- **Memory Region Sizes**: Each region's bar is normalized to the sum of available region sizes, with exact bytes and percentage. This is a relative-size chart, not an address map; unmapped gaps and regions without exact bounds are omitted.
+- Sizes are automatically displayed in appropriate units (B, KB, MB, or GB), and tiny nonzero regions retain a one-cell visibility marker.
+- Code, data, and ELF load bias come from ELF `PT_LOAD` headers; BSS bounds come from `.bss` via `goblin`. Static ELF data is cached by executable identity, while load bias is recomputed from current maps. Regions that cannot be established are shown as `unavailable`.
+- **Open Sockets**: Shows file descriptor, socket family, type, state, protocol, addresses, traffic stats, and rate availability for TCP/UDP sockets.
+- Socket families: AF_INET (IPv4), AF_INET6 (IPv6), AF_UNIX (Unix domain); other socket FDs are reported as unknown.
+- `sockets_total` counts unique socket inodes; `socket_fds` counts socket FD entries, so a duplicated FD does not double socket counters. FD/table read failures produce `unavailable` or `partial` coverage instead of a false empty inventory.
 - UDP traffic values are current queue occupancy. TCP traffic uses lifetime counters from `NETLINK_SOCK_DIAG` when available, with queue occupancy reported separately; socket counters are deduplicated by inode and labelled with their source.
-- **Top Talkers**: The `[network]` section includes up to three TCP sockets ranked by lifetime `RX + TX` bytes. `net_devices` uses the socket interface index when available, then the target namespace route table, and otherwise reports `unknown`.
+- Live aggregate and per-socket rates are TCP-scoped and require two compatible samples. One-shot per-socket rates are explicitly `N/A`; invalid rates include a reason such as first sample, socket-set change, counter reset, or incomplete coverage. UDP socket memory is never presented as throughput.
+- **Top Talkers**: The `[network]` section includes up to three TCP sockets ranked by lifetime `RX + TX` bytes. `net_devices` uses the socket interface index when available, then destination-based route lookup for connected sockets and local-route lookup for listeners/unconnected sockets, otherwise `unknown`.
 - **I/O Stats**: The `[io]` section includes syscall bytes/counters, storage bytes, derived average bytes per syscall, and `io_intensity` (`read_bytes + write_bytes`). All byte-count fields are displayed with human-readable units (B, KB, MB, GB).
 - If `/proc/<pid>/io` cannot be read, the I/O section prints `status: unavailable` with the specific reason (unsupported accounting, permissions, missing file, or invalid data) instead of guessing.
 - Thread STATE: R=Running, S=Sleeping, D=Uninterruptible, T=Stopped, t=Traced, Z=Zombie, X=Dead, I=Idle, K=Wakekill, W=Waking, P=Parked, N=Nice
-- PRIORITY: Shown as nice value (-20 to 19, where lower is higher priority)
-- CPU_AFFINITY: Shows which CPUs the thread can run on
+- KPRIO: Raw kernel priority from `stat`; normal threads commonly show `nice + 20` (nice 0 appears as 20). NICE is the separate nice value (-20 to 19).
+- CPU_AFFINITY: Shows which CPUs the thread can run on. Thread/hotspot CPU bars share a zero-based scale printed as `scale 0..N%`; invalid samples sort last and show `N/A` without a bar.
+- Overview sparklines are zero-based, with explicit scale labels and `·` gaps for invalid samples. Their ceilings use the full retained history, so constant nonzero data is not rendered as unlabeled full scale.
 
 ## Code Quality
 

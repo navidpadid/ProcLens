@@ -56,6 +56,22 @@ fn add_fake_process(root: &Path, pid: u32) {
         &root.join(format!("{pid}/net/tcp")),
         "  sl  local_address rem_address   st tx_queue:rx_queue tr tm->when retrnsmt uid timeout inode\n   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 4242 1 0000000000000000 100 0 0 10 0\n",
     );
+    write(
+        &root.join(format!("{pid}/net/tcp6")),
+        "  sl local_address rem_address st tx_queue:rx_queue tr tm->when retrnsmt uid timeout inode\n",
+    );
+    write(
+        &root.join(format!("{pid}/net/udp")),
+        "  sl local_address rem_address st tx_queue:rx_queue tr tm->when retrnsmt uid timeout inode ref pointer drops\n",
+    );
+    write(
+        &root.join(format!("{pid}/net/udp6")),
+        "  sl local_address rem_address st tx_queue:rx_queue tr tm->when retrnsmt uid timeout inode ref pointer drops\n",
+    );
+    write(
+        &root.join(format!("{pid}/net/unix")),
+        "Num       RefCount Protocol Flags    Type St Inode Path\n",
+    );
     fs::create_dir_all(root.join(format!("{pid}/fd"))).unwrap();
     std::os::unix::fs::symlink("socket:[4242]", root.join(format!("{pid}/fd/3"))).unwrap();
 }
@@ -293,6 +309,32 @@ fn redirected_live_with_controlling_tty_exits_after_one_snapshot() {
 }
 
 #[test]
+fn overview_first_frame_has_scaled_lanes_and_gaps() {
+    let proc = fake_proc(&[123]);
+    let mut child = spawn_pty(proc.path(), None);
+    let mut output = Vec::new();
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
+        output,
+        b"Enter process ID"
+    )));
+    child.send(b"123\n");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
+        contains(output, b"CPU bar scale: 0..100.00%")
+            && contains(output, b"TCP RX/s")
+            && contains(output, "·".as_bytes())
+    }));
+    let text = String::from_utf8_lossy(&output);
+    assert!(text.contains("(scale 0.."));
+    assert!(text.contains("N/A (no TCP lifetime counters)"));
+    child.send(b"q");
+    let status = child
+        .wait_with_output(&mut output, Duration::from_secs(5))
+        .expect("child did not exit after q");
+    assert!(libc::WIFEXITED(status), "child did not exit normally: {status}");
+    assert_eq!(libc::WEXITSTATUS(status), 0);
+}
+
+#[test]
 fn termination_signals_restore_terminal() {
     for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
         let proc = fake_proc(&[123]);
@@ -366,7 +408,8 @@ fn cancelled_pid_prompt_preserves_history() {
     let after_prompt = output.len();
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
         let tail = &output[after_prompt..];
-        contains(tail, b"Snapshot index: 2/2") || contains(tail, b"Snapshot index: 3/3")
+        (contains(tail, b"Snapshot index: 2/2") || contains(tail, b"Snapshot index: 3/3"))
+            && contains(tail, b"PID: 123")
     }));
     assert!(!contains(&output[after_prompt..], b"Snapshot index: 1/1"));
     assert!(contains(&output[after_prompt..], b"PID: 123"));

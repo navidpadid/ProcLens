@@ -87,9 +87,45 @@ behavior, and `status: unavailable` handling.
 
 ## Test Coverage
 
-- `util.rs` — pure helpers (CPU, formatting, sparklines)
-- `procfs.rs` — status/stat/io/maps parsing with fake proc fixtures
-- `net.rs` — socket inode mapping, address parsing, protocol counts
-- `netlink.rs` — `tcp_info` lifetime counter parsing
-- `elf.rs` — synthetic ELF `.bss` extraction, including PIE load bias
-- `tests/integration.rs` — end-to-end output anchors via `assert_cmd`
+- `util.rs` — CPU/scale ceilings, zero-based sparklines with explicit ceilings,
+  saturating region visualization, exact bytes/percentages, formatting helpers
+- `procfs.rs` — status/stat/io/maps parsing, strict truncation rejection, and
+  `clk_tck` fallback normalization
+- `net.rs` — socket inode mapping, FD/table coverage, duplicate FD accounting,
+  destination/local route selection, address parsing, protocol counts
+- `netlink.rs` — `tcp_info` parsing, family-scoped completeness, and
+  `NLM_F_DUMP_INTR` rejection
+- `elf.rs` — synthetic ELF `.bss` extraction, PIE load bias, static-description
+  caching, relocation from cached data, and identity invalidation
+- `collector.rs` — validity-aware CPU/IO/network/per-socket rates, counter resets,
+  membership changes, coverage reasons, and ELF cache lifecycle
+- `live.rs` — hotspot ordering, common-scale bars, full-history scale selection
+- `tests/integration.rs` — end-to-end output anchors via `assert_cmd`, including
+  unavailable inventory, `KPRIO`/`NICE`, relative memory sizes, and rate reasons
+- `tests/pty_live.rs` — terminal restore, type-ahead/history behavior, and
+  scaled overview lanes with middle-dot gaps and `NO_COLOR=1`
+
+## Repeated and Real-Kernel Checks
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test --all-targets
+cargo test --release --all-targets
+cargo +1.75.0 test --all-targets
+
+for run in $(seq 1 20); do
+    cargo test --test integration --quiet || exit 1
+    cargo test --test pty_live --quiet || exit 1
+done
+```
+
+For the final real-kernel matrix, run the release binary as a non-root user
+against PID 1, a duplicated-FD socket, a nice-adjusted process, a multithreaded
+CPU load, and a TCP traffic generator. Compare TCP counters/backlog with
+`ss -tinp`/`ss -ltn`, kernel priority with `stat` field 18, nice with
+`ps -o ni=`, and ELF layout with `readelf -SW`/`readelf -lW`. On multi-homed or
+network-namespace setups compare `net_devices` with `ip route get <remote>`.
+Verify repeated live captures do not reread the executable, exec/ASLR changes
+refresh the layout, constant RSS keeps an explicit non-full scale, and invalid
+rates/hotspots explain their reason with `N/A` last.

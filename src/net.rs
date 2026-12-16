@@ -9,7 +9,10 @@ use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 
-use crate::collector::{NetworkBrief, NetworkRateScope, SocketInfo, TopTalker, TrafficSource};
+use crate::collector::{
+    NetworkBrief, NetworkRateScope, NetworkReadError, NetworkTableError, SocketInfo, TopTalker,
+    TrafficSource,
+};
 use crate::config::proc_root;
 use crate::util;
 
@@ -74,11 +77,13 @@ fn tcp_state(hex: &str) -> String {
     util::socket_state_to_string(state).to_string()
 }
 
-fn parse_inet_table(path: &Path, family: &str, proto: &str) -> Vec<NetEntry> {
-    let content = match std::fs::read_to_string(path) {
-        Ok(c) => c,
-        Err(_) => return Vec::new(),
-    };
+fn parse_inet_table(
+    path: &Path,
+    family: &str,
+    proto: &str,
+) -> Result<Vec<NetEntry>, NetworkReadError> {
+    let content = std::fs::read(path).map_err(|error| NetworkReadError::from_io(&error))?;
+    let content = String::from_utf8_lossy(&content);
     let mut entries = Vec::new();
     for line in content.lines().skip(1) {
         let fields: Vec<&str> = line.split_whitespace().collect();
@@ -127,7 +132,7 @@ fn parse_inet_table(path: &Path, family: &str, proto: &str) -> Vec<NetEntry> {
         }
         entries.push(entry);
     }
-    entries
+    Ok(entries)
 }
 
 fn next_net_field_bytes<'a>(rest: &mut &'a [u8]) -> &'a [u8] {
@@ -172,11 +177,8 @@ fn unix_socket_state(value: &str) -> &'static str {
     }
 }
 
-fn parse_unix_table(path: &Path) -> Vec<NetEntry> {
-    let content = match std::fs::read(path) {
-        Ok(c) => c,
-        Err(_) => return Vec::new(),
-    };
+fn parse_unix_table(path: &Path) -> Result<Vec<NetEntry>, NetworkReadError> {
+    let content = std::fs::read(path).map_err(|error| NetworkReadError::from_io(&error))?;
     let mut entries = Vec::new();
     for line in content.split(|byte| *byte == b'\n').skip(1) {
         let mut rest = line;
@@ -218,7 +220,7 @@ fn parse_unix_table(path: &Path) -> Vec<NetEntry> {
             inode,
         });
     }
-    entries
+    Ok(entries)
 }
 
 fn socket_ip(local: &str, family: &str) -> Option<IpAddr> {
@@ -345,46 +347,116 @@ fn route_interface(pid: &str, ip: IpAddr) -> Option<String> {
     }
 }
 
-fn inferred_interface(pid: &str, local: &str, family: &str) -> String {
-    match socket_ip(local, family) {
-        Some(IpAddr::V6(ip)) => match ip.to_ipv4_mapped() {
-            Some(ip) => {
-                let ip = IpAddr::V4(ip);
-                classify_interface(ip, route_interface(pid, ip))
-            }
-            None => classify_interface(IpAddr::V6(ip), route_interface(pid, IpAddr::V6(ip))),
-        },
+fn normalized_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(ip) => ip.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(IpAddr::V6(ip)),
+        ip => ip,
+    }
+}
+
+fn route_ip_for_socket(local: &str, remote: &str, family: &str, state: &str) -> Option<IpAddr> {
+    let local_ip = socket_ip(local, family).map(normalized_ip);
+    let remote_ip = socket_ip(remote, family).map(normalized_ip);
+    let use_remote = state != "LISTEN" && remote_ip.is_some_and(|ip| !ip.is_unspecified());
+    if use_remote {
+        remote_ip
+    } else {
+        local_ip
+    }
+}
+
+fn inferred_interface(pid: &str, local: &str, remote: &str, family: &str, state: &str) -> String {
+    match route_ip_for_socket(local, remote, family, state) {
         Some(ip) => classify_interface(ip, route_interface(pid, ip)),
         None => "unknown".to_string(),
     }
 }
 
-fn socket_inodes(pid: &str) -> Vec<(u32, u64)> {
+#[derive(Debug)]
+struct FdSocketScan {
+    sockets: Vec<(u32, u64)>,
+    available: bool,
+    complete: bool,
+    error: Option<NetworkReadError>,
+}
+
+fn socket_inodes(pid: &str) -> FdSocketScan {
     let fd_path = proc_root().join(pid).join("fd");
+    let entries = match std::fs::read_dir(&fd_path) {
+        Ok(entries) => entries,
+        Err(error) => {
+            return FdSocketScan {
+                sockets: Vec::new(),
+                available: false,
+                complete: false,
+                error: Some(NetworkReadError::from_io(&error)),
+            }
+        }
+    };
+
     let mut out = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&fd_path) {
-        for entry in entries.flatten() {
-            let fd: u32 = match entry.file_name().to_str().and_then(|n| n.parse().ok()) {
-                Some(fd) => fd,
-                None => continue,
-            };
-            let target = match std::fs::read_link(entry.path()) {
-                Ok(p) => p.to_string_lossy().to_string(),
-                Err(_) => continue,
-            };
-            if let Some(rest) = target.strip_prefix("socket:[") {
-                if let Some(inode) = rest.strip_suffix(']').and_then(|s| s.parse().ok()) {
-                    out.push((fd, inode));
-                }
+    let mut complete = true;
+    let mut first_error = None;
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                complete = false;
+                first_error.get_or_insert_with(|| NetworkReadError::from_io(&error));
+                continue;
+            }
+        };
+        let fd: u32 = match entry.file_name().to_str().and_then(|n| n.parse().ok()) {
+            Some(fd) => fd,
+            None => continue,
+        };
+        let target = match std::fs::read_link(entry.path()) {
+            Ok(p) => p.to_string_lossy().to_string(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                complete = false;
+                first_error.get_or_insert_with(|| NetworkReadError::from_io(&error));
+                continue;
+            }
+        };
+        if let Some(rest) = target.strip_prefix("socket:[") {
+            if let Some(inode) = rest.strip_suffix(']').and_then(|s| s.parse().ok()) {
+                out.push((fd, inode));
             }
         }
     }
     out.sort_by_key(|(fd, _)| *fd);
-    out
+    FdSocketScan { sockets: out, available: true, complete, error: first_error }
 }
 
 fn build_index(entries: Vec<NetEntry>) -> HashMap<u64, NetEntry> {
     entries.into_iter().map(|e| (e.inode, e)).collect()
+}
+
+fn load_inet_table(
+    net_dir: &Path,
+    file: &'static str,
+    family: &str,
+    proto: &str,
+    errors: &mut Vec<NetworkTableError>,
+) -> Vec<NetEntry> {
+    match parse_inet_table(&net_dir.join(file), family, proto) {
+        Ok(entries) => entries,
+        Err(error) => {
+            errors.push(NetworkTableError { table: file, error });
+            Vec::new()
+        }
+    }
+}
+
+fn load_unix_table(net_dir: &Path, errors: &mut Vec<NetworkTableError>) -> Vec<NetEntry> {
+    match parse_unix_table(&net_dir.join("unix")) {
+        Ok(entries) => entries,
+        Err(error) => {
+            errors.push(NetworkTableError { table: "unix", error });
+            Vec::new()
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -413,25 +485,79 @@ fn add_netdev(netdevs: &mut Vec<(String, usize)>, name: String) {
 
 pub fn collect(pid: &str) -> (Vec<SocketInfo>, NetworkBrief) {
     let net_dir = proc_root().join(pid).join("net");
+    let mut table_errors = Vec::new();
     let mut index = HashMap::new();
-    index.extend(build_index(parse_inet_table(&net_dir.join("tcp"), "AF_INET", "TCP")));
-    index.extend(build_index(parse_inet_table(&net_dir.join("tcp6"), "AF_INET6", "TCP")));
-    index.extend(build_index(parse_inet_table(&net_dir.join("udp"), "AF_INET", "UDP")));
-    index.extend(build_index(parse_inet_table(&net_dir.join("udp6"), "AF_INET6", "UDP")));
-    index.extend(build_index(parse_unix_table(&net_dir.join("unix"))));
+    index.extend(build_index(load_inet_table(
+        &net_dir,
+        "tcp",
+        "AF_INET",
+        "TCP",
+        &mut table_errors,
+    )));
+    index.extend(build_index(load_inet_table(
+        &net_dir,
+        "tcp6",
+        "AF_INET6",
+        "TCP",
+        &mut table_errors,
+    )));
+    index.extend(build_index(load_inet_table(
+        &net_dir,
+        "udp",
+        "AF_INET",
+        "UDP",
+        &mut table_errors,
+    )));
+    index.extend(build_index(load_inet_table(
+        &net_dir,
+        "udp6",
+        "AF_INET6",
+        "UDP",
+        &mut table_errors,
+    )));
+    index.extend(build_index(load_unix_table(&net_dir, &mut table_errors)));
 
-    let fd_inodes = socket_inodes(pid);
-    let need_netlink = crate::netlink::available_for(pid)
-        && fd_inodes.iter().any(|(_, inode)| index.get(inode).is_some_and(|e| e.proto == "TCP"));
+    let fd_scan = socket_inodes(pid);
+    let drops_complete = fd_scan.complete
+        && !table_errors.iter().any(|entry| entry.table == "udp" || entry.table == "udp6");
+    let fd_inodes = fd_scan.sockets;
+    let mut need_ipv4 = false;
+    let mut need_ipv6 = false;
+    for (_, inode) in &fd_inodes {
+        if let Some(entry) = index.get(inode).filter(|entry| entry.proto == "TCP") {
+            match entry.family.as_str() {
+                "AF_INET" => need_ipv4 = true,
+                "AF_INET6" => need_ipv6 = true,
+                _ => {}
+            }
+        }
+    }
+    let need_netlink =
+        crate::netlink::available_for(pid) && (need_ipv4 || need_ipv6) && fd_scan.complete;
     let tcp_diag = if need_netlink { crate::netlink::tcp_stats().ok() } else { None };
-    let tcp_diag_complete = tcp_diag.as_ref().map_or(true, |diag| diag.complete());
+    let tcp_diag_complete = if need_netlink {
+        tcp_diag.as_ref().is_some_and(|diag| diag.complete_for(need_ipv4, need_ipv6))
+    } else {
+        true
+    };
     let mut sockets = Vec::new();
     let mut unique_sockets = Vec::new();
     let mut seen_inodes = HashSet::new();
-    let mut brief = NetworkBrief { drops_complete: true, ..Default::default() };
+    let mut brief = NetworkBrief {
+        fd_scan_available: fd_scan.available,
+        fd_scan_complete: fd_scan.complete,
+        inventory_error: fd_scan.error,
+        table_errors,
+        drops_complete,
+        ..Default::default()
+    };
+    brief.inventory_complete =
+        brief.fd_scan_available && brief.fd_scan_complete && brief.table_errors.is_empty();
+    let mut tcp_counters_complete =
+        brief.fd_scan_complete && brief.table_complete("tcp") && brief.table_complete("tcp6");
 
     for (fd, inode) in fd_inodes {
-        brief.sockets_total += 1;
+        brief.socket_fds += 1;
         let entry = index.get(&inode);
         let (family, sock_type, proto, state, local, remote) = match entry {
             Some(e) => (
@@ -501,6 +627,7 @@ pub fn collect(pid: &str) -> (Vec<SocketInfo>, NetworkBrief) {
             tcp_retransmits,
             local,
             remote,
+            ..Default::default()
         };
         sockets.push(socket.clone());
         if seen_inodes.insert(inode) {
@@ -508,8 +635,9 @@ pub fn collect(pid: &str) -> (Vec<SocketInfo>, NetworkBrief) {
         }
     }
 
+    brief.sockets_total = unique_sockets.len();
+
     let mut netdevs = Vec::new();
-    let mut tcp_counters_complete = true;
     let mut talkers = Vec::new();
 
     for socket in &unique_sockets {
@@ -568,7 +696,15 @@ pub fn collect(pid: &str) -> (Vec<SocketInfo>, NetworkBrief) {
 
         if socket.family == "AF_INET" || socket.family == "AF_INET6" {
             let device = if socket.if_index != 0 { interface_name(socket.if_index) } else { None }
-                .unwrap_or_else(|| inferred_interface(pid, &socket.local, &socket.family));
+                .unwrap_or_else(|| {
+                    inferred_interface(
+                        pid,
+                        &socket.local,
+                        &socket.remote,
+                        &socket.family,
+                        &socket.state,
+                    )
+                });
             add_netdev(&mut netdevs, device);
         }
     }
@@ -657,7 +793,7 @@ mod tests {
             &path,
             "  sl local_address rem_address st tx_queue:rx_queue tr tm->when retrnsmt uid timeout inode ref pointer drops\n   0: 00000000000000000000000000000000:14E9 00000000000000000000000000000000:0000 07 00000000:00000040 00:00000000 00000000 1000 0 5252 2 0000000000000000 42\n",
         );
-        let entries = parse_inet_table(&path, "AF_INET6", "UDP");
+        let entries = parse_inet_table(&path, "AF_INET6", "UDP").unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].drops, Some(42));
         assert_eq!(entries[0].udp_rx_alloc_bytes, 64);
@@ -677,7 +813,7 @@ mod tests {
         );
         fs::write(&path, content).unwrap();
 
-        let entries = parse_unix_table(&path);
+        let entries = parse_unix_table(&path).unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].local, "/tmp/\u{fffd}.sock");
         assert_eq!(entries[0].state, "UNCONNECTED");
@@ -755,6 +891,8 @@ mod tests {
             &root.join("321/net/udp"),
             "  sl  local_address rem_address   st tx_queue:rx_queue tr tm->when retrnsmt uid timeout inode ref pointer drops\n   0: 00000000:14E9 00000000:0000 07 00000010:00000020 00:00000000 00000000 1000 0 5252 2 0000000000000000 19989\n",
         );
+        write(&root.join("321/net/tcp6"), "  sl local_address rem_address st tx_queue:rx_queue tr tm->when retrnsmt uid timeout inode\n");
+        write(&root.join("321/net/udp6"), "  sl local_address rem_address st tx_queue:rx_queue tr tm->when retrnsmt uid timeout inode ref pointer drops\n");
         write(
             &root.join("321/net/unix"),
             "Num       RefCount Protocol Flags    Type St Inode Path\n0000000000000000: 00000002 00000000 00010000 0001 01 6262 /tmp/test.sock\n",
@@ -769,6 +907,10 @@ mod tests {
 
         std::env::remove_var("PROCLENS_PROC_DIR");
         assert_eq!(brief.sockets_total, 3);
+        assert_eq!(brief.socket_fds, 3);
+        assert!(brief.inventory_complete);
+        assert!(brief.fd_scan_complete);
+        assert!(brief.table_errors.is_empty());
         assert_eq!(brief.tcp_count, 1);
         assert_eq!(brief.udp_count, 1);
         assert_eq!(brief.unix_count, 1);
@@ -789,5 +931,147 @@ mod tests {
         assert_eq!(brief.udp_rx_alloc_bytes, 32);
         assert_eq!(brief.udp_tx_alloc_bytes, 16);
         assert_eq!(brief.net_devices, vec![("lo".to_string(), 1), ("unknown".to_string(), 1)]);
+    }
+
+    fn proc_ipv4(ip: &str) -> String {
+        let ip: Ipv4Addr = ip.parse().unwrap();
+        format!("{:08X}", u32::from_le_bytes(ip.octets()))
+    }
+
+    fn write_empty_net_tables(root: &Path) {
+        for table in ["tcp", "tcp6", "udp", "udp6"] {
+            write(
+                &root.join(format!("321/net/{table}")),
+                "  sl local_address rem_address st tx_queue:rx_queue tr tm->when retrnsmt uid timeout inode ref pointer drops\n",
+            );
+        }
+        write(
+            &root.join("321/net/unix"),
+            "Num       RefCount Protocol Flags    Type St Inode Path\n",
+        );
+    }
+
+    #[test]
+    fn missing_fd_directory_is_not_an_empty_socket_inventory() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        write_empty_net_tables(root);
+        std::env::set_var("PROCLENS_PROC_DIR", root.to_str().unwrap());
+
+        let (sockets, brief) = collect("321");
+
+        std::env::remove_var("PROCLENS_PROC_DIR");
+        assert!(sockets.is_empty());
+        assert_eq!(brief.sockets_total, 0);
+        assert_eq!(brief.socket_fds, 0);
+        assert!(!brief.fd_scan_available);
+        assert!(!brief.fd_scan_complete);
+        assert!(!brief.inventory_complete);
+        assert_eq!(brief.inventory_error, Some(NetworkReadError::NotFound));
+        assert!(!brief.tcp_counters_complete);
+    }
+
+    #[test]
+    fn fd_path_that_is_not_a_directory_is_an_inventory_error() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        write_empty_net_tables(root);
+        fs::create_dir_all(root.join("321")).unwrap();
+        fs::write(root.join("321/fd"), "not a directory").unwrap();
+        std::env::set_var("PROCLENS_PROC_DIR", root.to_str().unwrap());
+
+        let (_, brief) = collect("321");
+
+        std::env::remove_var("PROCLENS_PROC_DIR");
+        assert!(!brief.fd_scan_available);
+        assert!(!brief.inventory_complete);
+        assert!(matches!(brief.inventory_error, Some(NetworkReadError::Other(_))));
+    }
+
+    #[test]
+    fn duplicate_socket_fds_count_once_in_unique_totals() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        write_empty_net_tables(root);
+        write(
+            &root.join("321/net/tcp"),
+            "  sl local_address rem_address st tx_queue:rx_queue tr tm->when retrnsmt uid timeout inode\n   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 4242 1 0000000000000000 0 0 0 0 0\n",
+        );
+        fs::create_dir_all(root.join("321/fd")).unwrap();
+        std::os::unix::fs::symlink("socket:[4242]", root.join("321/fd/3")).unwrap();
+        std::os::unix::fs::symlink("socket:[4242]", root.join("321/fd/4")).unwrap();
+        std::env::set_var("PROCLENS_PROC_DIR", root.to_str().unwrap());
+
+        let (sockets, brief) = collect("321");
+
+        std::env::remove_var("PROCLENS_PROC_DIR");
+        assert_eq!(sockets.len(), 2);
+        assert_eq!(brief.sockets_total, 1);
+        assert_eq!(brief.socket_fds, 2);
+        assert_eq!(brief.tcp_count, 1);
+        assert!(brief.inventory_complete);
+        assert!(brief.fd_scan_complete);
+    }
+
+    #[test]
+    fn connected_socket_uses_remote_route_for_interface() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        write(
+            &root.join("321/net/route"),
+            "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n\
+             eth0\t00000000\t00000000\t0001\t0\t0\t100\t00000000\n\
+             eth1\t0000A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\n",
+        );
+        write_empty_net_tables(root);
+        write(
+            &root.join("321/net/tcp"),
+            &format!(
+                "  sl local_address rem_address st tx_queue:rx_queue tr tm->when retrnsmt uid timeout inode\n   0: {}:1234 {}:0050 01 00000000:00000000 00:00000000 00000000 1000 0 4242 1 0000000000000000 0 0 0 0 0\n",
+                proc_ipv4("192.168.0.5"),
+                proc_ipv4("198.51.100.1")
+            ),
+        );
+        fs::create_dir_all(root.join("321/fd")).unwrap();
+        std::os::unix::fs::symlink("socket:[4242]", root.join("321/fd/3")).unwrap();
+        std::env::set_var("PROCLENS_PROC_DIR", root.to_str().unwrap());
+
+        let (_, brief) = collect("321");
+
+        std::env::remove_var("PROCLENS_PROC_DIR");
+        assert_eq!(brief.net_devices, vec![("eth0".to_string(), 1)]);
+    }
+
+    #[test]
+    fn listener_uses_local_route_for_interface() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        write(
+            &root.join("321/net/route"),
+            "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n\
+             eth0\t00000000\t00000000\t0001\t0\t0\t100\t00000000\n\
+             eth1\t0000A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\n",
+        );
+        write_empty_net_tables(root);
+        write(
+            &root.join("321/net/tcp"),
+            &format!(
+                "  sl local_address rem_address st tx_queue:rx_queue tr tm->when retrnsmt uid timeout inode\n   0: {}:1234 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 4242 1 0000000000000000 0 0 0 0 0\n",
+                proc_ipv4("192.168.0.5")
+            ),
+        );
+        fs::create_dir_all(root.join("321/fd")).unwrap();
+        std::os::unix::fs::symlink("socket:[4242]", root.join("321/fd/3")).unwrap();
+        std::env::set_var("PROCLENS_PROC_DIR", root.to_str().unwrap());
+
+        let (_, brief) = collect("321");
+
+        std::env::remove_var("PROCLENS_PROC_DIR");
+        assert_eq!(brief.net_devices, vec![("eth1".to_string(), 1)]);
     }
 }

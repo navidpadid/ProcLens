@@ -369,8 +369,14 @@ pub fn read_uptime_secs() -> Option<f64> {
     (uptime.is_finite() && uptime >= 0.0).then_some(uptime)
 }
 
+pub const DEFAULT_CLK_TCK: u64 = 100;
+
+pub fn normalize_clk_tck(raw: libc::c_long) -> u64 {
+    u64::try_from(raw).ok().filter(|value| *value > 0).unwrap_or(DEFAULT_CLK_TCK)
+}
+
 pub fn clk_tck() -> u64 {
-    unsafe { libc::sysconf(libc::_SC_CLK_TCK) as u64 }
+    normalize_clk_tck(unsafe { libc::sysconf(libc::_SC_CLK_TCK) })
 }
 
 #[cfg(test)]
@@ -389,6 +395,15 @@ mod tests {
             fs::write(&path, content).unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn test_normalize_clk_tck() {
+        assert_eq!(normalize_clk_tck(-1), DEFAULT_CLK_TCK);
+        assert_eq!(normalize_clk_tck(0), DEFAULT_CLK_TCK);
+        assert_eq!(normalize_clk_tck(100), 100);
+        assert_eq!(normalize_clk_tck(250), 250);
+        assert_eq!(normalize_clk_tck(libc::c_long::MAX), libc::c_long::MAX as u64);
     }
 
     #[test]

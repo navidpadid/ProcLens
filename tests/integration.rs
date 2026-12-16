@@ -57,6 +57,19 @@ fn fake_proc() -> TempDir {
         &root.join("123/net/tcp"),
         "  sl  local_address rem_address   st tx_queue:rx_queue tr tm->when retrnsmt uid timeout inode\n   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 4242 1 0000000000000000 100 0 0 10 0\n",
     );
+    write(
+        &root.join("123/net/tcp6"),
+        "  sl local_address rem_address st tx_queue:rx_queue tr tm->when retrnsmt uid timeout inode\n",
+    );
+    write(
+        &root.join("123/net/udp"),
+        "  sl local_address rem_address st tx_queue:rx_queue tr tm->when retrnsmt uid timeout inode ref pointer drops\n",
+    );
+    write(
+        &root.join("123/net/udp6"),
+        "  sl local_address rem_address st tx_queue:rx_queue tr tm->when retrnsmt uid timeout inode ref pointer drops\n",
+    );
+    write(&root.join("123/net/unix"), "Num       RefCount Protocol Flags    Type St Inode Path\n");
     fs::create_dir_all(root.join("123/fd")).unwrap();
     std::os::unix::fs::symlink("socket:[4242]", root.join("123/fd/3")).unwrap();
     dir
@@ -73,20 +86,48 @@ fn one_shot_prints_all_sections() {
         .success()
         .stdout(predicate::str::contains("Memory Pressure Statistics"))
         .stdout(predicate::str::contains("Memory Layout:"))
+        .stdout(predicate::str::contains("Memory Region Sizes (relative; not an address map):"))
+        .stdout(predicate::str::contains("135168 bytes"))
+        .stdout(predicate::str::contains("50.0000%"))
+        .stdout(predicate::str::contains("Low:").not())
+        .stdout(predicate::str::contains("High:").not())
         .stdout(predicate::str::contains("Code Section:     unavailable"))
         .stdout(predicate::str::contains("CPU Usage (lifetime avg):"))
         .stdout(predicate::str::contains("[network]"))
         .stdout(predicate::str::contains("sockets_total: 1 (tcp: 1, udp: 0, unix: 0)"))
-        .stdout(predicate::str::contains("rx_bytes: 0 (TCP lifetime)"))
+        .stdout(predicate::str::contains("rx_bytes: N/A (no TCP lifetime counters)"))
         .stdout(predicate::str::contains("tcp_queue_bytes: rx=0 tx=0 (queued)"))
         .stdout(predicate::str::contains("tcp_counters_complete: false"))
         .stdout(predicate::str::contains("net_devices: lo=1"))
         .stdout(predicate::str::contains("Open Sockets:"))
+        .stdout(predicate::str::contains("Rates: N/A (no TCP lifetime counters)"))
+        .stdout(predicate::str::contains("Rates: RX=").not())
         .stdout(predicate::str::contains("127.0.0.1:8080"))
         .stdout(predicate::str::contains("[io]"))
         .stdout(predicate::str::contains("avg_read_bytes_per_syscall: 100 B"))
         .stdout(predicate::str::contains("io_intensity: 12 KB"))
+        .stdout(predicate::str::contains("KPRIO  NICE"))
+        .stdout(predicate::str::contains("CPU bar scale: 0..100.00%"))
+        .stdout(predicate::str::contains("CPU_BAR"))
         .stdout(predicate::str::contains("Total threads: 1"));
+}
+
+#[test]
+fn kernel_priority_and_nice_are_distinct_fields() {
+    let proc = fake_proc();
+    let output = Command::cargo_bin("proclens")
+        .unwrap()
+        .env("PROCLENS_PROC_DIR", proc.path())
+        .arg("123")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("KPRIO  NICE"));
+    let thread = stdout.lines().find(|line| line.starts_with("123 ")).unwrap();
+    let fields: Vec<&str> = thread.split_whitespace().collect();
+    let affinity = fields.iter().position(|field| *field == "0-3").unwrap();
+    assert_eq!(&fields[affinity - 2..affinity], &["20", "0"]);
 }
 
 #[test]
@@ -115,6 +156,57 @@ fn missing_io_reports_unavailable() {
         .stdout(predicate::str::contains("status: unavailable"))
         .stdout(predicate::str::contains("/proc/<pid>/io not found"))
         .stdout(predicate::str::contains("CONFIG_TASK_IO_ACCOUNTING").not());
+}
+
+#[test]
+fn network_inventory_failure_is_unavailable_not_zero() {
+    let proc = fake_proc();
+    fs::remove_dir_all(proc.path().join("123/fd")).unwrap();
+    Command::cargo_bin("proclens")
+        .unwrap()
+        .env("PROCLENS_PROC_DIR", proc.path())
+        .arg("123")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("sockets_total: unavailable"))
+        .stdout(predicate::str::contains("socket_inventory: unavailable"))
+        .stdout(predicate::str::contains("tcp_counters_complete: false"))
+        .stdout(predicate::str::contains("rx_bytes: N/A (socket inventory incomplete)"))
+        .stdout(predicate::str::contains("drops: N/A"))
+        .stdout(predicate::str::contains("drops_complete: false"))
+        .stdout(predicate::str::contains("No open sockets").not())
+        .stdout(predicate::str::contains("sockets_total: 0").not());
+}
+
+#[test]
+fn missing_udp_table_does_not_invalidate_tcp_counters() {
+    let proc = fake_proc();
+    fs::remove_file(proc.path().join("123/net/udp")).unwrap();
+    Command::cargo_bin("proclens")
+        .unwrap()
+        .env("PROCLENS_PROC_DIR", proc.path())
+        .arg("123")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("socket_table udp: unavailable"))
+        .stdout(predicate::str::contains("udp_kernel_memory: N/A"))
+        .stdout(predicate::str::contains("drops: N/A"))
+        .stdout(predicate::str::contains("drops_complete: false"))
+        .stdout(predicate::str::contains("tcp_queue_bytes: rx=0 tx=0 (queued)"));
+}
+
+#[test]
+fn duplicate_socket_fds_are_distinct_from_unique_sockets() {
+    let proc = fake_proc();
+    std::os::unix::fs::symlink("socket:[4242]", proc.path().join("123/fd/4")).unwrap();
+    Command::cargo_bin("proclens")
+        .unwrap()
+        .env("PROCLENS_PROC_DIR", proc.path())
+        .arg("123")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("sockets_total: 1 (tcp: 1, udp: 0, unix: 0)"))
+        .stdout(predicate::str::contains("socket_fds: 2"));
 }
 
 #[test]

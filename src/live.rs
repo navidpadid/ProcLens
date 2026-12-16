@@ -1,4 +1,6 @@
-use crate::collector::{capture_snapshot, capture_snapshot_with_sampler, Sampler, Snapshot, View};
+use crate::collector::{
+    capture_snapshot, capture_snapshot_with_sampler, Sampler, Snapshot, ThreadInfo, View,
+};
 use crate::config::{
     color_code, C_BLUE, C_CYAN, C_GREEN, C_MAGENTA, C_RESET, C_YELLOW, MAX_SNAPSHOTS,
     OVERVIEW_PLOT_WIDTH,
@@ -306,43 +308,111 @@ fn print_live_snapshot(snap: &Snapshot, ring: &RingBuffer) {
     }
 }
 
+fn sort_hotspots(threads: &mut [ThreadInfo]) {
+    threads.sort_by(|left, right| match (left.cpu_valid, right.cpu_valid) {
+        (true, true) => {
+            right.cpu_permyriad.cmp(&left.cpu_permyriad).then_with(|| left.tid.cmp(&right.tid))
+        }
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        (false, false) => left.tid.cmp(&right.tid),
+    });
+}
+
+struct OverviewScales {
+    cpu: u64,
+    rss_kb: u64,
+    rx_bps: u64,
+    tx_bps: u64,
+    read_bps: u64,
+    write_bps: u64,
+}
+
+fn collect_overview_scales(ring: &RingBuffer) -> OverviewScales {
+    let end = ring.len().saturating_sub(ring.browse_offset);
+    let mut cpu_max = 0u64;
+    let mut rss_max = 0u64;
+    let mut rx_max = 0u64;
+    let mut tx_max = 0u64;
+    let mut read_max = 0u64;
+    let mut write_max = 0u64;
+    for snap in ring.buf.iter().take(end) {
+        if snap.basic.cpu_valid {
+            cpu_max = cpu_max.max(snap.basic.cpu_permyriad);
+        }
+        rss_max = rss_max.max(snap.memory_pressure.rss_kb);
+        if snap.network_brief.rates_valid {
+            rx_max = rx_max.max(snap.network_brief.rx_bps);
+            tx_max = tx_max.max(snap.network_brief.tx_bps);
+        }
+        if snap.io_stats.rates_valid {
+            read_max = read_max.max(snap.io_stats.read_bps);
+            write_max = write_max.max(snap.io_stats.write_bps);
+        }
+    }
+    OverviewScales {
+        cpu: util::cpu_scale_ceiling(cpu_max),
+        rss_kb: util::byte_scale_ceiling(rss_max),
+        rx_bps: util::byte_scale_ceiling(rx_max),
+        tx_bps: util::byte_scale_ceiling(tx_max),
+        read_bps: util::byte_scale_ceiling(read_max),
+        write_bps: util::byte_scale_ceiling(write_max),
+    }
+}
+
+fn percent_label(permyriad: u64) -> String {
+    format!("{}.{:02}%", permyriad / 100, permyriad % 100)
+}
+
 fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
-    // Collect series for sparklines
     let (cpu_vals, rss_vals, rx_vals, tx_vals, rd_vals, wr_vals) = collect_overview_series(ring);
+    let scales = collect_overview_scales(ring);
 
-    let cpu_plot = util::render_optional_sparkline(&cpu_vals);
-    let rss_plot = util::render_optional_sparkline(&rss_vals);
-    let rx_plot = util::render_optional_sparkline(&rx_vals);
-    let tx_plot = util::render_optional_sparkline(&tx_vals);
-    let rd_plot = util::render_optional_sparkline(&rd_vals);
-    let wr_plot = util::render_optional_sparkline(&wr_vals);
+    let cpu_plot = util::render_optional_sparkline_scaled(&cpu_vals, scales.cpu);
+    let rss_plot = util::render_optional_sparkline_scaled(&rss_vals, scales.rss_kb);
+    let rx_plot = util::render_optional_sparkline_scaled(&rx_vals, scales.rx_bps);
+    let tx_plot = util::render_optional_sparkline_scaled(&tx_vals, scales.tx_bps);
+    let rd_plot = util::render_optional_sparkline_scaled(&rd_vals, scales.read_bps);
+    let wr_plot = util::render_optional_sparkline_scaled(&wr_vals, scales.write_bps);
 
-    let rss_label = util::format_compact_size(snap.memory_pressure.rss_kb * 1024, None);
+    let rss_label =
+        util::format_compact_size(snap.memory_pressure.rss_kb.saturating_mul(1024), None);
     let cpu_label = if snap.basic.cpu_valid {
-        format!("{}.{:02}%", snap.basic.cpu_permyriad / 100, snap.basic.cpu_permyriad % 100)
+        percent_label(snap.basic.cpu_permyriad)
     } else {
         "N/A".to_string()
     };
+    let network_reason = snap.network_brief.rate_reason.label();
     let rx_label = if snap.network_brief.rates_valid {
         util::format_compact_size(snap.network_brief.rx_bps, Some("/s"))
     } else {
-        "N/A".to_string()
+        format!("N/A ({network_reason})")
     };
     let tx_label = if snap.network_brief.rates_valid {
         util::format_compact_size(snap.network_brief.tx_bps, Some("/s"))
     } else {
-        "N/A".to_string()
+        format!("N/A ({network_reason})")
+    };
+    let io_reason = if !snap.io_stats.available {
+        render::io_unavailable_reason(snap.io_stats.error.as_ref())
+    } else {
+        "needs two live samples or valid counters".to_string()
     };
     let rd_label = if snap.io_stats.rates_valid {
         util::format_compact_size(snap.io_stats.read_bps, Some("/s"))
     } else {
-        "N/A".to_string()
+        format!("N/A ({io_reason})")
     };
     let wr_label = if snap.io_stats.rates_valid {
         util::format_compact_size(snap.io_stats.write_bps, Some("/s"))
     } else {
-        "N/A".to_string()
+        format!("N/A ({io_reason})")
     };
+    let rss_scale = util::format_compact_size(scales.rss_kb.saturating_mul(1024), None);
+    let rx_scale = util::format_compact_size(scales.rx_bps, Some("/s"));
+    let tx_scale = util::format_compact_size(scales.tx_bps, Some("/s"));
+    let rd_scale = util::format_compact_size(scales.read_bps, Some("/s"));
+    let wr_scale = util::format_compact_size(scales.write_bps, Some("/s"));
 
     println!("{}TRENDS{}", color_code(C_CYAN), color_code(C_RESET));
     if cpu_vals.is_empty() {
@@ -350,50 +420,56 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
         println!();
     } else {
         println!(
-            "{}  CPU%     |{}|  {}{}",
+            "{}  CPU%     |{}|  {} (scale 0..{}){}",
             color_code(C_CYAN),
             cpu_plot,
             cpu_label,
+            percent_label(scales.cpu),
             color_code(C_RESET)
         );
         println!();
         println!(
-            "{}  RSS      |{}|  {}{}",
+            "{}  RSS      |{}|  {} (scale 0..{}){}",
             color_code(C_CYAN),
             rss_plot,
             rss_label,
+            rss_scale,
             color_code(C_RESET)
         );
         println!();
         println!(
-            "{}  TCP RX/s |{}|  {}{}",
+            "{}  TCP RX/s |{}|  {} (scale 0..{}){}",
             color_code(C_CYAN),
             rx_plot,
             rx_label,
+            rx_scale,
             color_code(C_RESET)
         );
         println!();
         println!(
-            "{}  TCP TX/s |{}|  {}{}",
+            "{}  TCP TX/s |{}|  {} (scale 0..{}){}",
             color_code(C_CYAN),
             tx_plot,
             tx_label,
+            tx_scale,
             color_code(C_RESET)
         );
         println!();
         println!(
-            "{}  RD/s     |{}|  {}{}",
+            "{}  RD/s     |{}|  {} (scale 0..{}){}",
             color_code(C_CYAN),
             rd_plot,
             rd_label,
+            rd_scale,
             color_code(C_RESET)
         );
         println!();
         println!(
-            "{}  WR/s     |{}|  {}{}",
+            "{}  WR/s     |{}|  {} (scale 0..{}){}",
             color_code(C_CYAN),
             wr_plot,
             wr_label,
+            wr_scale,
             color_code(C_RESET)
         );
         println!();
@@ -436,46 +512,52 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
 
     // Network snapshot
     println!("{}NETWORK SNAPSHOT{}", color_code(C_GREEN), color_code(C_RESET));
-    println!(
-        "{}sockets_total: {} (tcp: {}, udp: {}, unix: {}){}",
-        color_code(C_YELLOW),
-        snap.network_brief.sockets_total,
-        snap.network_brief.tcp_count,
-        snap.network_brief.udp_count,
-        snap.network_brief.unix_count,
-        color_code(C_RESET)
-    );
-    println!(
-        "{}rx_bytes: {} (TCP lifetime){}",
-        color_code(C_YELLOW),
-        snap.network_brief.rx_bytes,
-        color_code(C_RESET)
-    );
-    println!(
-        "{}tx_bytes: {} (TCP lifetime){}",
-        color_code(C_YELLOW),
-        snap.network_brief.tx_bytes,
-        color_code(C_RESET)
-    );
+    render::print_network_socket_counts(&snap.network_brief);
+    let network = &snap.network_brief;
+    let tcp_lifetime_available = network.rate_scope
+        == crate::collector::NetworkRateScope::TcpLifetime
+        && network.tcp_counters_complete;
+    if tcp_lifetime_available {
+        println!(
+            "{}rx_bytes: {} (TCP lifetime){}",
+            color_code(C_YELLOW),
+            network.rx_bytes,
+            color_code(C_RESET)
+        );
+        println!(
+            "{}tx_bytes: {} (TCP lifetime){}",
+            color_code(C_YELLOW),
+            network.tx_bytes,
+            color_code(C_RESET)
+        );
+        println!(
+            "{}tcp_retransmits: {}{}",
+            color_code(C_YELLOW),
+            network.tcp_retransmits,
+            color_code(C_RESET)
+        );
+    } else {
+        let reason = network.rate_reason.label();
+        println!("{}rx_bytes: N/A ({reason}){}", color_code(C_YELLOW), color_code(C_RESET));
+        println!("{}tx_bytes: N/A ({reason}){}", color_code(C_YELLOW), color_code(C_RESET));
+        println!("{}tcp_retransmits: N/A ({reason}){}", color_code(C_YELLOW), color_code(C_RESET));
+    }
     println!(
         "{}rate_scope: {}{}",
         color_code(C_YELLOW),
-        snap.network_brief.rate_scope.label(),
+        network.rate_scope.label(),
         color_code(C_RESET)
     );
-    println!(
-        "{}tcp_retransmits: {}{}",
-        color_code(C_YELLOW),
-        snap.network_brief.tcp_retransmits,
-        color_code(C_RESET)
-    );
-    println!(
-        "{}drops: {} (complete: {}){}",
-        color_code(C_YELLOW),
-        snap.network_brief.drops,
-        snap.network_brief.drops_complete,
-        color_code(C_RESET)
-    );
+    if network.drops_complete {
+        println!(
+            "{}drops: {} (complete: true){}",
+            color_code(C_YELLOW),
+            network.drops,
+            color_code(C_RESET)
+        );
+    } else {
+        println!("{}drops: N/A (complete: false){}", color_code(C_YELLOW), color_code(C_RESET));
+    }
     println!("  Top talkers:");
     if snap.network_brief.top_talkers.is_empty() {
         println!("  none");
@@ -546,21 +628,24 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
     if snap.threads.is_empty() {
         println!("  Top threads by CPU: unavailable");
     } else {
-        // Top 3 by cpu
+        // Top 3 by valid CPU, then deterministic TID.
         let mut sorted = snap.threads.clone();
-        sorted.sort_by_key(|t| std::cmp::Reverse(t.cpu_permyriad));
+        sort_hotspots(&mut sorted);
+        let displayed = &sorted[..sorted.len().min(3)];
+        let cpu_ceiling = render::cpu_ceiling_for_threads(displayed);
         println!("  Top threads by CPU:");
+        println!("  CPU bar scale: 0..{}.{:02}%", cpu_ceiling / 100, cpu_ceiling % 100);
         println!(
-            "{}  TID    NAME             CPU(%)   STATE  PRIORITY  NICE  CPU_AFFINITY{}",
+            "{}  TID    NAME             CPU(%)   STATE  KPRIO  NICE  CPU_AFFINITY  CPU_BAR{}",
             color_code(C_CYAN),
             color_code(C_RESET)
         );
         println!(
-            "{}  -----  ---------------  -------  -----  --------  ----  ----------------{}",
+            "{}  -----  ---------------  -------  -----  -----  ----  ----------------  ----------------------{}",
             color_code(C_CYAN),
             color_code(C_RESET)
         );
-        for t in sorted.iter().take(3) {
+        for t in displayed {
             let short_name: String = t.name.chars().take(15).collect();
             let name = util::terminal_safe(&short_name);
             let priority =
@@ -569,7 +654,7 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
             let affinity =
                 if t.affinity_valid { util::terminal_safe(&t.affinity) } else { "N/A".to_string() };
             println!(
-                "{}  {:<5}  {:<15}  {:>7}   {}      {:>4}      {:>4}  {}{}",
+                "{}  {:<5}  {:<15}  {:>7}   {}      {:>5}      {:>4}  {:<16}  {}{}",
                 color_code(C_MAGENTA),
                 t.tid,
                 name,
@@ -578,6 +663,7 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
                 priority,
                 nice,
                 affinity,
+                render::cpu_bar(t.cpu_valid, t.cpu_permyriad, cpu_ceiling, 20),
                 color_code(C_RESET)
             );
         }
@@ -962,6 +1048,64 @@ mod tests {
         let series = collect_overview_series(&ring);
         assert_eq!(series.0, vec![Some(1_000), Some(2_000), Some(3_000)]);
         assert_eq!(series.1, vec![Some(100), Some(200), Some(300)]);
+    }
+
+    fn thread(tid: u32, cpu_permyriad: u64, cpu_valid: bool) -> ThreadInfo {
+        ThreadInfo {
+            tid,
+            name: format!("thread-{tid}"),
+            cpu_permyriad,
+            cpu_valid,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn hotspots_put_invalid_cpu_last_and_use_deterministic_ties() {
+        let mut threads = vec![
+            thread(30, u64::MAX, false),
+            thread(20, 5_000, true),
+            thread(10, 5_000, true),
+            thread(5, u64::MAX, false),
+            thread(40, 10_001, true),
+        ];
+        sort_hotspots(&mut threads);
+        let tids: Vec<u32> = threads.iter().map(|thread| thread.tid).collect();
+        assert_eq!(tids, vec![40, 10, 20, 5, 30]);
+    }
+
+    #[test]
+    fn all_invalid_hotspots_are_ordered_by_tid() {
+        let mut threads =
+            vec![thread(9, u64::MAX, false), thread(2, 0, false), thread(5, 1, false)];
+        sort_hotspots(&mut threads);
+        let tids: Vec<u32> = threads.iter().map(|thread| thread.tid).collect();
+        assert_eq!(tids, vec![2, 5, 9]);
+    }
+
+    #[test]
+    fn overview_scale_uses_full_retained_history() {
+        let mut ring = RingBuffer::new();
+        for index in 0..40u64 {
+            let mut snap = snapshot(100 + index, 1_000);
+            snap.network_brief.rates_valid = true;
+            snap.network_brief.rx_bps = 10;
+            ring.push(snap);
+        }
+        ring.buf[0].network_brief.rx_bps = 5_000;
+        let series = collect_overview_series(&ring);
+        assert!(!series.2.contains(&Some(5_000)));
+        let scales = collect_overview_scales(&ring);
+        assert!(scales.rx_bps > 5_000);
+    }
+
+    #[test]
+    fn thread_bars_share_a_common_scale_and_skip_invalid_values() {
+        let threads = vec![thread(1, 10_001, true), thread(2, u64::MAX, false)];
+        let ceiling = render::cpu_ceiling_for_threads(&threads);
+        assert_eq!(ceiling, 20_000);
+        assert_eq!(render::cpu_bar(true, 10_000, ceiling, 10), "[=====     ]");
+        assert_eq!(render::cpu_bar(false, u64::MAX, ceiling, 10), "N/A");
     }
 
     #[test]

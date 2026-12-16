@@ -79,17 +79,46 @@ pub fn generate_region_visualization(
     region: &MemoryRegion,
     width: usize,
     bar_width: usize,
+    total_size: u64,
 ) -> Option<String> {
     if !region.exists || region.size == 0 {
         return None;
     }
     let size_str = format_size_with_unit(region.size);
-    let mut out = format!("{:<5} ({})\n", region.name, size_str);
+    let percent_scaled = if total_size == 0 {
+        0
+    } else {
+        ((region.size as u128).saturating_mul(1_000_000) / total_size as u128).min(1_000_000)
+    };
+    let percentage = if percent_scaled == 0 {
+        "<0.0001%".to_string()
+    } else {
+        format!("{}.{:04}%", percent_scaled / 10_000, percent_scaled % 10_000)
+    };
+    let mut out =
+        format!("{:<5} ({}; {} bytes; {})\n", region.name, size_str, region.size, percentage);
     out.push_str("      [");
     out.push_str(&"=".repeat(width));
-    out.push_str(&" ".repeat(bar_width - width));
+    out.push_str(&" ".repeat(bar_width.saturating_sub(width)));
     out.push_str("]\n\n");
     Some(out)
+}
+
+pub fn cpu_scale_ceiling(max_permyriad: u64) -> u64 {
+    let target = max_permyriad.max(10_000);
+    let remainder = target % 10_000;
+    if remainder == 0 {
+        target
+    } else {
+        target.saturating_add(10_000 - remainder)
+    }
+}
+
+pub fn byte_scale_ceiling(max_value: u64) -> u64 {
+    if max_value == 0 {
+        return 1;
+    }
+    max_value.saturating_add(1).checked_next_power_of_two().unwrap_or(u64::MAX).max(1)
 }
 
 pub fn calculate_avg_bytes_per_syscall(total: u64, count: u64) -> u64 {
@@ -146,38 +175,28 @@ pub fn render_sparkline(values: &[u64]) -> String {
 }
 
 pub fn render_optional_sparkline(values: &[Option<u64>]) -> String {
+    let maximum = values.iter().flatten().copied().max().unwrap_or(0);
+    render_optional_sparkline_scaled(values, byte_scale_ceiling(maximum))
+}
+
+pub fn render_optional_sparkline_scaled(values: &[Option<u64>], ceiling: u64) -> String {
     if values.is_empty() {
         return String::new();
     }
-    let levels = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
-    let present: Vec<u64> = values.iter().flatten().copied().collect();
-    let Some(&min) = present.iter().min() else {
+    let levels = ["\u{2581}", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+    if values.iter().all(Option::is_none) {
         return "·".repeat(values.len());
-    };
-    let max = *present.iter().max().unwrap();
-    let range = (max as u128).saturating_sub(min as u128);
+    }
+    let ceiling = ceiling.max(1) as u128;
     let mut out = String::new();
     for value in values {
         let Some(value) = *value else {
             out.push('·');
             continue;
         };
-        let glyph = if range == 0 {
-            if max == 0 {
-                levels[0]
-            } else {
-                levels[levels.len() - 1]
-            }
-        } else {
-            let offset = (value as u128).saturating_sub(min as u128);
-            let mut idx =
-                (offset * (levels.len() as u128 - 1)).checked_div(range).unwrap_or(0) as usize;
-            if value > min && idx < levels.len() - 1 {
-                idx += 1;
-            }
-            levels[idx]
-        };
-        out.push_str(glyph);
+        let value = (value as u128).min(ceiling);
+        let index = ((value * (levels.len() as u128 - 1)) / ceiling) as usize;
+        out.push_str(levels[index]);
     }
     out
 }
@@ -217,8 +236,39 @@ mod tests {
     fn test_sparkline() {
         assert_eq!(render_sparkline(&[]), "");
         assert_eq!(render_sparkline(&[0, 0, 0]), "▁▁▁");
-        assert_eq!(render_sparkline(&[5, 5, 5]), "███");
+        assert_eq!(render_sparkline(&[5, 5, 5]), "▅▅▅");
     }
+    #[test]
+    fn test_scaled_sparkline_and_scale_ceilings() {
+        assert_eq!(render_optional_sparkline_scaled(&[], 10), "");
+        assert_eq!(render_optional_sparkline_scaled(&[None, None], 10), "··");
+        assert_eq!(render_optional_sparkline_scaled(&[Some(0), Some(10)], 10), "\u{2581}█");
+        assert_eq!(render_optional_sparkline_scaled(&[Some(5), Some(5), None], 10), "▄▄·");
+        assert_eq!(render_optional_sparkline_scaled(&[Some(u64::MAX), None], u64::MAX), "█·");
+        assert_eq!(cpu_scale_ceiling(9_966), 10_000);
+        assert_eq!(cpu_scale_ceiling(10_000), 10_000);
+        assert_eq!(cpu_scale_ceiling(10_001), 20_000);
+        assert_eq!(cpu_scale_ceiling(39_834), 40_000);
+        assert_eq!(byte_scale_ceiling(0), 1);
+        assert!(byte_scale_ceiling(1_000) > 1_000);
+        assert_eq!(byte_scale_ceiling(u64::MAX), u64::MAX);
+    }
+    #[test]
+    fn test_region_visualization_reports_exact_bytes_and_tiny_percentages() {
+        let region = MemoryRegion { name: "BSS", size: 1, exists: true };
+        let rendered = generate_region_visualization(&region, 1, 50, u64::MAX).unwrap();
+        assert!(rendered.contains("1 bytes"));
+        assert!(rendered.contains("<0.0001%"));
+        assert!(rendered.contains("[="));
+        assert!(generate_region_visualization(
+            &MemoryRegion { name: "NONE", size: 0, exists: false },
+            0,
+            50,
+            u64::MAX
+        )
+        .is_none());
+    }
+
     #[test]
     fn test_compact_size() {
         assert_eq!(format_compact_size(512, None), "512 B");
