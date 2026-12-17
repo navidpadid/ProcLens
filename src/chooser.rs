@@ -1,0 +1,224 @@
+use crate::config::{color_code, C_GREEN, C_RESET};
+use crate::tui;
+use anyhow::Result;
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use std::io;
+use std::time::Duration;
+
+const OPTIONS: [&str; 3] = ["Live process list", "Enter a PID", "Quit"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChooserOutcome {
+    ProcessList,
+    ManualPid,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChooserAction {
+    None,
+    Redraw,
+    Exit(ChooserOutcome),
+}
+
+#[derive(Debug, Clone, Default)]
+struct ChooserState {
+    selected: usize,
+}
+
+impl ChooserState {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn move_selection(&mut self, delta: isize) {
+        let last = OPTIONS.len().saturating_sub(1) as isize;
+        self.selected = (self.selected as isize + delta).clamp(0, last) as usize;
+    }
+
+    fn outcome(&self) -> ChooserOutcome {
+        match self.selected {
+            0 => ChooserOutcome::ProcessList,
+            1 => ChooserOutcome::ManualPid,
+            _ => ChooserOutcome::Cancelled,
+        }
+    }
+}
+
+fn fit_width(text: &str, width: usize) -> String {
+    text.chars().take(width).collect()
+}
+
+fn render_chooser(state: &ChooserState, width: usize) -> (String, String) {
+    let width = width.max(1);
+    let title = fit_width("PROC LENS - CHOOSE TARGET", width);
+    let header = [
+        format!("{}{}{}", color_code(C_GREEN), title, color_code(C_RESET)),
+        fit_width("Select a process list or enter a PID.", width),
+        fit_width("Up/Down move  Enter select  p list  i PID  q/Esc cancel", width),
+    ];
+    let body = OPTIONS
+        .iter()
+        .enumerate()
+        .map(|(index, option)| {
+            let marker = if state.selected == index { ">" } else { " " };
+            fit_width(&format!("{marker} {}. {option}", index + 1), width)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    (header.join("\n"), body)
+}
+
+fn handle_key(state: &mut ChooserState, key: KeyEvent) -> ChooserAction {
+    if key.kind == KeyEventKind::Release {
+        return ChooserAction::None;
+    }
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
+    let enter =
+        key.code == KeyCode::Enter || (ctrl && matches!(key.code, KeyCode::Char('j' | 'm')));
+    if ctrl && matches!(key.code, KeyCode::Char('c' | 'C')) {
+        return ChooserAction::Exit(ChooserOutcome::Cancelled);
+    }
+    if (ctrl && !enter) || alt {
+        return ChooserAction::None;
+    }
+    if enter {
+        return ChooserAction::Exit(state.outcome());
+    }
+    match key.code {
+        KeyCode::Up | KeyCode::Char('k') => {
+            state.move_selection(-1);
+            ChooserAction::Redraw
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            state.move_selection(1);
+            ChooserAction::Redraw
+        }
+        KeyCode::Home => {
+            state.selected = 0;
+            ChooserAction::Redraw
+        }
+        KeyCode::End => {
+            state.selected = OPTIONS.len() - 1;
+            ChooserAction::Redraw
+        }
+        KeyCode::Char('1' | 'p' | 'l') => ChooserAction::Exit(ChooserOutcome::ProcessList),
+        KeyCode::Char('2' | 'i' | 'm') => ChooserAction::Exit(ChooserOutcome::ManualPid),
+        KeyCode::Char('3' | 'q') | KeyCode::Esc => ChooserAction::Exit(ChooserOutcome::Cancelled),
+        _ => ChooserAction::None,
+    }
+}
+
+fn draw_chooser(state: &ChooserState) {
+    let (_, width) = tui::terminal_size().unwrap_or((24, 80));
+    let (header, body) = render_chooser(state, width);
+    let mut scroll = 0;
+    let mut page_lines = 1;
+    tui::draw_fixed_frame(&header, &body, &mut scroll, &mut page_lines);
+}
+
+fn drain_pending_events() {
+    while matches!(event::poll(Duration::from_millis(0)), Ok(true)) {
+        if event::read().is_err() {
+            break;
+        }
+    }
+}
+
+fn exit_chooser(outcome: ChooserOutcome) -> Result<ChooserOutcome> {
+    if outcome != ChooserOutcome::ManualPid {
+        drain_pending_events();
+    }
+    Ok(outcome)
+}
+
+pub(crate) fn run_chooser() -> Result<ChooserOutcome> {
+    let mut state = ChooserState::new();
+    let mut dirty = true;
+    loop {
+        if crate::live::requested_termination_signal().is_some() {
+            return exit_chooser(ChooserOutcome::Cancelled);
+        }
+        if dirty {
+            draw_chooser(&state);
+            dirty = false;
+        }
+        match event::poll(Duration::from_millis(250)) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.into()),
+        }
+        let event = match event::read() {
+            Ok(event) => event,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.into()),
+        };
+        match event {
+            Event::Key(key) => match handle_key(&mut state, key) {
+                ChooserAction::None => {}
+                ChooserAction::Redraw => dirty = true,
+                ChooserAction::Exit(outcome) => return exit_chooser(outcome),
+            },
+            Event::Resize(_, _) => dirty = true,
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chooser_defaults_to_process_list_and_clamps_navigation() {
+        let mut state = ChooserState::new();
+        assert_eq!(state.outcome(), ChooserOutcome::ProcessList);
+        state.move_selection(-1);
+        assert_eq!(state.outcome(), ChooserOutcome::ProcessList);
+        state.move_selection(1);
+        assert_eq!(state.outcome(), ChooserOutcome::ManualPid);
+        state.move_selection(1);
+        assert_eq!(state.outcome(), ChooserOutcome::Cancelled);
+        state.move_selection(1);
+        assert_eq!(state.outcome(), ChooserOutcome::Cancelled);
+        state.move_selection(-2);
+        assert_eq!(state.outcome(), ChooserOutcome::ProcessList);
+    }
+
+    #[test]
+    fn chooser_renders_safe_choices_and_narrow_width() {
+        let state = ChooserState::new();
+        let (header, body) = render_chooser(&state, 24);
+        assert!(header.contains("PROC LENS"));
+        assert!(body.contains("> 1. Live process list"));
+        assert!(body.contains("  2. Enter a PID"));
+        assert!(body.contains("  3. Quit"));
+        assert!(header.lines().all(|line| line.chars().count() <= 24));
+        assert!(body.lines().all(|line| line.chars().count() <= 24));
+    }
+
+    #[test]
+    fn chooser_keys_support_selection_shortcuts_and_cancel() {
+        let mut state = ChooserState::new();
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        assert_eq!(handle_key(&mut state, key(KeyCode::Down)), ChooserAction::Redraw);
+        assert_eq!(
+            handle_key(&mut state, key(KeyCode::Enter)),
+            ChooserAction::Exit(ChooserOutcome::ManualPid)
+        );
+        assert_eq!(
+            handle_key(&mut state, key(KeyCode::Char('p'))),
+            ChooserAction::Exit(ChooserOutcome::ProcessList)
+        );
+        assert_eq!(
+            handle_key(&mut state, key(KeyCode::Char('i'))),
+            ChooserAction::Exit(ChooserOutcome::ManualPid)
+        );
+        assert_eq!(
+            handle_key(&mut state, key(KeyCode::Esc)),
+            ChooserAction::Exit(ChooserOutcome::Cancelled)
+        );
+    }
+}

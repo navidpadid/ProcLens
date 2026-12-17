@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::time::{Duration, Instant};
 
-const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
+const REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 
 pub type ProcessIdentity = (u32, u64);
 
@@ -433,7 +433,7 @@ fn render_picker(
     let help = if editing_filter {
         "Type to filter  Backspace delete  Enter apply  Esc stop editing"
     } else {
-        "Up/Down move  PgUp/PgDn page  / filter  s sort  m manual  Enter select  q/Esc cancel"
+        "Up/Down move  / filter  s sort  r refresh  m PID  Enter select  q/Esc cancel"
     };
     header.push(fit_width(help, width));
     if let Some(error) = scan_error {
@@ -724,6 +724,11 @@ mod tests {
 
     fn identities(state: &PickerState) -> Vec<u32> {
         state.filtered().iter().map(|index| state.rows()[*index].summary.pid).collect()
+    }
+
+    #[test]
+    fn automatic_refresh_interval_is_five_seconds() {
+        assert_eq!(REFRESH_INTERVAL, Duration::from_secs(5));
     }
 
     #[test]

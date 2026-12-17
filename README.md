@@ -17,7 +17,7 @@
 
 - [Features](#features)
 - [Quick Start](#quick-start)
-- [Interactive Process Picker](#interactive-process-picker)
+- [Startup Chooser and Process Picker](#interactive-process-picker)
 - [Release Binaries](#release-binaries)
 - [Makefile Targets](#makefile-targets)
 - [Testing](#testing)
@@ -42,7 +42,7 @@
 - **ELF Section Analysis**: Binary base address and section boundaries
 - **Pure Userspace**: No kernel module — reads directly from `/proc` (status, stat, maps, io, task, fd, net)
 - **Live Dashboard Mode**: No-arg mode samples on a monotonic 1s timer with per-second network/I/O rates, recent trend plots, and switchable Memory, Network, Threads, and I/O sections. Alternate-screen synchronized rendering avoids full-screen flicker, and oversized views scroll with `PgUp`/`PgDn`.
-- **Interactive Process Picker**: Choose a process from a live, sortable/filterable procfs list instead of typing a PID; CPU rates appear after two samples and PID reuse is guarded by process start time.
+- **Interactive Process Picker**: No-argument startup offers a chooser for a live, sortable/filterable process list or direct PID entry; CPU rates appear after two samples and PID reuse is guarded by process start time.
 - **Comprehensive Testing**: Unit tests with Devbox
 - **Code Quality**: `cargo fmt` + `cargo clippy` with CI enforcement
 
@@ -145,9 +145,22 @@ sudo rm /usr/local/bin/proclens
 
 ## Interactive Process Picker
 
-Running `proclens` without a PID in an interactive terminal opens the process
-picker. `proclens <PID>` remains the one-shot interface, and redirected/non-TTY
+Running `proclens` without a PID in an interactive terminal opens the startup
+chooser. `proclens <PID>` remains the one-shot interface, and redirected/non-TTY
 no-argument use keeps the original manual PID prompt.
+
+```text
+PROC LENS - CHOOSE TARGET
+Select a process list or enter a PID.
+Up/Down move  Enter select  p list  i PID  q/Esc cancel
+> 1. Live process list
+  2. Enter a PID
+  3. Quit
+```
+
+The chooser accepts `Up`/`Down` (or `j`/`k`) and `Enter`; `1`/`p`/`l` opens the
+process list, `2`/`i`/`m` opens the PID prompt, and `3`/`q`/`Esc` exits. Choosing
+the process list opens the picker:
 
 ```text
 PROC LENS - SELECT PROCESS
@@ -158,8 +171,9 @@ Filter: [________________________]  Sort: CPU
 Up/Down move  PgUp/PgDn page  / filter  s sort  m manual  Enter select  q/Esc cancel
 ```
 
-The picker refreshes once per second. The first CPU sample is `N/A`; later
-samples use the same tick-delta formula as live process/thread CPU. Rows are
+The picker refreshes every 5 seconds; press `r` to refresh immediately. The
+first CPU sample is `N/A`; later samples use the same tick-delta formula as
+live process/thread CPU. Rows are
 identified by `(pid, start_time_ticks)`, so a recycled PID cannot silently
 attach the dashboard to a different process. Unreadable or vanished procfs
 entries are skipped and counted instead of failing the whole list; `hidepid`

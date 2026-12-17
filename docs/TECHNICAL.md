@@ -22,6 +22,7 @@ No kernel module is required. No `insmod`/`rmmod`. No kernel headers at build ti
 | Module | Purpose |
 |--------|---------|
 | `main.rs` | CLI entry, arg parsing via `clap` |
+| `chooser.rs` | Startup target chooser for the process list, direct PID entry, or quit |
 | `collector.rs` | Snapshot assembly and reusable per-ID CPU tick sampling |
 | `procfs.rs` | `/proc` filesystem readers |
 | `net.rs` | Socket inode mapping, `/proc/net` parsing, route lookup, and metric separation |
@@ -86,11 +87,14 @@ instead of casting `-1` to a large unsigned value.
 ## Interactive Process Picker
 
 With no PID argument and both stdin/stdout attached to a terminal, ProcLens
-enters the picker before the live dashboard. Numeric `/proc` directories are
-enumerated through `PROCLENS_PROC_DIR` when set; each summary combines `stat`,
-`status`, and `cmdline`. Non-directory/non-numeric entries, per-process races,
-and unreadable records are skipped without aborting the scan. Display text is
-escaped before it reaches the terminal.
+first shows a startup chooser. Its default action opens the process picker;
+the other actions are direct PID entry and quit. Dashboard `0` switching opens
+the picker directly, while non-TTY no-argument use retains the manual PID
+prompt. Numeric `/proc` directories are enumerated through `PROCLENS_PROC_DIR`
+when set; each summary combines `stat`, `status`, and `cmdline`.
+Non-directory/non-numeric entries, per-process races, and unreadable records
+are skipped without aborting the scan. Display text is escaped before it
+reaches the terminal.
 
 Picker rows are keyed by `(pid, start_time_ticks)`. Selection follows that
 identity across refreshes, filtering, sorting, and PID reuse; disappearing rows
@@ -100,10 +104,11 @@ preselected. Cancellation leaves the existing dashboard, sampler, history,
 and network baselines untouched.
 
 CPU columns use `CpuTracker`, a reusable per-ID tick sampler shared with the
-collector's sampling primitives. The first sample is explicitly `N/A`; later
-samples divide the tick delta by the monotonic elapsed interval and procfs
-clock ticks. Disappeared IDs are pruned. Filtering, sorting, and selection
-reconciliation are pure state operations covered without a terminal.
+collector's sampling primitives. The picker scans immediately and then every
+5 seconds; `r` forces an immediate scan. The first sample is explicitly `N/A`;
+later samples divide the tick delta by the monotonic elapsed interval and
+procfs clock ticks. Disappeared IDs are pruned. Filtering, sorting, and
+selection reconciliation are pure state operations covered without a terminal.
 
 ## I/O Stats
 

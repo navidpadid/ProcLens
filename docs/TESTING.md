@@ -16,9 +16,10 @@ Tests pure helpers and procfs parsing with fake `/proc` fixtures via `PROCLENS_P
 # One-shot with current shell
 ./target/release/proclens $$
 
-# Interactive picker -> live dashboard
+# Startup chooser -> process list/manual PID -> live dashboard
 ./target/release/proclens
 
+# Chooser shortcuts: 1/p/l process list, 2/i/m PID, 3/q/Esc quit
 # Picker shortcuts: / filter, s sort, r refresh, m manual PID, Enter select
 
 # With fake proc for deterministic testing
@@ -106,13 +107,17 @@ behavior, and `status: unavailable` handling.
 - `process_picker.rs` — filter/sort/selection reconciliation, start-time
   identity, CPU refresh/pruning, narrow rendering, input handling, and a
   2,000-process stress fixture
+- `chooser.rs` — startup chooser navigation, shortcuts, narrow rendering, and
+  process-list/manual-PID/quit outcomes
 - `live.rs` — hotspot ordering, common-scale bars, full-history scale selection
 - `tests/integration.rs` — end-to-end output anchors via `assert_cmd`, including
   unavailable inventory, `KPRIO`/`NICE`, relative memory sizes, and rate reasons
-- `tests/pty_live.rs` — picker navigation/filter/selection/manual fallback,
-  picker cancellation and `0` switching, terminal restore, type-ahead/history
-  behavior, scaled overview lanes with middle-dot gaps, synchronized bounded
-  frames with resize and `PgUp`/`PgDn` viewport support, and `NO_COLOR=1`
+- `tests/pty_live.rs` — startup chooser navigation/process-list/manual-PID/cancel
+  paths, picker navigation/filter/selection/manual fallback, 5-second automatic
+  list refresh, picker cancellation and `0` switching, terminal restore,
+  type-ahead/history behavior, scaled overview lanes with middle-dot gaps,
+  synchronized bounded frames with resize and `PgUp`/`PgDn` viewport support,
+  and `NO_COLOR=1`
 
 ## Repeated and Real-Kernel Checks
 

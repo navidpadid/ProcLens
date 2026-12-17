@@ -18,9 +18,20 @@ Baseline: `rust-userspace-migration` at `4ba1f14`
 
 ## Goal
 
-Replace the interactive no-argument PID prompt with a built-in process picker
-that selects a process and enters the existing live dashboard. Keep direct PID
-one-shot operation and non-TTY behavior unchanged.
+Replace the interactive no-argument PID prompt with a startup chooser that
+can open a built-in process picker or accept a direct PID, then enter the
+existing live dashboard. Keep direct PID one-shot operation and non-TTY
+behavior unchanged.
+
+## Post-Completion Follow-Up
+
+- Added a no-argument startup chooser with live process list, direct PID, and
+  quit actions. Dashboard `0` switching still opens the process picker.
+- Changed process-list automatic refresh from 1 second to 5 seconds; `r`
+  remains the immediate manual refresh.
+- Added chooser flow tests, a 5-second auto-refresh PTY test, and a documented
+  5-second refresh constant. Current inventory: 101 unit, 19 integration, and
+  15 PTY tests.
 
 The picker must use the existing no-flicker terminal infrastructure, preserve
 selection across refreshes, and never turn unreadable or disappearing processes
@@ -210,7 +221,7 @@ modes must remain deterministic and preserve the selected identity.
 ## Refresh and Selection Rules
 
 - Scan immediately when the picker opens.
-- Refresh process rows once per second while the picker is active.
+- Refresh process rows every 5 seconds while the picker is active.
 - Refresh immediately on `r`, terminal resize, or return from manual PID entry.
 - Do not reset filter, sort, or selection on refresh.
 - Preserve selection by `(pid, start_time_ticks)`.

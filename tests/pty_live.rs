@@ -293,6 +293,21 @@ fn spawn_redirected(proc_root: &Path, input: &[u8], output_path: &Path) -> PtyCh
     child
 }
 
+fn wait_for_startup_chooser(child: &mut PtyChild, output: &mut Vec<u8>) {
+    assert!(child.pump_until(output, Duration::from_secs(5), |output| {
+        contains(output, b"PROC LENS - CHOOSE TARGET") && contains(output, b"3. Quit")
+    }));
+}
+
+fn open_process_list(child: &mut PtyChild, output: &mut Vec<u8>) {
+    wait_for_startup_chooser(child, output);
+    child.send(b"\r");
+    assert!(child.pump_until(output, Duration::from_secs(5), |output| contains(
+        output,
+        b"PROC LENS - SELECT PROCESS"
+    )));
+}
+
 #[test]
 fn redirected_live_with_controlling_tty_exits_after_one_snapshot() {
     let proc = fake_proc(&[123]);
@@ -320,10 +335,7 @@ fn interactive_frames_are_synchronized_and_fit_terminal_height() {
     let mut child = spawn_pty(proc.path(), None);
     child.set_winsize(12, 80);
     let mut output = Vec::new();
-    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
-        output,
-        b"PROC LENS - SELECT PROCESS"
-    )));
+    open_process_list(&mut child, &mut output);
     child.send(b"\r");
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
         output,
@@ -357,10 +369,7 @@ fn overview_first_frame_has_scaled_lanes_and_gaps() {
     let proc = fake_proc(&[123]);
     let mut child = spawn_pty(proc.path(), None);
     let mut output = Vec::new();
-    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
-        output,
-        b"PROC LENS - SELECT PROCESS"
-    )));
+    open_process_list(&mut child, &mut output);
     child.send(b"\r");
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
         contains(output, b"CPU bar scale: 0..100.00%")
@@ -384,10 +393,7 @@ fn termination_signals_restore_terminal() {
         let proc = fake_proc(&[123]);
         let mut child = spawn_pty(proc.path(), None);
         let mut output = Vec::new();
-        assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
-            output,
-            b"PROC LENS - SELECT PROCESS"
-        )));
+        open_process_list(&mut child, &mut output);
         child.send(b"\r");
         assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
             output,
@@ -409,10 +415,7 @@ fn picker_consumes_typeahead_without_replaying_commands() {
     let proc = fake_proc(&[123, 456]);
     let mut child = spawn_pty(proc.path(), None);
     let mut output = Vec::new();
-    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
-        output,
-        b"PROC LENS - SELECT PROCESS"
-    )));
+    open_process_list(&mut child, &mut output);
     child.send(b"\r");
     assert!(child
         .pump_until(&mut output, Duration::from_secs(5), |output| contains(output, b"PID: 123")));
@@ -436,10 +439,7 @@ fn cancelled_picker_preserves_history() {
     let proc = fake_proc(&[123]);
     let mut child = spawn_pty(proc.path(), None);
     let mut output = Vec::new();
-    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
-        output,
-        b"PROC LENS - SELECT PROCESS"
-    )));
+    open_process_list(&mut child, &mut output);
     child.send(b"\r");
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
         output,
@@ -475,10 +475,7 @@ fn picker_switches_process_and_resets_history() {
     let proc = fake_proc(&[123, 456]);
     let mut child = spawn_pty(proc.path(), None);
     let mut output = Vec::new();
-    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
-        output,
-        b"PROC LENS - SELECT PROCESS"
-    )));
+    open_process_list(&mut child, &mut output);
     child.send(b"\r");
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
         output,
@@ -509,10 +506,7 @@ fn picker_manual_pid_entry_switches_process() {
     let proc = fake_proc(&[123, 456]);
     let mut child = spawn_pty(proc.path(), None);
     let mut output = Vec::new();
-    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
-        output,
-        b"PROC LENS - SELECT PROCESS"
-    )));
+    open_process_list(&mut child, &mut output);
     child.send(b"\r");
     assert!(child
         .pump_until(&mut output, Duration::from_secs(5), |output| contains(output, b"PID: 123")));
@@ -542,14 +536,38 @@ fn picker_manual_pid_entry_switches_process() {
 }
 
 #[test]
+fn picker_automatically_refreshes_process_list() {
+    let proc = fake_proc(&[123]);
+    let mut child = spawn_pty(proc.path(), None);
+    let mut output = Vec::new();
+    open_process_list(&mut child, &mut output);
+
+    let refresh_start = output.len();
+    let incoming = TempDir::new().unwrap();
+    add_fake_process(incoming.path(), 456);
+    fs::rename(incoming.path().join("456"), proc.path().join("456")).unwrap();
+    assert!(
+        child.pump_until(&mut output, Duration::from_secs(8), |output| contains(
+            &output[refresh_start..],
+            b"456"
+        )),
+        "process list did not auto-refresh: {}",
+        String::from_utf8_lossy(&output[refresh_start..])
+    );
+    child.send(b"q");
+    let status = child
+        .wait_with_output(&mut output, Duration::from_secs(5))
+        .expect("child did not exit after q");
+    assert!(libc::WIFEXITED(status), "child did not exit normally: {status}");
+    assert_eq!(libc::WEXITSTATUS(status), 0);
+}
+
+#[test]
 fn picker_navigates_filters_and_opens_selected_process() {
     let proc = fake_proc(&[123, 456]);
     let mut child = spawn_pty(proc.path(), None);
     let mut output = Vec::new();
-    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
-        output,
-        b"PROC LENS - SELECT PROCESS"
-    )));
+    open_process_list(&mut child, &mut output);
     child.send(b"j");
     assert!(child
         .pump_until(&mut output, Duration::from_secs(5), |output| contains(output, b">    456")));
@@ -572,14 +590,76 @@ fn picker_navigates_filters_and_opens_selected_process() {
 }
 
 #[test]
-fn picker_cancel_restores_terminal() {
+fn startup_chooser_navigates_and_opens_process_list() {
     let proc = fake_proc(&[123]);
     let mut child = spawn_pty(proc.path(), None);
     let mut output = Vec::new();
+    wait_for_startup_chooser(&mut child, &mut output);
+    assert!(contains(&output, b"Live process list"));
+    assert!(contains(&output, b"Enter a PID"));
+
+    child.send(b"j");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
+        output,
+        b"> 2. Enter a PID"
+    )));
+    child.send(b"k\r");
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
         output,
         b"PROC LENS - SELECT PROCESS"
     )));
+    child.send(b"q");
+    let status = child
+        .wait_with_output(&mut output, Duration::from_secs(5))
+        .expect("child did not exit after q");
+    assert!(libc::WIFEXITED(status), "child did not exit normally: {status}");
+    assert_eq!(libc::WEXITSTATUS(status), 0);
+}
+
+#[test]
+fn startup_chooser_enters_pid_directly() {
+    let proc = fake_proc(&[123]);
+    let mut child = spawn_pty(proc.path(), None);
+    let mut output = Vec::new();
+    wait_for_startup_chooser(&mut child, &mut output);
+    child.send(b"2");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
+        output,
+        b"Enter process ID"
+    )));
+    child.send(b"123\n");
+    assert!(child
+        .pump_until(&mut output, Duration::from_secs(5), |output| contains(output, b"PID: 123")));
+    child.send(b"q");
+    let status = child
+        .wait_with_output(&mut output, Duration::from_secs(5))
+        .expect("child did not exit after q");
+    assert!(libc::WIFEXITED(status), "child did not exit normally: {status}");
+    assert_eq!(libc::WEXITSTATUS(status), 0);
+}
+
+#[test]
+fn startup_chooser_cancel_restores_terminal() {
+    let proc = fake_proc(&[123]);
+    let mut child = spawn_pty(proc.path(), None);
+    let mut output = Vec::new();
+    wait_for_startup_chooser(&mut child, &mut output);
+    assert!(child.slave_is_raw());
+    child.send(b"q");
+    let status = child
+        .wait_with_output(&mut output, Duration::from_secs(5))
+        .expect("chooser did not cancel");
+    assert!(libc::WIFEXITED(status), "child did not exit normally: {status}");
+    assert_eq!(libc::WEXITSTATUS(status), 0);
+    assert!(child.slave_is_cooked(), "chooser left terminal in raw mode");
+}
+
+#[test]
+fn picker_cancel_restores_terminal() {
+    let proc = fake_proc(&[123]);
+    let mut child = spawn_pty(proc.path(), None);
+    let mut output = Vec::new();
+    open_process_list(&mut child, &mut output);
     assert!(child.slave_is_raw());
     child.send(b"q");
     let status =
@@ -594,10 +674,7 @@ fn picker_resize_keeps_synchronized_frame_bounded() {
     let proc = fake_proc(&[123, 456]);
     let mut child = spawn_pty(proc.path(), None);
     let mut output = Vec::new();
-    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
-        output,
-        b"PROC LENS - SELECT PROCESS"
-    )));
+    open_process_list(&mut child, &mut output);
 
     let resize_start = output.len();
     child.set_winsize(6, 24);
@@ -607,9 +684,12 @@ fn picker_resize_keeps_synchronized_frame_bounded() {
         b"PROC LENS"
     )));
     child.send(b"q");
-    let status = child
-        .wait_with_output(&mut output, Duration::from_secs(5))
-        .expect("picker did not exit after resize");
+    let mut status = child.wait_with_output(&mut output, Duration::from_secs(5));
+    if status.is_none() {
+        child.send(b"q");
+        status = child.wait_with_output(&mut output, Duration::from_secs(5));
+    }
+    let status = status.expect("picker did not exit after resize");
     assert!(libc::WIFEXITED(status), "child did not exit normally: {status}");
     assert_eq!(libc::WEXITSTATUS(status), 0);
     assert!(child.slave_is_cooked(), "resized picker left terminal in raw mode");

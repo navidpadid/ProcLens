@@ -1,3 +1,4 @@
+use crate::chooser::{self, ChooserOutcome};
 use crate::collector::{
     capture_snapshot, capture_snapshot_with_sampler, Sampler, Snapshot, ThreadInfo, View,
 };
@@ -810,7 +811,7 @@ fn prompt_for_pid_overlay() -> Result<Option<String>, String> {
     prompt_for_pid_events()
 }
 
-fn choose_pid_interactively(
+fn pick_pid_from_process_list(
     initial: Option<ProcessIdentity>,
 ) -> Result<Option<(String, Option<u64>)>, String> {
     loop {
@@ -824,6 +825,20 @@ fn choose_pid_interactively(
                 None => continue,
             },
             PickerOutcome::Cancelled => return Ok(None),
+        }
+    }
+}
+
+fn pick_pid_from_startup_menu() -> Result<Option<(String, Option<u64>)>, String> {
+    loop {
+        match chooser::run_chooser().map_err(|error| format!("{error:#}"))? {
+            ChooserOutcome::ProcessList => return pick_pid_from_process_list(None),
+            ChooserOutcome::ManualPid => match prompt_for_pid_overlay()? {
+                Some(pid) => return Ok(Some((pid, None))),
+                None if requested_termination_signal().is_some() => return Ok(None),
+                None => continue,
+            },
+            ChooserOutcome::Cancelled => return Ok(None),
         }
     }
 }
@@ -885,7 +900,7 @@ pub fn run_live() -> Result<()> {
         }
     };
 
-    let chosen_pid = choose_pid_interactively(None);
+    let chosen_pid = pick_pid_from_startup_menu();
     if let Some(signal) = requested_termination_signal() {
         drop(terminal);
         drop(signal_guard);
@@ -1043,7 +1058,7 @@ pub fn run_live() -> Result<()> {
                 KeyCode::Char('0') => {
                     let current_identity = process_start_time
                         .and_then(|start| pid.parse::<u32>().ok().map(|pid| (pid, start)));
-                    let selection = choose_pid_interactively(current_identity);
+                    let selection = pick_pid_from_process_list(current_identity);
                     if requested_termination_signal().is_some() {
                         break;
                     }

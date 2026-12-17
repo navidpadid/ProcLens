@@ -1,6 +1,7 @@
 #[macro_use]
 mod frame;
 
+mod chooser;
 pub mod collector;
 pub mod config;
 pub mod elf;
