@@ -87,10 +87,13 @@ instead of casting `-1` to a large unsigned value.
 ## Interactive Process Picker
 
 With no PID argument and both stdin/stdout attached to a terminal, ProcLens
-first shows a startup chooser. Its default action opens the process picker;
-the other actions are direct PID entry and quit. Dashboard `0` switching opens
-the picker directly, while non-TTY no-argument use retains the manual PID
-prompt. Numeric `/proc` directories are enumerated through `PROCLENS_PROC_DIR`
+first shows a startup chooser. Its header reuses the welcome banner and
+release/version/GitHub information when the terminal is at least 79 columns by
+20 rows, and falls back to a compact version header on smaller terminals. Its
+default action opens the process picker; the other actions are direct PID entry
+and quit. Dashboard `0` switching opens the picker directly, while non-TTY
+no-argument use retains the manual PID prompt. Numeric `/proc` directories are
+enumerated through `PROCLENS_PROC_DIR`
 when set; each summary combines `stat`, `status`, and `cmdline`.
 Non-directory/non-numeric entries, per-process races, and unreadable records
 are skipped without aborting the scan. Display text is escaped before it

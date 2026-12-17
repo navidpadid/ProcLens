@@ -159,8 +159,10 @@ Up/Down move  Enter select  p list  i PID  q/Esc cancel
 ```
 
 The chooser accepts `Up`/`Down` (or `j`/`k`) and `Enter`; `1`/`p`/`l` opens the
-process list, `2`/`i`/`m` opens the PID prompt, and `3`/`q`/`Esc` exits. Choosing
-the process list opens the picker:
+process list, `2`/`i`/`m` opens the PID prompt, and `3`/`q`/`Esc` exits. When
+the terminal has room, the welcome banner, latest release, version, and GitHub
+star info appear above the selection; smaller terminals use a compact version
+header. Choosing the process list opens the picker:
 
 ```text
 PROC LENS - SELECT PROCESS

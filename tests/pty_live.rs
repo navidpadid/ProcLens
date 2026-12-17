@@ -597,6 +597,9 @@ fn startup_chooser_navigates_and_opens_process_list() {
     wait_for_startup_chooser(&mut child, &mut output);
     assert!(contains(&output, b"Live process list"));
     assert!(contains(&output, b"Enter a PID"));
+    assert!(contains(&output, b"latest release:"));
+    assert!(contains(&output, b"version:"));
+    assert!(contains(&output, b"like ProcLens?"));
 
     child.send(b"j");
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(

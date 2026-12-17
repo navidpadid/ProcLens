@@ -25,12 +25,14 @@ behavior unchanged.
 
 ## Post-Completion Follow-Up
 
-- Added a no-argument startup chooser with live process list, direct PID, and
-  quit actions. Dashboard `0` switching still opens the process picker.
+- Added a no-argument startup chooser with the welcome/release/version/star
+  information above live process list, direct PID, and quit actions. Compact
+  terminals use a version-only header. Dashboard `0` switching still opens
+  the process picker.
 - Changed process-list automatic refresh from 1 second to 5 seconds; `r`
   remains the immediate manual refresh.
 - Added chooser flow tests, a 5-second auto-refresh PTY test, and a documented
-  5-second refresh constant. Current inventory: 101 unit, 19 integration, and
+  5-second refresh constant. Current inventory: 102 unit, 19 integration, and
   15 PTY tests.
 
 The picker must use the existing no-flicker terminal infrastructure, preserve

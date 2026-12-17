@@ -1,4 +1,5 @@
 use crate::config::{color_code, C_GREEN, C_RESET};
+use crate::render;
 use crate::tui;
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -6,6 +7,8 @@ use std::io;
 use std::time::Duration;
 
 const OPTIONS: [&str; 3] = ["Live process list", "Enter a PID", "Quit"];
+const FULL_WELCOME_MIN_WIDTH: usize = 79;
+const FULL_WELCOME_MIN_HEIGHT: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChooserOutcome {
@@ -49,14 +52,22 @@ fn fit_width(text: &str, width: usize) -> String {
     text.chars().take(width).collect()
 }
 
-fn render_chooser(state: &ChooserState, width: usize) -> (String, String) {
+fn full_welcome_lines() -> Vec<String> {
+    crate::frame::capture(render::print_logo).lines().map(str::to_string).collect()
+}
+
+fn render_chooser(state: &ChooserState, width: usize, height: usize) -> (String, String) {
     let width = width.max(1);
+    let mut header = Vec::new();
+    if width >= FULL_WELCOME_MIN_WIDTH && height >= FULL_WELCOME_MIN_HEIGHT {
+        header.extend(full_welcome_lines());
+    } else {
+        header.push(fit_width(&format!("ProcLens version {}", env!("PROCLENS_VERSION")), width));
+    }
     let title = fit_width("PROC LENS - CHOOSE TARGET", width);
-    let header = [
-        format!("{}{}{}", color_code(C_GREEN), title, color_code(C_RESET)),
-        fit_width("Select a process list or enter a PID.", width),
-        fit_width("Up/Down move  Enter select  p list  i PID  q/Esc cancel", width),
-    ];
+    header.push(format!("{}{}{}", color_code(C_GREEN), title, color_code(C_RESET)));
+    header.push(fit_width("Select a process list or enter a PID.", width));
+    header.push(fit_width("Up/Down move  Enter select  p list  i PID  q/Esc cancel", width));
     let body = OPTIONS
         .iter()
         .enumerate()
@@ -111,8 +122,8 @@ fn handle_key(state: &mut ChooserState, key: KeyEvent) -> ChooserAction {
 }
 
 fn draw_chooser(state: &ChooserState) {
-    let (_, width) = tui::terminal_size().unwrap_or((24, 80));
-    let (header, body) = render_chooser(state, width);
+    let (height, width) = tui::terminal_size().unwrap_or((24, 80));
+    let (header, body) = render_chooser(state, width, height);
     let mut scroll = 0;
     let mut page_lines = 1;
     tui::draw_fixed_frame(&header, &body, &mut scroll, &mut page_lines);
@@ -190,13 +201,25 @@ mod tests {
     #[test]
     fn chooser_renders_safe_choices_and_narrow_width() {
         let state = ChooserState::new();
-        let (header, body) = render_chooser(&state, 24);
+        let (header, body) = render_chooser(&state, 24, 24);
         assert!(header.contains("PROC LENS"));
         assert!(body.contains("> 1. Live process list"));
         assert!(body.contains("  2. Enter a PID"));
         assert!(body.contains("  3. Quit"));
         assert!(header.lines().all(|line| line.chars().count() <= 24));
         assert!(body.lines().all(|line| line.chars().count() <= 24));
+    }
+
+    #[test]
+    fn chooser_places_welcome_info_above_selection() {
+        let state = ChooserState::new();
+        let (header, body) = render_chooser(&state, 80, 24);
+        let release = header.find("latest release:").expect("missing release info");
+        let version = header.find("version:").expect("missing version info");
+        let star = header.find("like ProcLens?").expect("missing star info");
+        let title = header.find("PROC LENS - CHOOSE TARGET").expect("missing chooser title");
+        assert!(release < version && version < star && star < title);
+        assert!(body.contains("Live process list"));
     }
 
     #[test]
