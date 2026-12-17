@@ -6,15 +6,10 @@ use crate::config::{
     OVERVIEW_PLOT_WIDTH,
 };
 use crate::render;
+use crate::tui::{self, TerminalGuard};
 use crate::util;
 use anyhow::{anyhow, Result};
-use crossterm::cursor::{Hide, Show};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use crossterm::execute;
-use crossterm::terminal::{
-    disable_raw_mode, enable_raw_mode, DisableLineWrap, EnableLineWrap, EnterAlternateScreen,
-    LeaveAlternateScreen,
-};
 use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -97,43 +92,6 @@ fn reset_view_history(ring: &mut RingBuffer, sampler: &mut Sampler, force_captur
     *force_capture = true;
 }
 
-fn fix_raw_output() {
-    // crossterm raw mode uses /dev/tty, so repair the same terminal.
-    use std::os::unix::io::AsRawFd;
-
-    let tty = std::fs::OpenOptions::new().read(true).write(true).open("/dev/tty").ok();
-    let fd = tty.as_ref().map(|file| file.as_raw_fd()).unwrap_or(libc::STDOUT_FILENO);
-    unsafe {
-        let mut termios: libc::termios = std::mem::zeroed();
-        if libc::tcgetattr(fd, &mut termios) == 0 {
-            termios.c_oflag |= libc::OPOST;
-            libc::tcsetattr(fd, libc::TCSANOW, &termios);
-        }
-    }
-}
-
-/// Restores cooked terminal mode on drop, including panic and early-return paths.
-struct TerminalGuard;
-
-impl TerminalGuard {
-    fn enable() -> io::Result<Self> {
-        enable_raw_mode()?;
-        fix_raw_output();
-        if let Err(error) = execute!(io::stdout(), EnterAlternateScreen, DisableLineWrap, Hide) {
-            let _ = disable_raw_mode();
-            return Err(error);
-        }
-        Ok(Self)
-    }
-}
-
-impl Drop for TerminalGuard {
-    fn drop(&mut self) {
-        let _ = execute!(io::stdout(), Show, EnableLineWrap, LeaveAlternateScreen);
-        let _ = disable_raw_mode();
-    }
-}
-
 pub struct RingBuffer {
     pub buf: VecDeque<Snapshot>,
     pub browse_offset: usize,
@@ -195,7 +153,7 @@ pub fn format_current_time() -> String {
 }
 
 fn print_live_header(snap: &Snapshot, ring: &RingBuffer) {
-    if terminal_rows().is_some_and(|rows| rows <= 14) {
+    if tui::terminal_rows().is_some_and(|rows| rows <= 14) {
         emitln!(
             "{}PROC LENS - LIVE VIEW (refresh: 1s){}",
             color_code(C_GREEN),
@@ -273,57 +231,6 @@ fn print_live_error(pid: &str, view: View, error: &str) {
     emitln!("Commands: 1/2/3/4/5 switch view, 0 change PID, Ctrl+C exit");
 }
 
-fn terminal_rows() -> Option<usize> {
-    crossterm::terminal::size().ok().and_then(|(_, rows)| (rows > 0).then_some(rows as usize))
-}
-
-fn draw_frame(content: &str, scroll: &mut usize, page_lines: &mut usize) {
-    let rows = terminal_rows();
-    let lines: Vec<&str> = content.lines().collect();
-    let mut visible = lines.as_slice();
-    let mut status = None;
-
-    if let Some(rows) = rows {
-        *page_lines = rows.saturating_sub(1).max(1);
-        if lines.len() > rows {
-            let capacity = rows.saturating_sub(1);
-            if capacity == 0 {
-                *scroll = 0;
-                visible = &[];
-                status = Some(format!("-- {} lines; terminal is too small --", lines.len()));
-            } else {
-                let max_scroll = lines.len() - capacity;
-                *scroll = (*scroll).min(max_scroll);
-                visible = &lines[*scroll..*scroll + capacity];
-                status = Some(format!(
-                    "-- lines {}-{} of {} | PgUp/PgDn scroll --",
-                    *scroll + 1,
-                    *scroll + capacity,
-                    lines.len()
-                ));
-            }
-        }
-    } else {
-        *scroll = 0;
-    }
-
-    let mut output = String::from("\x1b[?2026h\x1b[H");
-    let mut first = true;
-    for line in visible.iter().copied().chain(status.as_deref()) {
-        if !first {
-            output.push('\n');
-        }
-        first = false;
-        output.push_str(line);
-        output.push_str("\x1b[K");
-    }
-    output.push_str("\x1b[J\x1b[?2026l");
-
-    let mut stdout = io::stdout().lock();
-    let _ = stdout.write_all(output.as_bytes());
-    let _ = stdout.flush();
-}
-
 fn render_live_frame(
     snap: &Snapshot,
     ring: &RingBuffer,
@@ -339,7 +246,7 @@ fn render_live_frame(
         print_live_snapshot(snap, ring);
     });
     let content = format!("{header}{body}");
-    draw_frame(&content, scroll, page_lines);
+    tui::draw_frame(&content, scroll, page_lines);
 }
 
 fn render_live_error(
@@ -350,7 +257,7 @@ fn render_live_error(
     page_lines: &mut usize,
 ) {
     let content = crate::frame::capture(|| print_live_error(pid, view, error));
-    draw_frame(&content, scroll, page_lines);
+    tui::draw_frame(&content, scroll, page_lines);
 }
 
 fn print_live_snapshot(snap: &Snapshot, ring: &RingBuffer) {

@@ -67,6 +67,9 @@ bars. No open High, Medium, or unaddressed Low issues remain.
       scales, one-cell markers for tiny nonzero CPU bars, buffered synchronized
       alternate-screen frames without full-screen clears, and terminal-height
       clipping with `PgUp`/`PgDn` scrolling
+- [x] Interactive picker Phase 0: terminal ownership, synchronized frame
+      output, clipping, and viewport scrolling are shared in `src/tui.rs`;
+      fixed-header/scrollable-body rendering is ready for the picker
 - [x] Version plumbing: `build.rs` injects `PROCLENS_VERSION`
 - [x] Release pipeline: binary-only `proclens-vX.Y.Z-linux.tar.gz` with
       userspace install/uninstall scripts
@@ -102,7 +105,10 @@ bars. No open High, Medium, or unaddressed Low issues remain.
    correctness (`PL-036`–`PL-039`), CPU/priority/ELF/cache correctness
    (`PL-040`–`PL-043`), and explicitly scaled/reasoned visualizations
    (`PL-044`–`PL-047`) are fixed and verified.
-6. **Cut the first userspace release** — apply a `release:minor` label (or
+6. **Interactive process picker** — Phase 0 shared TUI extraction is
+   complete (2026-12-17). Phases 1–5 remain tracked in
+   `docs/PROCESS_PICKER_PLAN.md`.
+7. **Cut the first userspace release** — apply a `release:minor` label (or
    manual dispatch) to produce `proclens-vX.Y.Z-linux.tar.gz` after the
    remediation phases are complete.
 

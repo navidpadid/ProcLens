@@ -9,4 +9,5 @@ pub mod net;
 mod netlink;
 pub mod procfs;
 pub mod render;
+mod tui;
 pub mod util;
