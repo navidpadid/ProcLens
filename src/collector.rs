@@ -565,6 +565,40 @@ fn sample_cpu(
     sample_cpu_at(slot, ticks, start_time_ticks, clk_tck, Instant::now())
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct CpuTracker {
+    samples: std::collections::HashMap<u32, CpuSample>,
+}
+
+impl CpuTracker {
+    pub(crate) fn sample_at(
+        &mut self,
+        id: u32,
+        ticks: u64,
+        start_time_ticks: u64,
+        clk_tck: u64,
+        now: Instant,
+    ) -> (u64, bool) {
+        let mut slot = self.samples.get(&id).copied();
+        let result = sample_cpu_at(&mut slot, ticks, start_time_ticks, clk_tck, now);
+        if let Some(sample) = slot {
+            self.samples.insert(id, sample);
+        } else {
+            self.samples.remove(&id);
+        }
+        result
+    }
+
+    pub(crate) fn retain(&mut self, ids: &std::collections::HashSet<u32>) {
+        self.samples.retain(|id, _| ids.contains(id));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.samples.is_empty()
+    }
+}
+
 fn sample_thread_cpu_at(
     slot: &mut Option<CpuSample>,
     ticks: u64,
@@ -877,7 +911,7 @@ mod tests {
     use super::{
         capture_snapshot_with_sampler, initialize_socket_rates, lifetime_cpu,
         network_coverage_reason, rate_per_second, sample_cpu_at, sample_thread_cpu_at,
-        sampled_permyriad, CounterSample, CpuSample, IoSample, IoStats, NetworkBrief,
+        sampled_permyriad, CounterSample, CpuSample, CpuTracker, IoSample, IoStats, NetworkBrief,
         NetworkRateReason, NetworkReadError, NetworkTableError, Sampler, SocketInfo, TrafficSource,
         View,
     };
@@ -1143,6 +1177,27 @@ mod tests {
         let (value, valid) = sample_thread_cpu_at(&mut slot, 250, 10, 100, now);
         assert!(valid);
         assert_eq!(value, 10_000);
+    }
+
+    #[test]
+    fn cpu_tracker_shares_sampling_and_prunes_missing_ids() {
+        let now = Instant::now();
+        let mut tracker = CpuTracker::default();
+        assert_eq!(tracker.sample_at(1, 100, 10, 100, now), (0, false));
+        let (value, valid) = tracker.sample_at(1, 200, 10, 100, now + Duration::from_secs(1));
+        assert!(valid);
+        assert_eq!(value, 10_000);
+        assert_eq!(tracker.sample_at(2, 50, 20, 100, now), (0, false));
+        assert_eq!(tracker.samples.len(), 2);
+
+        let mut keep = std::collections::HashSet::new();
+        keep.insert(1);
+        tracker.retain(&keep);
+        assert!(tracker.samples.contains_key(&1));
+        assert!(!tracker.samples.contains_key(&2));
+
+        let (_, valid) = tracker.sample_at(1, 300, 11, 100, now + Duration::from_secs(2));
+        assert!(!valid);
     }
 
     #[test]

@@ -245,6 +245,7 @@ pub struct ProcessSummary {
     pub cmdline: String,
     pub rss_kb: u64,
     pub thread_count: u64,
+    pub cpu_ticks: u64,
 }
 
 pub fn read_process_ids() -> std::io::Result<Vec<u32>> {
@@ -279,6 +280,7 @@ pub fn read_process_summary(pid: u32) -> Option<ProcessSummary> {
         cmdline: read_cmdline(&pid_string),
         rss_kb: status.vm_rss_kb,
         thread_count: stat.num_threads,
+        cpu_ticks: stat.utime.saturating_add(stat.stime),
     })
 }
 
@@ -590,6 +592,7 @@ mod tests {
         assert_eq!(summary.cmdline, "/usr/bin/foo --bar");
         assert_eq!(summary.rss_kb, 1024);
         assert_eq!(summary.thread_count, 7);
+        assert_eq!(summary.cpu_ticks, 30);
         assert!(read_process_summary(999).is_none());
         assert!(read_process_summary(404).is_none());
         std::env::remove_var("PROCLENS_PROC_DIR");

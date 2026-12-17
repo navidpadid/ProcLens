@@ -1,6 +1,6 @@
 # Interactive Process Picker Plan
 
-Status: in progress; Phases 0–3 complete (2026-12-17).
+Status: in progress; Phases 0–4 complete (2026-12-17).
 
 Baseline: `rust-userspace-migration` at `4ba1f14`
 (`fix: stabilize live rendering and CPU bars`).
@@ -13,7 +13,7 @@ Baseline: `rust-userspace-migration` at `4ba1f14`
 | 1 — Process enumeration and state | Complete (2026-12-17) | fmt, clippy, 91 unit + 19 integration + 6 PTY, 20 PTY repeats |
 | 2 — Picker UI | Complete (2026-12-17) | fmt, clippy, 94 unit + 19 integration + 9 PTY, 20 PTY repeats |
 | 3 — Live integration | Complete (2026-12-17) | fmt, clippy, 93 unit + 19 integration + 11 PTY, 20 PTY repeats |
-| 4 — CPU and identity polish | Pending | — |
+| 4 — CPU and identity polish | Complete (2026-12-17) | fmt, clippy, 97 unit + 19 integration + 11 PTY, 20 PTY repeats, 2,000-process scan |
 | 5 — Documentation and final verification | Pending | — |
 
 ## Goal
@@ -278,6 +278,8 @@ Gate: PTY tests select a fake PID and reach the dashboard; cancellation from
 startup exits and cancellation from `0` returns to the current dashboard.
 
 ### Phase 4 — CPU and Identity Polish
+
+Status: complete.
 
 - Extract the reusable `CpuTracker` from collector sampling.
 - Add per-process CPU rates, CPU sorting, and stale-entry cleanup.

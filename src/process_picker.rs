@@ -1,3 +1,4 @@
+use crate::collector::CpuTracker;
 use crate::config::{color_code, proc_root, C_GREEN, C_RESET};
 use crate::procfs::{self, ProcessSummary};
 use crate::tui;
@@ -5,7 +6,7 @@ use crate::util;
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::time::{Duration, Instant};
 
@@ -195,6 +196,18 @@ impl PickerState {
         if self.sort == SortMode::Cpu {
             let previous_selected = self.selected;
             let previous_position = self.selected_position();
+            self.refilter();
+            self.restore_selection(previous_selected, previous_position);
+        }
+    }
+
+    pub fn apply_cpu_samples(&mut self, samples: &HashMap<ProcessIdentity, Option<u32>>) {
+        let previous_selected = self.selected;
+        let previous_position = self.selected_position();
+        for row in &mut self.rows {
+            row.cpu_permyriad = samples.get(&row.identity()).copied().flatten();
+        }
+        if self.sort == SortMode::Cpu {
             self.refilter();
             self.restore_selection(previous_selected, previous_position);
         }
@@ -554,10 +567,29 @@ fn refresh_processes(
     state: &mut PickerState,
     initial: Option<ProcessIdentity>,
     first_refresh: &mut bool,
+    cpu_tracker: &mut CpuTracker,
+    clk_tck: u64,
 ) -> Option<String> {
     match load_process_rows() {
         Ok((rows, skipped)) => {
+            let now = Instant::now();
+            let mut seen = HashSet::with_capacity(rows.len());
+            let mut cpu_samples = HashMap::with_capacity(rows.len());
+            for row in &rows {
+                seen.insert(row.pid);
+                let (value, valid) = cpu_tracker.sample_at(
+                    row.pid,
+                    row.cpu_ticks,
+                    row.start_time_ticks,
+                    clk_tck,
+                    now,
+                );
+                let cpu = valid.then_some(value.min(u32::MAX as u64) as u32);
+                cpu_samples.insert((row.pid, row.start_time_ticks), cpu);
+            }
+            cpu_tracker.retain(&seen);
             state.set_rows(rows);
+            state.apply_cpu_samples(&cpu_samples);
             state.set_skipped_processes(skipped);
             if *first_refresh {
                 if let Some(identity) = initial {
@@ -610,7 +642,10 @@ pub fn run_picker(initial: Option<ProcessIdentity>) -> Result<PickerOutcome> {
     let mut state = PickerState::new();
     let mut editing_filter = false;
     let mut first_refresh = true;
-    let mut scan_error = refresh_processes(&mut state, initial, &mut first_refresh);
+    let mut cpu_tracker = CpuTracker::default();
+    let clk_tck = procfs::clk_tck();
+    let mut scan_error =
+        refresh_processes(&mut state, initial, &mut first_refresh, &mut cpu_tracker, clk_tck);
     let mut last_refresh = Instant::now();
     let mut dirty = true;
 
@@ -619,7 +654,13 @@ pub fn run_picker(initial: Option<ProcessIdentity>) -> Result<PickerOutcome> {
             return exit_picker(PickerOutcome::Cancelled);
         }
         if last_refresh.elapsed() >= REFRESH_INTERVAL {
-            scan_error = refresh_processes(&mut state, initial, &mut first_refresh);
+            scan_error = refresh_processes(
+                &mut state,
+                initial,
+                &mut first_refresh,
+                &mut cpu_tracker,
+                clk_tck,
+            );
             last_refresh = Instant::now();
             dirty = true;
         }
@@ -645,7 +686,13 @@ pub fn run_picker(initial: Option<ProcessIdentity>) -> Result<PickerOutcome> {
                 PickerAction::None => {}
                 PickerAction::Redraw => dirty = true,
                 PickerAction::Refresh => {
-                    scan_error = refresh_processes(&mut state, initial, &mut first_refresh);
+                    scan_error = refresh_processes(
+                        &mut state,
+                        initial,
+                        &mut first_refresh,
+                        &mut cpu_tracker,
+                        clk_tck,
+                    );
                     last_refresh = Instant::now();
                     dirty = true;
                 }
@@ -660,6 +707,8 @@ pub fn run_picker(initial: Option<ProcessIdentity>) -> Result<PickerOutcome> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use tempfile::TempDir;
 
     fn summary(pid: u32, start: u64, name: &str, cmdline: &str, rss_kb: u64) -> ProcessSummary {
         ProcessSummary {
@@ -669,6 +718,7 @@ mod tests {
             cmdline: cmdline.to_string(),
             rss_kb,
             thread_count: 1,
+            cpu_ticks: 0,
         }
     }
 
@@ -819,6 +869,77 @@ mod tests {
         assert_eq!(identities(&state), vec![1, 2, 3]);
         assert_eq!(state.selected(), Some((3, 1)));
     }
+    #[test]
+    fn refresh_populates_cpu_and_prunes_disappeared_processes() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("123")).unwrap();
+        let write_stat = |utime: u64| {
+            let stat = format!(
+                "123 (my proc) S 1 123 123 0 -1 4194304 100 0 5 0 {utime} 20 0 0 20 0 1 0 12345"
+            );
+            fs::write(root.join("123/stat"), stat).unwrap();
+        };
+        write_stat(10);
+        fs::write(root.join("123/status"), "Name:\tmy proc\nVmRSS:\t1024 kB\n").unwrap();
+        fs::write(root.join("123/cmdline"), "/usr/bin/foo\0").unwrap();
+        std::env::set_var("PROCLENS_PROC_DIR", root);
+
+        let mut state = PickerState::new();
+        let mut tracker = CpuTracker::default();
+        let mut first_refresh = true;
+        assert!(
+            refresh_processes(&mut state, None, &mut first_refresh, &mut tracker, 100).is_none()
+        );
+        assert_eq!(state.rows().len(), 1);
+        assert_eq!(state.rows()[0].cpu_permyriad, None);
+
+        write_stat(110);
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(
+            refresh_processes(&mut state, None, &mut first_refresh, &mut tracker, 100).is_none()
+        );
+        assert!(state.rows()[0].cpu_permyriad.is_some());
+
+        fs::remove_dir_all(root.join("123")).unwrap();
+        assert!(
+            refresh_processes(&mut state, None, &mut first_refresh, &mut tracker, 100).is_none()
+        );
+        assert!(state.rows().is_empty());
+        assert!(tracker.is_empty());
+        std::env::remove_var("PROCLENS_PROC_DIR");
+    }
+
+    #[test]
+    fn stress_scan_handles_thousands_of_processes() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        for pid in 1..=2000u32 {
+            let process_dir = root.join(pid.to_string());
+            fs::create_dir(&process_dir).unwrap();
+            fs::write(
+                process_dir.join("stat"),
+                format!("{pid} (p) S 1 123 123 0 -1 4194304 100 0 5 0 10 20 0 0 20 0 1 0 12345"),
+            )
+            .unwrap();
+            fs::write(process_dir.join("status"), "Name:\tp\nVmRSS:\t1 kB\n").unwrap();
+        }
+        std::env::set_var("PROCLENS_PROC_DIR", root);
+
+        let mut state = PickerState::new();
+        let mut tracker = CpuTracker::default();
+        let mut first_refresh = true;
+        assert!(
+            refresh_processes(&mut state, None, &mut first_refresh, &mut tracker, 100).is_none()
+        );
+        assert_eq!(state.rows().len(), 2000);
+        assert_eq!(state.filtered().len(), 2000);
+        assert_eq!(state.selected(), Some((1, 12345)));
+        std::env::remove_var("PROCLENS_PROC_DIR");
+    }
+
     #[test]
     fn rendered_picker_is_narrow_safe_and_escapes_process_text() {
         let mut state = PickerState::new();

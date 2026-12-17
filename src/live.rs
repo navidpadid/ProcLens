@@ -76,6 +76,10 @@ fn should_use_interactive(stdin_is_tty: bool, stdout_is_tty: bool) -> bool {
     stdin_is_tty && stdout_is_tty
 }
 
+fn handoff_matches(expected_start: Option<u64>, actual_start: u64) -> bool {
+    expected_start.map_or(true, |expected| expected == actual_start)
+}
+
 fn resume_follow(ring: &mut RingBuffer, sampler: &mut Sampler, force_capture: &mut bool) {
     if ring.browse_offset > 0 {
         ring.browse_offset = 0;
@@ -887,8 +891,8 @@ pub fn run_live() -> Result<()> {
         drop(signal_guard);
         reraise_termination_signal(signal);
     }
-    let mut pid = match chosen_pid {
-        Ok(Some((pid, _start_time))) => pid,
+    let (mut pid, initial_start_time) = match chosen_pid {
+        Ok(Some(selection)) => selection,
         Ok(None) => return Ok(()),
         Err(error) => return Err(anyhow!(error)),
     };
@@ -897,6 +901,7 @@ pub fn run_live() -> Result<()> {
     let mut sampler = Sampler::new();
     let mut capture_error: Option<String> = None;
     let mut process_start_time: Option<u64> = None;
+    let mut handoff_identity = initial_start_time;
     let mut last_capture: Option<Instant> = None;
     let mut force_capture = true;
     let mut content_scroll = 0usize;
@@ -914,15 +919,21 @@ pub fn run_live() -> Result<()> {
             {
                 match capture_snapshot_with_sampler(&pid, view, &mut sampler) {
                     Ok(snap) => {
-                        if process_start_time.is_some()
-                            && process_start_time != Some(snap.basic.start_time_ticks)
-                        {
-                            ring.clear();
-                            content_scroll = 0;
+                        if !handoff_matches(handoff_identity, snap.basic.start_time_ticks) {
+                            capture_error =
+                                Some("selected process changed before capture".to_string());
+                        } else {
+                            handoff_identity = None;
+                            if process_start_time.is_some()
+                                && process_start_time != Some(snap.basic.start_time_ticks)
+                            {
+                                ring.clear();
+                                content_scroll = 0;
+                            }
+                            process_start_time = Some(snap.basic.start_time_ticks);
+                            ring.push(snap);
+                            capture_error = None;
                         }
-                        process_start_time = Some(snap.basic.start_time_ticks);
-                        ring.push(snap);
-                        capture_error = None;
                         dirty = true;
                     }
                     Err(error) => {
@@ -1048,8 +1059,7 @@ pub fn run_live() -> Result<()> {
                             let mut new_sampler = Sampler::new();
                             match capture_snapshot_with_sampler(&new_pid, view, &mut new_sampler) {
                                 Ok(snap) => {
-                                    if new_start_time.is_some()
-                                        && Some(snap.basic.start_time_ticks) != new_start_time
+                                    if !handoff_matches(new_start_time, snap.basic.start_time_ticks)
                                     {
                                         capture_error = Some(
                                             "selected process changed before capture".to_string(),
@@ -1059,6 +1069,7 @@ pub fn run_live() -> Result<()> {
                                         pid = new_pid;
                                         sampler = new_sampler;
                                         process_start_time = Some(snap.basic.start_time_ticks);
+                                        handoff_identity = None;
                                         ring.clear();
                                         content_scroll = 0;
                                         ring.push(snap);
@@ -1207,6 +1218,13 @@ mod tests {
         assert_eq!(render::cpu_bar(true, 10_000, ceiling, 10), "[=====     ]");
         assert_eq!(render::cpu_bar(true, 1, 10_000, 10), "[=         ]");
         assert_eq!(render::cpu_bar(false, u64::MAX, ceiling, 10), "N/A");
+    }
+
+    #[test]
+    fn handoff_requires_matching_start_time_when_known() {
+        assert!(handoff_matches(None, 100));
+        assert!(handoff_matches(Some(100), 100));
+        assert!(!handoff_matches(Some(100), 101));
     }
 
     #[test]

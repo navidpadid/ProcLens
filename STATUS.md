@@ -79,12 +79,15 @@ bars. No open High, Medium, or unaddressed Low issues remain.
 - [x] Interactive picker Phase 3: picker-based `0` process switching with
       current-process preselection, manual fallback, cancellation back to
       the dashboard, typeahead draining, and sampler/history resets
+- [x] Interactive picker Phase 4: reusable per-process CPU sampling with
+      first-sample `N/A`, CPU sorting/rates, start-time identity handoff,
+      disappeared-process pruning, and a 2,000-process scan fixture
 - [x] Version plumbing: `build.rs` injects `PROCLENS_VERSION`
 - [x] Release pipeline: binary-only `proclens-vX.Y.Z-linux.tar.gz` with
       userspace install/uninstall scripts
 - [x] Devbox, Makefile shim, Docker E2E with optional corporate CA bundle
 - [x] CI: build, fmt, clippy `-D warnings`, test, cargo-audit, Docker E2E
-- [x] Tests: 93 unit + 19 integration + 11 PTY + 14 Docker E2E assertions
+- [x] Tests: 97 unit + 19 integration + 11 PTY + 14 Docker E2E assertions
 - [x] Benchmark: `capture_snapshot` ~0.08ms (target <20ms)
 - [x] Docs: README, TECHNICAL, TESTING, CODE_QUALITY, SCRIPTS, RELEASE,
       copilot-instructions, update-docs-agent
@@ -114,10 +117,10 @@ bars. No open High, Medium, or unaddressed Low issues remain.
    correctness (`PL-036`–`PL-039`), CPU/priority/ELF/cache correctness
    (`PL-040`–`PL-043`), and explicitly scaled/reasoned visualizations
    (`PL-044`–`PL-047`) are fixed and verified.
-6. **Interactive process picker** — Phases 0–3 (shared TUI, process
-   enumeration/state, picker UI, and picker-based dashboard switching) are
-   complete (2026-12-17). Phases 4–5 remain tracked in
-   `docs/PROCESS_PICKER_PLAN.md`.
+6. **Interactive process picker** — Phases 0–4 (shared TUI, process
+   enumeration/state, picker UI, dashboard switching, and CPU/identity
+   sampling) are complete (2026-12-17). Phase 5 documentation and final
+   verification remain tracked in `docs/PROCESS_PICKER_PLAN.md`.
 7. **Cut the first userspace release** — apply a `release:minor` label (or
    manual dispatch) to produce `proclens-vX.Y.Z-linux.tar.gz` after the
    remediation phases are complete.
