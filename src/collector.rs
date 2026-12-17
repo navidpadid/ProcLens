@@ -565,6 +565,26 @@ fn sample_cpu(
     sample_cpu_at(slot, ticks, start_time_ticks, clk_tck, Instant::now())
 }
 
+fn sample_thread_cpu_at(
+    slot: &mut Option<CpuSample>,
+    ticks: u64,
+    start_time_ticks: u64,
+    clk_tck: u64,
+    now: Instant,
+) -> (u64, bool) {
+    let (value, valid) = sample_cpu_at(slot, ticks, start_time_ticks, clk_tck, now);
+    (value.min(10_000), valid)
+}
+
+fn sample_thread_cpu(
+    slot: &mut Option<CpuSample>,
+    ticks: u64,
+    start_time_ticks: u64,
+    clk_tck: u64,
+) -> (u64, bool) {
+    sample_thread_cpu_at(slot, ticks, start_time_ticks, clk_tck, Instant::now())
+}
+
 fn lifetime_cpu(utime: u64, stime: u64, starttime: u64, clk_tck: u64, uptime: f64) -> u64 {
     let clk_tck = clk_tck.max(1);
     let start_secs = starttime as f64 / clk_tck as f64;
@@ -793,12 +813,14 @@ fn collect_threads(
             None => ("none".to_string(), false),
         };
         let total_ticks = ts.utime.saturating_add(ts.stime);
-        let lifetime =
-            uptime.map(|uptime| lifetime_cpu(ts.utime, ts.stime, ts.starttime, clk_tck, uptime));
+        let lifetime = uptime
+            .map(|uptime| lifetime_cpu(ts.utime, ts.stime, ts.starttime, clk_tck, uptime))
+            .map(|value| value.min(10_000));
         let (cpu_permyriad, cpu_valid, cpu_lifetime_average) = match sampler.as_mut() {
             Some(sampler) => {
                 let mut slot = sampler.thread_cpu.get(&tid_num).copied();
-                let (value, valid) = sample_cpu(&mut slot, total_ticks, ts.starttime, clk_tck);
+                let (value, valid) =
+                    sample_thread_cpu(&mut slot, total_ticks, ts.starttime, clk_tck);
                 if let Some(sample) = slot {
                     sampler.thread_cpu.insert(tid_num, sample);
                 }
@@ -854,9 +876,10 @@ fn collect_threads(
 mod tests {
     use super::{
         capture_snapshot_with_sampler, initialize_socket_rates, lifetime_cpu,
-        network_coverage_reason, rate_per_second, sample_cpu_at, sampled_permyriad, CounterSample,
-        CpuSample, IoSample, IoStats, NetworkBrief, NetworkRateReason, NetworkReadError,
-        NetworkTableError, Sampler, SocketInfo, TrafficSource, View,
+        network_coverage_reason, rate_per_second, sample_cpu_at, sample_thread_cpu_at,
+        sampled_permyriad, CounterSample, CpuSample, IoSample, IoStats, NetworkBrief,
+        NetworkRateReason, NetworkReadError, NetworkTableError, Sampler, SocketInfo, TrafficSource,
+        View,
     };
     use std::fs;
     use std::time::{Duration, Instant};
@@ -1109,6 +1132,17 @@ mod tests {
         let (value, valid) = sample_cpu_at(&mut slot, 300, 11, 100, now + Duration::from_secs(1));
         assert!(valid);
         assert_eq!(value, 5_000);
+    }
+
+    #[test]
+    fn thread_cpu_samples_are_capped_at_one_cpu() {
+        let now = Instant::now();
+        let mut slot =
+            Some(CpuSample { ticks: 0, start_time_ticks: 10, at: now - Duration::from_secs(1) });
+
+        let (value, valid) = sample_thread_cpu_at(&mut slot, 250, 10, 100, now);
+        assert!(valid);
+        assert_eq!(value, 10_000);
     }
 
     #[test]

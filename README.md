@@ -40,7 +40,7 @@
 - **CPU Usage Tracking**: Live CPU percentage per process and thread from tick deltas; one-shot output is labelled as a lifetime average
 - **ELF Section Analysis**: Binary base address and section boundaries
 - **Pure Userspace**: No kernel module — reads directly from `/proc` (status, stat, maps, io, task, fd, net)
-- **Live Dashboard Mode**: No-arg mode samples on a monotonic 1s timer with per-second network/I/O rates, recent trend plots, and switchable Memory, Network, Threads, and I/O sections
+- **Live Dashboard Mode**: No-arg mode samples on a monotonic 1s timer with per-second network/I/O rates, recent trend plots, and switchable Memory, Network, Threads, and I/O sections. Alternate-screen synchronized rendering avoids full-screen flicker, and oversized views scroll with `PgUp`/`PgDn`.
 - **Comprehensive Testing**: Unit tests with Devbox
 - **Code Quality**: `cargo fmt` + `cargo clippy` with CI enforcement
 
@@ -309,7 +309,7 @@ ProcLens/
 - If `/proc/<pid>/io` cannot be read, the I/O section prints `status: unavailable` with the specific reason (unsupported accounting, permissions, missing file, or invalid data) instead of guessing.
 - Thread STATE: R=Running, S=Sleeping, D=Uninterruptible, T=Stopped, t=Traced, Z=Zombie, X=Dead, I=Idle, K=Wakekill, W=Waking, P=Parked, N=Nice
 - KPRIO: Raw kernel priority from `stat`; normal threads commonly show `nice + 20` (nice 0 appears as 20). NICE is the separate nice value (-20 to 19).
-- CPU_AFFINITY: Shows which CPUs the thread can run on. Thread/hotspot CPU bars share a zero-based scale printed as `scale 0..N%`; invalid samples sort last and show `N/A` without a bar.
+- CPU_AFFINITY: Shows which CPUs the thread can run on. Thread/hotspot CPU bars share a zero-based 100% scale; per-thread samples cap at one CPU, tiny nonzero bars keep a one-cell marker, and invalid samples sort last and show `N/A` without a bar. Live frames use synchronized alternate-screen updates and `PgUp`/`PgDn` scrolling when content exceeds the terminal height.
 - Overview sparklines are zero-based, with explicit scale labels and `·` gaps for invalid samples. Their ceilings use the full retained history, so constant nonzero data is not rendered as unlabeled full scale.
 
 ## Code Quality

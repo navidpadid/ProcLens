@@ -8,8 +8,13 @@ use crate::config::{
 use crate::render;
 use crate::util;
 use anyhow::{anyhow, Result};
+use crossterm::cursor::{Hide, Show};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
+use crossterm::execute;
+use crossterm::terminal::{
+    disable_raw_mode, enable_raw_mode, DisableLineWrap, EnableLineWrap, EnterAlternateScreen,
+    LeaveAlternateScreen,
+};
 use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -114,12 +119,17 @@ impl TerminalGuard {
     fn enable() -> io::Result<Self> {
         enable_raw_mode()?;
         fix_raw_output();
+        if let Err(error) = execute!(io::stdout(), EnterAlternateScreen, DisableLineWrap, Hide) {
+            let _ = disable_raw_mode();
+            return Err(error);
+        }
         Ok(Self)
     }
 }
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
+        let _ = execute!(io::stdout(), Show, EnableLineWrap, LeaveAlternateScreen);
         let _ = disable_raw_mode();
     }
 }
@@ -185,50 +195,62 @@ pub fn format_current_time() -> String {
 }
 
 fn print_live_header(snap: &Snapshot, ring: &RingBuffer) {
-    // Only clear screen if stdout is a TTY
-    if crossterm::tty::IsTty::is_tty(&io::stdout()) {
-        print!("\x1b[H\x1b[2J");
-        let _ = io::stdout().flush();
+    if terminal_rows().is_some_and(|rows| rows <= 14) {
+        emitln!(
+            "{}PROC LENS - LIVE VIEW (refresh: 1s){}",
+            color_code(C_GREEN),
+            color_code(C_RESET)
+        );
+        emitln!(
+            "PID: {}  Section: {}  Snapshot: {}/{}",
+            snap.pid,
+            snap.view.name(),
+            ring.len() - ring.browse_offset,
+            ring.len()
+        );
+        emitln!("[1]Mem [2]Net [3]Threads [4]I/O [5]Overview [0]PID [q]uit");
+        if ring.browse_offset > 0 {
+            emitln!("Mode: browsing history (auto-refresh paused)");
+        } else {
+            emitln!("Mode: live follow");
+        }
+        emitln!("---------------------------------------------------------------");
+        return;
     }
-    println!(
+    emitln!(
         "{}===============================================================",
         color_code(C_GREEN)
     );
-    println!("PROC LENS - LIVE VIEW (refresh: 1s)");
-    println!("Snapshot start: {}", snap.captured_at);
-    println!(
+    emitln!("PROC LENS - LIVE VIEW (refresh: 1s)");
+    emitln!("Snapshot start: {}", snap.captured_at);
+    emitln!(
         "==============================================================={}",
         color_code(C_RESET)
     );
-    println!("{}PID:{} {}", color_code(C_YELLOW), color_code(C_RESET), snap.pid);
-    println!(
-        "{}Current section:{} {}",
-        color_code(C_YELLOW),
-        color_code(C_RESET),
-        snap.view.name()
-    );
-    println!(
+    emitln!("{}PID:{} {}", color_code(C_YELLOW), color_code(C_RESET), snap.pid);
+    emitln!("{}Current section:{} {}", color_code(C_YELLOW), color_code(C_RESET), snap.view.name());
+    emitln!(
         "{}Snapshot index:{} {}/{}",
         color_code(C_YELLOW),
         color_code(C_RESET),
         ring.len() - ring.browse_offset,
         ring.len()
     );
-    println!("Sections: [1] Memory  [2] Network  [3] Threads  [4] I/O  [5] Overview");
-    println!("History: [Up/k] older  [Down/j] newer  [f] follow live");
-    println!("Commands: 1/2/3/4/5 switch view, 0 change PID, Ctrl+C exit");
+    emitln!("Sections: [1] Memory  [2] Network  [3] Threads  [4] I/O  [5] Overview");
+    emitln!("History: [Up/k] older  [Down/j] newer  [f] follow live");
+    emitln!("Commands: 1/2/3/4/5 switch view, 0 change PID, Ctrl+C exit");
     if ring.browse_offset > 0 {
-        println!("Mode: browsing history (auto-refresh paused)");
+        emitln!("Mode: browsing history (auto-refresh paused)");
     } else {
-        println!("Mode: live follow");
+        emitln!("Mode: live follow");
     }
-    println!("---------------------------------------------------------------");
+    emitln!("---------------------------------------------------------------");
 }
 
 fn print_live_footer(captured_at: &str) {
-    println!("---------------------------------------------------------------");
-    println!("Snapshot end:   {}", captured_at);
-    println!(
+    emitln!("---------------------------------------------------------------");
+    emitln!("Snapshot end:   {}", captured_at);
+    emitln!(
         "{}==============================================================={}",
         color_code(C_GREEN),
         color_code(C_RESET)
@@ -236,37 +258,113 @@ fn print_live_footer(captured_at: &str) {
 }
 
 fn print_live_error(pid: &str, view: View, error: &str) {
-    if crossterm::tty::IsTty::is_tty(&io::stdout()) {
-        print!("\x1b[H\x1b[2J");
-        let _ = io::stdout().flush();
-    }
-    println!(
+    emitln!(
         "{}===============================================================",
         color_code(C_GREEN)
     );
-    println!("PROC LENS - LIVE VIEW (refresh: 1s)");
-    println!(
+    emitln!("PROC LENS - LIVE VIEW (refresh: 1s)");
+    emitln!(
         "==============================================================={}",
         color_code(C_RESET)
     );
-    println!("PID: {pid}");
-    println!("Current section: {}", view.name());
-    println!("capture error: {}", util::terminal_safe(error));
-    println!("Commands: 1/2/3/4/5 switch view, 0 change PID, Ctrl+C exit");
+    emitln!("PID: {pid}");
+    emitln!("Current section: {}", view.name());
+    emitln!("capture error: {}", util::terminal_safe(error));
+    emitln!("Commands: 1/2/3/4/5 switch view, 0 change PID, Ctrl+C exit");
+}
+
+fn terminal_rows() -> Option<usize> {
+    crossterm::terminal::size().ok().and_then(|(_, rows)| (rows > 0).then_some(rows as usize))
+}
+
+fn draw_frame(content: &str, scroll: &mut usize, page_lines: &mut usize) {
+    let rows = terminal_rows();
+    let lines: Vec<&str> = content.lines().collect();
+    let mut visible = lines.as_slice();
+    let mut status = None;
+
+    if let Some(rows) = rows {
+        *page_lines = rows.saturating_sub(1).max(1);
+        if lines.len() > rows {
+            let capacity = rows.saturating_sub(1);
+            if capacity == 0 {
+                *scroll = 0;
+                visible = &[];
+                status = Some(format!("-- {} lines; terminal is too small --", lines.len()));
+            } else {
+                let max_scroll = lines.len() - capacity;
+                *scroll = (*scroll).min(max_scroll);
+                visible = &lines[*scroll..*scroll + capacity];
+                status = Some(format!(
+                    "-- lines {}-{} of {} | PgUp/PgDn scroll --",
+                    *scroll + 1,
+                    *scroll + capacity,
+                    lines.len()
+                ));
+            }
+        }
+    } else {
+        *scroll = 0;
+    }
+
+    let mut output = String::from("\x1b[?2026h\x1b[H");
+    let mut first = true;
+    for line in visible.iter().copied().chain(status.as_deref()) {
+        if !first {
+            output.push('\n');
+        }
+        first = false;
+        output.push_str(line);
+        output.push_str("\x1b[K");
+    }
+    output.push_str("\x1b[J\x1b[?2026l");
+
+    let mut stdout = io::stdout().lock();
+    let _ = stdout.write_all(output.as_bytes());
+    let _ = stdout.flush();
+}
+
+fn render_live_frame(
+    snap: &Snapshot,
+    ring: &RingBuffer,
+    capture_error: Option<&str>,
+    scroll: &mut usize,
+    page_lines: &mut usize,
+) {
+    let header = crate::frame::capture(|| print_live_header(snap, ring));
+    let body = crate::frame::capture(|| {
+        if let Some(error) = capture_error {
+            emitln!("capture error: {error}");
+        }
+        print_live_snapshot(snap, ring);
+    });
+    let content = format!("{header}{body}");
+    draw_frame(&content, scroll, page_lines);
+}
+
+fn render_live_error(
+    pid: &str,
+    view: View,
+    error: &str,
+    scroll: &mut usize,
+    page_lines: &mut usize,
+) {
+    let content = crate::frame::capture(|| print_live_error(pid, view, error));
+    draw_frame(&content, scroll, page_lines);
 }
 
 fn print_live_snapshot(snap: &Snapshot, ring: &RingBuffer) {
-    println!(
+    emitln!(
         "{}===============================================================",
         color_code(C_CYAN)
     );
-    println!("PROCESS INFORMATION");
-    println!(
+    emitln!("PROCESS INFORMATION");
+    emitln!(
         "==============================================================={}",
         color_code(C_RESET)
     );
     if !snap.basic.cmdline.is_empty() {
-        println!(
+        emitln!(
             "{}Command line:{}   {}",
             color_code(C_YELLOW),
             color_code(C_RESET),
@@ -293,12 +391,12 @@ fn print_live_snapshot(snap: &Snapshot, ring: &RingBuffer) {
             print_live_footer(&snap.capture_finished_at);
         }
         View::Threads => {
-            println!(
+            emitln!(
                 "{}===============================================================",
                 color_code(C_MAGENTA)
             );
-            println!("THREAD INFORMATION");
-            println!(
+            emitln!("THREAD INFORMATION");
+            emitln!(
                 "==============================================================={}",
                 color_code(C_RESET)
             );
@@ -414,12 +512,12 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
     let rd_scale = util::format_compact_size(scales.read_bps, Some("/s"));
     let wr_scale = util::format_compact_size(scales.write_bps, Some("/s"));
 
-    println!("{}TRENDS{}", color_code(C_CYAN), color_code(C_RESET));
+    emitln!("{}TRENDS{}", color_code(C_CYAN), color_code(C_RESET));
     if cpu_vals.is_empty() {
-        println!("  collecting samples...");
-        println!();
+        emitln!("  collecting samples...");
+        emitln!();
     } else {
-        println!(
+        emitln!(
             "{}  CPU%     |{}|  {} (scale 0..{}){}",
             color_code(C_CYAN),
             cpu_plot,
@@ -427,8 +525,8 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
             percent_label(scales.cpu),
             color_code(C_RESET)
         );
-        println!();
-        println!(
+        emitln!();
+        emitln!(
             "{}  RSS      |{}|  {} (scale 0..{}){}",
             color_code(C_CYAN),
             rss_plot,
@@ -436,8 +534,8 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
             rss_scale,
             color_code(C_RESET)
         );
-        println!();
-        println!(
+        emitln!();
+        emitln!(
             "{}  TCP RX/s |{}|  {} (scale 0..{}){}",
             color_code(C_CYAN),
             rx_plot,
@@ -445,8 +543,8 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
             rx_scale,
             color_code(C_RESET)
         );
-        println!();
-        println!(
+        emitln!();
+        emitln!(
             "{}  TCP TX/s |{}|  {} (scale 0..{}){}",
             color_code(C_CYAN),
             tx_plot,
@@ -454,8 +552,8 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
             tx_scale,
             color_code(C_RESET)
         );
-        println!();
-        println!(
+        emitln!();
+        emitln!(
             "{}  RD/s     |{}|  {} (scale 0..{}){}",
             color_code(C_CYAN),
             rd_plot,
@@ -463,8 +561,8 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
             rd_scale,
             color_code(C_RESET)
         );
-        println!();
-        println!(
+        emitln!();
+        emitln!(
             "{}  WR/s     |{}|  {} (scale 0..{}){}",
             color_code(C_CYAN),
             wr_plot,
@@ -472,65 +570,65 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
             wr_scale,
             color_code(C_RESET)
         );
-        println!();
+        emitln!();
     }
 
     // Memory snapshot
-    println!("{}MEMORY SNAPSHOT{}", color_code(C_BLUE), color_code(C_RESET));
-    println!(
+    emitln!("{}MEMORY SNAPSHOT{}", color_code(C_BLUE), color_code(C_RESET));
+    emitln!(
         "{}  RSS (Resident):  {} KB{}",
         color_code(C_YELLOW),
         snap.memory_pressure.rss_kb,
         color_code(C_RESET)
     );
-    println!(
+    emitln!(
         "{}  VSZ (Virtual):   {} KB{}",
         color_code(C_YELLOW),
         snap.memory_pressure.vsz_kb,
         color_code(C_RESET)
     );
-    println!(
+    emitln!(
         "{}  Swap Usage:      {} KB{}",
         color_code(C_YELLOW),
         snap.memory_pressure.swap_kb,
         color_code(C_RESET)
     );
-    println!("  Page Faults:");
-    println!(
+    emitln!("  Page Faults:");
+    emitln!(
         "{}    - Major:       {}{}",
         color_code(C_CYAN),
         snap.memory_pressure.major_faults,
         color_code(C_RESET)
     );
-    println!(
+    emitln!(
         "{}    - Minor:       {}{}",
         color_code(C_CYAN),
         snap.memory_pressure.minor_faults,
         color_code(C_RESET)
     );
-    println!();
+    emitln!();
 
     // Network snapshot
-    println!("{}NETWORK SNAPSHOT{}", color_code(C_GREEN), color_code(C_RESET));
+    emitln!("{}NETWORK SNAPSHOT{}", color_code(C_GREEN), color_code(C_RESET));
     render::print_network_socket_counts(&snap.network_brief);
     let network = &snap.network_brief;
     let tcp_lifetime_available = network.rate_scope
         == crate::collector::NetworkRateScope::TcpLifetime
         && network.tcp_counters_complete;
     if tcp_lifetime_available {
-        println!(
+        emitln!(
             "{}rx_bytes: {} (TCP lifetime){}",
             color_code(C_YELLOW),
             network.rx_bytes,
             color_code(C_RESET)
         );
-        println!(
+        emitln!(
             "{}tx_bytes: {} (TCP lifetime){}",
             color_code(C_YELLOW),
             network.tx_bytes,
             color_code(C_RESET)
         );
-        println!(
+        emitln!(
             "{}tcp_retransmits: {}{}",
             color_code(C_YELLOW),
             network.tcp_retransmits,
@@ -538,42 +636,42 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
         );
     } else {
         let reason = network.rate_reason.label();
-        println!("{}rx_bytes: N/A ({reason}){}", color_code(C_YELLOW), color_code(C_RESET));
-        println!("{}tx_bytes: N/A ({reason}){}", color_code(C_YELLOW), color_code(C_RESET));
-        println!("{}tcp_retransmits: N/A ({reason}){}", color_code(C_YELLOW), color_code(C_RESET));
+        emitln!("{}rx_bytes: N/A ({reason}){}", color_code(C_YELLOW), color_code(C_RESET));
+        emitln!("{}tx_bytes: N/A ({reason}){}", color_code(C_YELLOW), color_code(C_RESET));
+        emitln!("{}tcp_retransmits: N/A ({reason}){}", color_code(C_YELLOW), color_code(C_RESET));
     }
-    println!(
+    emitln!(
         "{}rate_scope: {}{}",
         color_code(C_YELLOW),
         network.rate_scope.label(),
         color_code(C_RESET)
     );
     if network.drops_complete {
-        println!(
+        emitln!(
             "{}drops: {} (complete: true){}",
             color_code(C_YELLOW),
             network.drops,
             color_code(C_RESET)
         );
     } else {
-        println!("{}drops: N/A (complete: false){}", color_code(C_YELLOW), color_code(C_RESET));
+        emitln!("{}drops: N/A (complete: false){}", color_code(C_YELLOW), color_code(C_RESET));
     }
-    println!("  Top talkers:");
+    emitln!("  Top talkers:");
     if snap.network_brief.top_talkers.is_empty() {
-        println!("  none");
+        emitln!("  none");
     } else {
-        println!(
+        emitln!(
             "{}  RANK  FD   PROTO   FAMILY      RX_BYTES   TX_BYTES   TOTAL_BYTES{}",
             color_code(C_CYAN),
             color_code(C_RESET)
         );
-        println!(
+        emitln!(
             "{}  ----  ---  ------  ----------  ---------  ---------  -----------{}",
             color_code(C_CYAN),
             color_code(C_RESET)
         );
         for t in &snap.network_brief.top_talkers {
-            println!(
+            emitln!(
                 "{}  #{:<3}  {:<3}  {:<6}  {:<10}  {:<9}  {:<9}  {:<9}{}",
                 color_code(C_MAGENTA),
                 t.rank,
@@ -587,60 +685,60 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
             );
         }
     }
-    println!();
+    emitln!();
 
     // IO snapshot
-    println!("{}I/O SNAPSHOT{}", color_code(C_GREEN), color_code(C_RESET));
+    emitln!("{}I/O SNAPSHOT{}", color_code(C_GREEN), color_code(C_RESET));
     if !snap.io_stats.available {
-        println!(
+        emitln!(
             "{}status: unavailable ({}){}",
             color_code(C_CYAN),
             render::io_unavailable_reason(snap.io_stats.error.as_ref()),
             color_code(C_RESET)
         );
     } else {
-        println!(
+        emitln!(
             "{}read_bytes: {}{}",
             color_code(C_YELLOW),
             util::format_size_with_unit(snap.io_stats.read_bytes),
             color_code(C_RESET)
         );
-        println!(
+        emitln!(
             "{}write_bytes: {}{}",
             color_code(C_YELLOW),
             util::format_size_with_unit(snap.io_stats.write_bytes),
             color_code(C_RESET)
         );
-        println!("{}syscr: {}{}", color_code(C_YELLOW), snap.io_stats.syscr, color_code(C_RESET));
-        println!("{}syscw: {}{}", color_code(C_YELLOW), snap.io_stats.syscw, color_code(C_RESET));
-        println!(
+        emitln!("{}syscr: {}{}", color_code(C_YELLOW), snap.io_stats.syscr, color_code(C_RESET));
+        emitln!("{}syscw: {}{}", color_code(C_YELLOW), snap.io_stats.syscw, color_code(C_RESET));
+        emitln!(
             "{}io_intensity: {}{}",
             color_code(C_YELLOW),
             util::format_size_with_unit(snap.io_stats.io_intensity),
             color_code(C_RESET)
         );
     }
-    println!();
+    emitln!();
 
     // Thread hotspots
-    println!("{}THREAD HOTSPOTS{}", color_code(C_MAGENTA), color_code(C_RESET));
-    println!("{}Total threads: {}{}", color_code(C_YELLOW), snap.thread_count, color_code(C_RESET));
+    emitln!("{}THREAD HOTSPOTS{}", color_code(C_MAGENTA), color_code(C_RESET));
+    emitln!("{}Total threads: {}{}", color_code(C_YELLOW), snap.thread_count, color_code(C_RESET));
     if snap.threads.is_empty() {
-        println!("  Top threads by CPU: unavailable");
+        emitln!("  Top threads by CPU: unavailable");
     } else {
         // Top 3 by valid CPU, then deterministic TID.
         let mut sorted = snap.threads.clone();
         sort_hotspots(&mut sorted);
         let displayed = &sorted[..sorted.len().min(3)];
         let cpu_ceiling = render::cpu_ceiling_for_threads(displayed);
-        println!("  Top threads by CPU:");
-        println!("  CPU bar scale: 0..{}.{:02}%", cpu_ceiling / 100, cpu_ceiling % 100);
-        println!(
+        emitln!("  Top threads by CPU:");
+        emitln!("  CPU bar scale: 0..{}.{:02}%", cpu_ceiling / 100, cpu_ceiling % 100);
+        emitln!(
             "{}  TID    NAME             CPU(%)   STATE  KPRIO  NICE  CPU_AFFINITY  CPU_BAR{}",
             color_code(C_CYAN),
             color_code(C_RESET)
         );
-        println!(
+        emitln!(
             "{}  -----  ---------------  -------  -----  -----  ----  ----------------  ----------------------{}",
             color_code(C_CYAN),
             color_code(C_RESET)
@@ -653,7 +751,7 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
             let nice = if t.nice_valid { t.nice.to_string() } else { "N/A".to_string() };
             let affinity =
                 if t.affinity_valid { util::terminal_safe(&t.affinity) } else { "N/A".to_string() };
-            println!(
+            emitln!(
                 "{}  {:<5}  {:<15}  {:>7}   {}      {:>5}      {:>4}  {:<16}  {}{}",
                 color_code(C_MAGENTA),
                 t.tid,
@@ -700,7 +798,7 @@ fn collect_overview_series(ring: &RingBuffer) -> OverviewSeries {
 }
 
 fn prompt_for_pid_stdin() -> Result<Option<String>, String> {
-    print!(">> Enter process ID: ");
+    emit!(">> Enter process ID: ");
     let _ = io::stdout().flush();
     let mut line = String::new();
     match io::stdin().read_line(&mut line) {
@@ -710,7 +808,7 @@ fn prompt_for_pid_stdin() -> Result<Option<String>, String> {
     }
     let pid = line.trim();
     if !crossterm::tty::IsTty::is_tty(&io::stdin()) {
-        println!();
+        emitln!();
     }
     if pid.is_empty() {
         Ok(None)
@@ -720,7 +818,7 @@ fn prompt_for_pid_stdin() -> Result<Option<String>, String> {
 }
 
 fn redraw_pid_prompt(line: &str) {
-    print!("\r\x1b[2K>> Enter process ID: {}", util::terminal_safe(line));
+    emit!("\r\x1b[2K>> Enter process ID: {}", util::terminal_safe(line));
     let _ = io::stdout().flush();
 }
 
@@ -737,7 +835,7 @@ fn prompt_for_pid_events() -> Result<Option<String>, String> {
     let mut line = String::new();
     loop {
         if requested_termination_signal().is_some() {
-            println!();
+            emitln!();
             return Ok(None);
         }
         match event::poll(Duration::from_millis(200)) {
@@ -761,7 +859,7 @@ fn prompt_for_pid_events() -> Result<Option<String>, String> {
             KeyCode::Enter => break,
             KeyCode::Char('j' | 'm') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
             KeyCode::Esc => {
-                println!();
+                emitln!();
                 drain_pending_events();
                 return Ok(None);
             }
@@ -769,7 +867,7 @@ fn prompt_for_pid_events() -> Result<Option<String>, String> {
                 line.pop();
             }
             KeyCode::Char('c' | 'C') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                println!();
+                emitln!();
                 drain_pending_events();
                 return Ok(None);
             }
@@ -782,7 +880,7 @@ fn prompt_for_pid_events() -> Result<Option<String>, String> {
         }
         redraw_pid_prompt(&line);
     }
-    println!();
+    emitln!();
     drain_pending_events();
     let pid = line.trim();
     if pid.is_empty() {
@@ -808,8 +906,12 @@ fn capture_once(pid: &str, view: View) -> Result<()> {
         Ok(snap) => {
             ring.push(snap);
             if let Some(current) = ring.get_by_offset(0) {
-                print_live_header(current, &ring);
-                print_live_snapshot(current, &ring);
+                let header = crate::frame::capture(|| print_live_header(current, &ring));
+                let body = crate::frame::capture(|| print_live_snapshot(current, &ring));
+                if crossterm::tty::IsTty::is_tty(&io::stdout()) {
+                    emit!("\x1b[H\x1b[2J");
+                }
+                emit!("{header}{body}");
             }
             Ok(())
         }
@@ -852,6 +954,9 @@ pub fn run_live() -> Result<()> {
     let mut process_start_time: Option<u64> = None;
     let mut last_capture: Option<Instant> = None;
     let mut force_capture = true;
+    let mut content_scroll = 0usize;
+    let mut scroll_page = 1usize;
+    let mut dirty = true;
     let refresh = Duration::from_secs(1);
 
     let result = (|| -> Result<()> {
@@ -868,27 +973,36 @@ pub fn run_live() -> Result<()> {
                             && process_start_time != Some(snap.basic.start_time_ticks)
                         {
                             ring.clear();
+                            content_scroll = 0;
                         }
                         process_start_time = Some(snap.basic.start_time_ticks);
                         ring.push(snap);
                         capture_error = None;
+                        dirty = true;
                     }
-                    Err(error) => capture_error = Some(format!("{error:#}")),
+                    Err(error) => {
+                        capture_error = Some(format!("{error:#}"));
+                        dirty = true;
+                    }
                 }
                 last_capture = Some(Instant::now());
                 force_capture = false;
             }
 
-            if let Some(current) = ring.get_by_offset(ring.browse_offset) {
-                print_live_header(current, &ring);
-                if let Some(error) = &capture_error {
-                    println!("capture error: {error}");
+            if dirty {
+                if let Some(current) = ring.get_by_offset(ring.browse_offset) {
+                    render_live_frame(
+                        current,
+                        &ring,
+                        capture_error.as_deref(),
+                        &mut content_scroll,
+                        &mut scroll_page,
+                    );
+                } else if let Some(error) = &capture_error {
+                    render_live_error(&pid, view, error, &mut content_scroll, &mut scroll_page);
                 }
-                print_live_snapshot(current, &ring);
-            } else if let Some(error) = &capture_error {
-                print_live_error(&pid, view, error);
+                dirty = false;
             }
-            let _ = io::stdout().flush();
 
             let timeout = if ring.browse_offset == 0 {
                 last_capture.map_or(refresh, |last| refresh.saturating_sub(last.elapsed()))
@@ -914,29 +1028,45 @@ pub fn run_live() -> Result<()> {
             };
             let key = match &event {
                 Event::Key(KeyEvent { code, .. }) => *code,
+                Event::Resize(_, _) => {
+                    dirty = true;
+                    continue;
+                }
                 _ => continue,
             };
+            dirty = true;
 
             match key {
+                KeyCode::PageUp => {
+                    content_scroll = content_scroll.saturating_sub(scroll_page);
+                }
+                KeyCode::PageDown => {
+                    content_scroll = content_scroll.saturating_add(scroll_page);
+                }
                 KeyCode::Char('1') => {
                     view = View::Memory;
                     reset_view_history(&mut ring, &mut sampler, &mut force_capture);
+                    content_scroll = 0;
                 }
                 KeyCode::Char('2') => {
                     view = View::Network;
                     reset_view_history(&mut ring, &mut sampler, &mut force_capture);
+                    content_scroll = 0;
                 }
                 KeyCode::Char('3') => {
                     view = View::Threads;
                     reset_view_history(&mut ring, &mut sampler, &mut force_capture);
+                    content_scroll = 0;
                 }
                 KeyCode::Char('4') => {
                     view = View::Io;
                     reset_view_history(&mut ring, &mut sampler, &mut force_capture);
+                    content_scroll = 0;
                 }
                 KeyCode::Char('5') => {
                     view = View::Overview;
                     reset_view_history(&mut ring, &mut sampler, &mut force_capture);
+                    content_scroll = 0;
                 }
                 KeyCode::Char('k') | KeyCode::Up => {
                     if ring.browse_offset + 1 < ring.len() {
@@ -967,6 +1097,7 @@ pub fn run_live() -> Result<()> {
                                 sampler = new_sampler;
                                 process_start_time = Some(snap.basic.start_time_ticks);
                                 ring.clear();
+                                content_scroll = 0;
                                 ring.push(snap);
                                 capture_error = None;
                                 last_capture = Some(Instant::now());
@@ -1105,6 +1236,7 @@ mod tests {
         let ceiling = render::cpu_ceiling_for_threads(&threads);
         assert_eq!(ceiling, 20_000);
         assert_eq!(render::cpu_bar(true, 10_000, ceiling, 10), "[=====     ]");
+        assert_eq!(render::cpu_bar(true, 1, 10_000, 10), "[=         ]");
         assert_eq!(render::cpu_bar(false, u64::MAX, ceiling, 10), "N/A");
     }
 

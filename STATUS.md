@@ -1,6 +1,6 @@
 # ProcLens — Migration Status
 
-Last updated: 2026-12-15
+Last updated: 2026-12-17
 Branch: `rust-userspace-migration`
 
 ## Current State
@@ -63,12 +63,16 @@ bars. No open High, Medium, or unaddressed Low issues remain.
       inference, `KPRIO`/`NICE`, cached static ELF descriptions, safe CLK_TCK
       fallback, valid-first hotspots, explicit per-socket rate reasons, and
       zero-based/full-history/common-scale visualizations
+- [x] Post-Phase 8 live hardening: one-CPU thread sampling cap for stable bar
+      scales, one-cell markers for tiny nonzero CPU bars, buffered synchronized
+      alternate-screen frames without full-screen clears, and terminal-height
+      clipping with `PgUp`/`PgDn` scrolling
 - [x] Version plumbing: `build.rs` injects `PROCLENS_VERSION`
 - [x] Release pipeline: binary-only `proclens-vX.Y.Z-linux.tar.gz` with
       userspace install/uninstall scripts
 - [x] Devbox, Makefile shim, Docker E2E with optional corporate CA bundle
 - [x] CI: build, fmt, clippy `-D warnings`, test, cargo-audit, Docker E2E
-- [x] Tests: 81 unit + 19 integration + 5 PTY + 14 Docker E2E assertions
+- [x] Tests: 82 unit + 19 integration + 6 PTY + 14 Docker E2E assertions
 - [x] Benchmark: `capture_snapshot` ~0.08ms (target <20ms)
 - [x] Docs: README, TECHNICAL, TESTING, CODE_QUALITY, SCRIPTS, RELEASE,
       copilot-instructions, update-docs-agent

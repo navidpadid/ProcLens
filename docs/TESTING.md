@@ -102,8 +102,9 @@ behavior, and `status: unavailable` handling.
 - `live.rs` — hotspot ordering, common-scale bars, full-history scale selection
 - `tests/integration.rs` — end-to-end output anchors via `assert_cmd`, including
   unavailable inventory, `KPRIO`/`NICE`, relative memory sizes, and rate reasons
-- `tests/pty_live.rs` — terminal restore, type-ahead/history behavior, and
-  scaled overview lanes with middle-dot gaps and `NO_COLOR=1`
+- `tests/pty_live.rs` — terminal restore, type-ahead/history behavior,
+  scaled overview lanes with middle-dot gaps, synchronized bounded frames
+  with `PgUp`/`PgDn` viewport support, and `NO_COLOR=1`
 
 ## Repeated and Real-Kernel Checks
 

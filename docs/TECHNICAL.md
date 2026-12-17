@@ -28,7 +28,8 @@ No kernel module is required. No `insmod`/`rmmod`. No kernel headers at build ti
 | `netlink.rs` | Linux `NETLINK_SOCK_DIAG` TCP diagnostics |
 | `elf.rs` | ELF section/program-header layout and exact `.bss` bounds via `goblin` |
 | `render.rs` | Output formatting and section filtering |
-| `live.rs` | Live dashboard with raw terminal mode |
+| `live.rs` | Live dashboard, terminal-sized viewport, and synchronized frame output |
+| `frame.rs` | Buffered frame capture so each live refresh is written atomically |
 | `config.rs` | Proc root and color configuration |
 | `util.rs` | Pure helpers (formatting, calculations) |
 
@@ -140,10 +141,12 @@ raw kernel priority (`KPRIO`), nice value (`NICE`), CPU affinity, and a CPU bar.
 Normal threads commonly have kernel priority `nice + 20`, so nice 0 normally
 shows `KPRIO=20`. Full thread rows stay in deterministic TID order; live
 hotspots sort valid CPU values first by descending CPU, with invalid values
-last. CPU bars use a common zero-based ceiling (100% or the next whole 100%
-for multicore values); invalid rows show `N/A` without a bar.
+last. Per-thread CPU samples are capped at one fully used CPU (100%) to keep
+sampling-boundary jitter from changing the bar scale. CPU bars share a
+zero-based 100% ceiling; nonzero values below one character cell retain a
+one-cell marker, and invalid rows show `N/A` without a bar.
 
-## Live Trends
+## Live Trends and Rendering
 
 Overview sparklines are zero-based and print an explicit ceiling for every
 lane. CPU uses 100% or the next whole 100%; byte/rate lanes use a deterministic
@@ -151,6 +154,15 @@ headroom ceiling (normally the next power of two). Ceilings are computed from
 the full retained history, not only the visible 32 samples. Invalid samples
 remain `·` gaps and never affect the scale. Current values are printed
 separately from their scale labels.
+
+Interactive live output uses the alternate screen, hidden cursor, disabled
+line wrapping, and buffered frames. Redraws happen only after a capture, input,
+or resize. Each redraw is wrapped in a synchronized terminal update
+(`CSI ?2026`), replaces line contents with `EL`/`ED` instead of clearing the
+whole screen, and is written in one operation. Frames larger than the terminal
+are clipped to a stable viewport with a `PgUp`/`PgDn` scrollable status line,
+so tall views never scroll the terminal during refresh. Non-TTY capture remains
+plain, one-shot output.
 
 ## Limitations
 

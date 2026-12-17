@@ -199,6 +199,12 @@ impl PtyChild {
         termios
     }
 
+    fn set_winsize(&self, rows: u16, cols: u16) {
+        let size = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
+        let result = unsafe { libc::ioctl(self.master, libc::TIOCSWINSZ, &size) };
+        assert_eq!(result, 0, "TIOCSWINSZ failed: {}", std::io::Error::last_os_error());
+    }
+
     fn slave_is_raw(&self) -> bool {
         self.slave_termios().c_lflag & libc::ICANON == 0
     }
@@ -306,6 +312,44 @@ fn redirected_live_with_controlling_tty_exits_after_one_snapshot() {
     let output = fs::read_to_string(output_path).unwrap();
     assert_eq!(output.matches("PROC LENS - LIVE VIEW").count(), 1);
     assert!(!output.contains("\u{1b}[H\u{1b}[2J"));
+}
+
+#[test]
+fn interactive_frames_are_synchronized_and_fit_terminal_height() {
+    let proc = fake_proc(&[123]);
+    let mut child = spawn_pty(proc.path(), None);
+    child.set_winsize(12, 80);
+    let mut output = Vec::new();
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
+        output,
+        b"Enter process ID"
+    )));
+    child.send(b"123\n");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
+        output,
+        b"PgUp/PgDn scroll"
+    )));
+    child.send(b"q");
+    let status = child
+        .wait_with_output(&mut output, Duration::from_secs(5))
+        .expect("child did not exit after q");
+    assert!(libc::WIFEXITED(status), "child did not exit normally: {status}");
+    assert_eq!(libc::WEXITSTATUS(status), 0, "stderr/output: {}", String::from_utf8_lossy(&output));
+
+    let start_marker = b"\x1b[?2026h";
+    let end_marker = b"\x1b[?2026l";
+    let start = output
+        .windows(start_marker.len())
+        .rposition(|window| window == start_marker)
+        .expect("missing synchronized-update start");
+    let end = output[start..]
+        .windows(end_marker.len())
+        .position(|window| window == end_marker)
+        .expect("missing synchronized-update end");
+    let frame = &output[start..start + end];
+    let line_count = frame.iter().filter(|&&byte| byte == b'\n').count() + 1;
+    assert!(line_count <= 12, "frame has {line_count} lines: {frame:?}");
+    assert!(!output.windows(4).any(|window| window == b"\x1b[2J"));
 }
 
 #[test]
