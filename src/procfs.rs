@@ -236,6 +236,52 @@ pub fn read_cmdline(pid: &str) -> String {
     }
 }
 
+// ── Process summaries ──
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessSummary {
+    pub pid: u32,
+    pub start_time_ticks: u64,
+    pub name: String,
+    pub cmdline: String,
+    pub rss_kb: u64,
+    pub thread_count: u64,
+}
+
+pub fn read_process_ids() -> std::io::Result<Vec<u32>> {
+    let mut pids = Vec::new();
+    for entry in std::fs::read_dir(proc_root())? {
+        let Ok(entry) = entry else { continue };
+        if !entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else { continue };
+        if name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_digit()) {
+            continue;
+        }
+        if let Ok(pid) = name.parse::<u32>() {
+            pids.push(pid);
+        }
+    }
+    pids.sort_unstable();
+    pids.dedup();
+    Ok(pids)
+}
+
+pub fn read_process_summary(pid: u32) -> Option<ProcessSummary> {
+    let pid_string = pid.to_string();
+    let stat = read_stat(&pid_string).ok()?;
+    let status = read_status(&pid_string).ok()?;
+    Some(ProcessSummary {
+        pid,
+        start_time_ticks: stat.starttime,
+        name: stat.comm,
+        cmdline: read_cmdline(&pid_string),
+        rss_kb: status.vm_rss_kb,
+        thread_count: stat.num_threads,
+    })
+}
+
 // ── Maps ──
 #[derive(Debug, Clone)]
 pub struct MapEntry {
@@ -508,6 +554,44 @@ mod tests {
         assert_eq!(read_cmdline("123"), "café ✓");
         fs::write(dir.path().join("123/cmdline"), b"bad:\xff\0").unwrap();
         assert_eq!(read_cmdline("123"), "bad:\u{fffd}");
+        std::env::remove_var("PROCLENS_PROC_DIR");
+    }
+
+    #[test]
+    fn test_process_ids_are_numeric_directories_sorted() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = setup_fake_proc(&[
+            ("10/status", ""),
+            ("2/status", ""),
+            ("abc/status", ""),
+            ("20", "not a directory"),
+        ]);
+        fs::create_dir(dir.path().join("99")).unwrap();
+        std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
+        assert_eq!(read_process_ids().unwrap(), vec![2, 10, 99]);
+        std::env::remove_var("PROCLENS_PROC_DIR");
+    }
+
+    #[test]
+    fn test_read_process_summary() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let stat = "123 (my proc) S 1 123 123 0 -1 4194304 100 0 5 0 10 20 0 0 20 0 7 0 12345";
+        let dir = setup_fake_proc(&[
+            ("123/stat", stat),
+            ("123/status", "Name:\tmy proc\nVmRSS:\t  1024 kB\n"),
+            ("123/cmdline", "/usr/bin/foo\0--bar\0"),
+            ("999/status", "VmRSS:\t  1 kB\n"),
+        ]);
+        std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
+        let summary = read_process_summary(123).unwrap();
+        assert_eq!(summary.pid, 123);
+        assert_eq!(summary.start_time_ticks, 12345);
+        assert_eq!(summary.name, "my proc");
+        assert_eq!(summary.cmdline, "/usr/bin/foo --bar");
+        assert_eq!(summary.rss_kb, 1024);
+        assert_eq!(summary.thread_count, 7);
+        assert!(read_process_summary(999).is_none());
+        assert!(read_process_summary(404).is_none());
         std::env::remove_var("PROCLENS_PROC_DIR");
     }
 

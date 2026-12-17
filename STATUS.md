@@ -70,12 +70,15 @@ bars. No open High, Medium, or unaddressed Low issues remain.
 - [x] Interactive picker Phase 0: terminal ownership, synchronized frame
       output, clipping, and viewport scrolling are shared in `src/tui.rs`;
       fixed-header/scrollable-body rendering is ready for the picker
+- [x] Interactive picker Phase 1: numeric `/proc` enumeration, validated
+      process summaries, and pure picker state for filtering, sorting,
+      identity-preserving selection, paging, and CPU-ready row data
 - [x] Version plumbing: `build.rs` injects `PROCLENS_VERSION`
 - [x] Release pipeline: binary-only `proclens-vX.Y.Z-linux.tar.gz` with
       userspace install/uninstall scripts
 - [x] Devbox, Makefile shim, Docker E2E with optional corporate CA bundle
 - [x] CI: build, fmt, clippy `-D warnings`, test, cargo-audit, Docker E2E
-- [x] Tests: 82 unit + 19 integration + 6 PTY + 14 Docker E2E assertions
+- [x] Tests: 91 unit + 19 integration + 6 PTY + 14 Docker E2E assertions
 - [x] Benchmark: `capture_snapshot` ~0.08ms (target <20ms)
 - [x] Docs: README, TECHNICAL, TESTING, CODE_QUALITY, SCRIPTS, RELEASE,
       copilot-instructions, update-docs-agent
@@ -105,9 +108,9 @@ bars. No open High, Medium, or unaddressed Low issues remain.
    correctness (`PL-036`–`PL-039`), CPU/priority/ELF/cache correctness
    (`PL-040`–`PL-043`), and explicitly scaled/reasoned visualizations
    (`PL-044`–`PL-047`) are fixed and verified.
-6. **Interactive process picker** — Phase 0 shared TUI extraction is
-   complete (2026-12-17). Phases 1–5 remain tracked in
-   `docs/PROCESS_PICKER_PLAN.md`.
+6. **Interactive process picker** — Phase 0 shared TUI extraction and Phase 1
+   process enumeration/state are complete (2026-12-17). Phases 2–5 remain
+   tracked in `docs/PROCESS_PICKER_PLAN.md`.
 7. **Cut the first userspace release** — apply a `release:minor` label (or
    manual dispatch) to produce `proclens-vX.Y.Z-linux.tar.gz` after the
    remediation phases are complete.
