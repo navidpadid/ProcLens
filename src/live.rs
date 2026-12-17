@@ -798,16 +798,6 @@ fn prompt_for_pid_events() -> Result<Option<String>, String> {
     }
 }
 
-fn new_pid_from_prompt(
-    current_pid: &str,
-    prompt_result: &Result<Option<String>, String>,
-) -> Option<String> {
-    match prompt_result {
-        Ok(Some(new_pid)) if new_pid != current_pid => Some(new_pid.clone()),
-        _ => None,
-    }
-}
-
 fn prompt_for_pid_overlay() -> Result<Option<String>, String> {
     let mut stdout = io::stdout().lock();
     let _ = write!(stdout, "\x1b[H\x1b[J");
@@ -816,12 +806,16 @@ fn prompt_for_pid_overlay() -> Result<Option<String>, String> {
     prompt_for_pid_events()
 }
 
-fn choose_pid_interactively(initial: Option<ProcessIdentity>) -> Result<Option<String>, String> {
+fn choose_pid_interactively(
+    initial: Option<ProcessIdentity>,
+) -> Result<Option<(String, Option<u64>)>, String> {
     loop {
         match process_picker::run_picker(initial).map_err(|error| format!("{error:#}"))? {
-            PickerOutcome::Selected(choice) => return Ok(Some(choice.pid.to_string())),
+            PickerOutcome::Selected(choice) => {
+                return Ok(Some((choice.pid.to_string(), Some(choice.start_time_ticks))))
+            }
             PickerOutcome::ManualPid => match prompt_for_pid_overlay()? {
-                Some(pid) => return Ok(Some(pid)),
+                Some(pid) => return Ok(Some((pid, None))),
                 None if requested_termination_signal().is_some() => return Ok(None),
                 None => continue,
             },
@@ -894,7 +888,7 @@ pub fn run_live() -> Result<()> {
         reraise_termination_signal(signal);
     }
     let mut pid = match chosen_pid {
-        Ok(Some(pid)) => pid,
+        Ok(Some((pid, _start_time))) => pid,
         Ok(None) => return Ok(()),
         Err(error) => return Err(anyhow!(error)),
     };
@@ -1036,33 +1030,57 @@ pub fn run_live() -> Result<()> {
                     force_capture = true;
                 }
                 KeyCode::Char('0') => {
-                    let prompt_result = prompt_for_pid_events();
+                    let current_identity = process_start_time
+                        .and_then(|start| pid.parse::<u32>().ok().map(|pid| (pid, start)));
+                    let selection = choose_pid_interactively(current_identity);
                     if requested_termination_signal().is_some() {
                         break;
                     }
-                    if let Some(new_pid) = new_pid_from_prompt(&pid, &prompt_result) {
-                        let mut new_sampler = Sampler::new();
-                        match capture_snapshot_with_sampler(&new_pid, view, &mut new_sampler) {
-                            Ok(snap) => {
-                                pid = new_pid;
-                                sampler = new_sampler;
-                                process_start_time = Some(snap.basic.start_time_ticks);
-                                ring.clear();
-                                content_scroll = 0;
-                                ring.push(snap);
-                                capture_error = None;
-                                last_capture = Some(Instant::now());
-                                force_capture = false;
+                    match selection {
+                        Ok(Some((new_pid, new_start_time))) => {
+                            let same_pid = new_pid == pid;
+                            let same_identity = new_start_time
+                                .map_or(true, |start| Some(start) == process_start_time);
+                            if same_pid && same_identity {
+                                dirty = true;
+                                continue;
                             }
-                            Err(error) => {
-                                capture_error = Some(format!("failed to switch PID: {error:#}"));
-                                last_capture = Some(Instant::now());
+                            let mut new_sampler = Sampler::new();
+                            match capture_snapshot_with_sampler(&new_pid, view, &mut new_sampler) {
+                                Ok(snap) => {
+                                    if new_start_time.is_some()
+                                        && Some(snap.basic.start_time_ticks) != new_start_time
+                                    {
+                                        capture_error = Some(
+                                            "selected process changed before capture".to_string(),
+                                        );
+                                        last_capture = Some(Instant::now());
+                                    } else {
+                                        pid = new_pid;
+                                        sampler = new_sampler;
+                                        process_start_time = Some(snap.basic.start_time_ticks);
+                                        ring.clear();
+                                        content_scroll = 0;
+                                        ring.push(snap);
+                                        capture_error = None;
+                                        last_capture = Some(Instant::now());
+                                        force_capture = false;
+                                    }
+                                }
+                                Err(error) => {
+                                    capture_error =
+                                        Some(format!("failed to switch PID: {error:#}"));
+                                    last_capture = Some(Instant::now());
+                                }
                             }
                         }
-                    } else if let Err(error) = prompt_result {
-                        capture_error = Some(error);
-                        last_capture = Some(Instant::now());
+                        Ok(None) => {}
+                        Err(error) => {
+                            capture_error = Some(error);
+                            last_capture = Some(Instant::now());
+                        }
                     }
+                    dirty = true;
                 }
                 KeyCode::Esc | KeyCode::Char('q') => break,
                 KeyCode::Char('c') if key_modifiers_ctrl(&event) => break,
@@ -1281,16 +1299,5 @@ mod tests {
         assert_eq!(ring.browse_offset, 0);
         assert!(!force_capture);
         assert!(sampler.has_samples());
-    }
-
-    #[test]
-    fn pid_prompt_only_switches_to_a_different_valid_pid() {
-        assert_eq!(
-            new_pid_from_prompt("123", &Ok(Some("456".to_string()))),
-            Some("456".to_string())
-        );
-        assert_eq!(new_pid_from_prompt("123", &Ok(Some("123".to_string()))), None);
-        assert_eq!(new_pid_from_prompt("123", &Ok(None)), None);
-        assert_eq!(new_pid_from_prompt("123", &Err("invalid PID".to_string())), None);
     }
 }

@@ -1,6 +1,6 @@
 # Interactive Process Picker Plan
 
-Status: in progress; Phases 0–2 complete (2026-12-17).
+Status: in progress; Phases 0–3 complete (2026-12-17).
 
 Baseline: `rust-userspace-migration` at `4ba1f14`
 (`fix: stabilize live rendering and CPU bars`).
@@ -12,7 +12,7 @@ Baseline: `rust-userspace-migration` at `4ba1f14`
 | 0 — Shared TUI extraction | Complete (2026-12-17) | fmt, clippy, 82 unit + 19 integration + 6 PTY, 20 PTY repeats |
 | 1 — Process enumeration and state | Complete (2026-12-17) | fmt, clippy, 91 unit + 19 integration + 6 PTY, 20 PTY repeats |
 | 2 — Picker UI | Complete (2026-12-17) | fmt, clippy, 94 unit + 19 integration + 9 PTY, 20 PTY repeats |
-| 3 — Live integration | Pending | — |
+| 3 — Live integration | Complete (2026-12-17) | fmt, clippy, 93 unit + 19 integration + 11 PTY, 20 PTY repeats |
 | 4 — CPU and identity polish | Pending | — |
 | 5 — Documentation and final verification | Pending | — |
 
@@ -264,6 +264,8 @@ Gate: PTY tests can navigate, filter, resize, and cancel; terminal restores to
 cooked mode and leaves the alternate screen.
 
 ### Phase 3 — Live Integration
+
+Status: complete.
 
 - Make interactive no-argument `proclens` open the picker.
 - Connect selection to the existing dashboard with one terminal session.

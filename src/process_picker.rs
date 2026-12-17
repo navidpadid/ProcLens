@@ -452,19 +452,21 @@ fn handle_key(state: &mut PickerState, editing_filter: &mut bool, key: KeyEvent)
     }
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let alt = key.modifiers.contains(KeyModifiers::ALT);
+    let enter =
+        key.code == KeyCode::Enter || (ctrl && matches!(key.code, KeyCode::Char('j' | 'm')));
     if ctrl && matches!(key.code, KeyCode::Char('c' | 'C')) {
         return PickerAction::Exit(PickerOutcome::Cancelled);
     }
-    if ctrl || alt {
+    if (ctrl && !enter) || alt {
         return PickerAction::None;
     }
 
     if *editing_filter {
+        if enter {
+            *editing_filter = false;
+            return PickerAction::Redraw;
+        }
         return match key.code {
-            KeyCode::Enter => {
-                *editing_filter = false;
-                PickerAction::Redraw
-            }
             KeyCode::Esc => {
                 *editing_filter = false;
                 PickerAction::Redraw
@@ -484,6 +486,13 @@ fn handle_key(state: &mut PickerState, editing_filter: &mut bool, key: KeyEvent)
             }
             _ => PickerAction::None,
         };
+    }
+
+    if enter {
+        return state
+            .selected_row()
+            .map(|row| PickerAction::Exit(PickerOutcome::Selected(ProcessChoice::from(row))))
+            .unwrap_or(PickerAction::None);
     }
 
     match key.code {
@@ -522,10 +531,6 @@ fn handle_key(state: &mut PickerState, editing_filter: &mut bool, key: KeyEvent)
             state.end();
             PickerAction::Redraw
         }
-        KeyCode::Enter => state
-            .selected_row()
-            .map(|row| PickerAction::Exit(PickerOutcome::Selected(ProcessChoice::from(row))))
-            .unwrap_or(PickerAction::None),
         _ => PickerAction::None,
     }
 }
@@ -586,6 +591,21 @@ fn draw_picker(state: &mut PickerState, editing_filter: bool, scan_error: Option
     state.set_page_rows(page_lines);
 }
 
+fn drain_pending_events() {
+    while matches!(event::poll(Duration::from_millis(0)), Ok(true)) {
+        if event::read().is_err() {
+            break;
+        }
+    }
+}
+
+fn exit_picker(outcome: PickerOutcome) -> Result<PickerOutcome> {
+    if outcome != PickerOutcome::ManualPid {
+        drain_pending_events();
+    }
+    Ok(outcome)
+}
+
 pub fn run_picker(initial: Option<ProcessIdentity>) -> Result<PickerOutcome> {
     let mut state = PickerState::new();
     let mut editing_filter = false;
@@ -596,7 +616,7 @@ pub fn run_picker(initial: Option<ProcessIdentity>) -> Result<PickerOutcome> {
 
     loop {
         if crate::live::requested_termination_signal().is_some() {
-            return Ok(PickerOutcome::Cancelled);
+            return exit_picker(PickerOutcome::Cancelled);
         }
         if last_refresh.elapsed() >= REFRESH_INTERVAL {
             scan_error = refresh_processes(&mut state, initial, &mut first_refresh);
@@ -629,7 +649,7 @@ pub fn run_picker(initial: Option<ProcessIdentity>) -> Result<PickerOutcome> {
                     last_refresh = Instant::now();
                     dirty = true;
                 }
-                PickerAction::Exit(outcome) => return Ok(outcome),
+                PickerAction::Exit(outcome) => return exit_picker(outcome),
             },
             Event::Resize(_, _) => dirty = true,
             _ => {}

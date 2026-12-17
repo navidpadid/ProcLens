@@ -405,7 +405,7 @@ fn termination_signals_restore_terminal() {
 }
 
 #[test]
-fn pid_prompt_consumes_typeahead_without_replaying_commands() {
+fn picker_consumes_typeahead_without_replaying_commands() {
     let proc = fake_proc(&[123, 456]);
     let mut child = spawn_pty(proc.path(), None);
     let mut output = Vec::new();
@@ -416,10 +416,13 @@ fn pid_prompt_consumes_typeahead_without_replaying_commands() {
     child.send(b"\r");
     assert!(child
         .pump_until(&mut output, Duration::from_secs(5), |output| contains(output, b"PID: 123")));
+    let picker_start = output.len();
     child.send(b"0456\n3");
-    assert!(child
-        .pump_until(&mut output, Duration::from_secs(5), |output| contains(output, b"PID: 456")));
-    assert!(!contains(&output, b"Current section: Threads"));
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
+        &output[picker_start..],
+        b"PROC LENS - LIVE VIEW"
+    )));
+    assert!(!contains(&output[picker_start..], b"Current section: Threads"));
     child.send(b"q");
     let status = child
         .wait_with_output(&mut output, Duration::from_secs(5))
@@ -429,7 +432,7 @@ fn pid_prompt_consumes_typeahead_without_replaying_commands() {
 }
 
 #[test]
-fn cancelled_pid_prompt_preserves_history() {
+fn cancelled_picker_preserves_history() {
     let proc = fake_proc(&[123]);
     let mut child = spawn_pty(proc.path(), None);
     let mut output = Vec::new();
@@ -443,21 +446,93 @@ fn cancelled_pid_prompt_preserves_history() {
         b"Snapshot index: 2/2"
     )));
 
-    let prompt_start = output.len();
-    child.send(b"0\n");
+    let picker_start = output.len();
+    child.send(b"0");
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
-        &output[prompt_start..],
-        b"Enter process ID"
+        &output[picker_start..],
+        b"PROC LENS - SELECT PROCESS"
     )));
-    let after_prompt = output.len();
+    let after_picker = output.len();
+    child.send(b"q");
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
-        let tail = &output[after_prompt..];
+        let tail = &output[after_picker..];
         (contains(tail, b"Snapshot index: 2/2") || contains(tail, b"Snapshot index: 3/3"))
             && contains(tail, b"PID: 123")
     }));
-    assert!(!contains(&output[after_prompt..], b"Snapshot index: 1/1"));
-    assert!(contains(&output[after_prompt..], b"PID: 123"));
+    assert!(!contains(&output[after_picker..], b"Snapshot index: 1/1"));
+    assert!(contains(&output[after_picker..], b"PID: 123"));
 
+    child.send(b"q");
+    let status = child
+        .wait_with_output(&mut output, Duration::from_secs(5))
+        .expect("child did not exit after q");
+    assert!(libc::WIFEXITED(status), "child did not exit normally: {status}");
+    assert_eq!(libc::WEXITSTATUS(status), 0);
+}
+
+#[test]
+fn picker_switches_process_and_resets_history() {
+    let proc = fake_proc(&[123, 456]);
+    let mut child = spawn_pty(proc.path(), None);
+    let mut output = Vec::new();
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
+        output,
+        b"PROC LENS - SELECT PROCESS"
+    )));
+    child.send(b"\r");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
+        output,
+        b"Snapshot index: 2/2"
+    )));
+
+    let switch_start = output.len();
+    child.send(b"0");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
+        &output[switch_start..],
+        b"PROC LENS - SELECT PROCESS"
+    )));
+    child.send(b"j\r");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
+        let tail = &output[switch_start..];
+        contains(tail, b"PID: 456") && contains(tail, b"Snapshot index: 1/1")
+    }));
+    child.send(b"q");
+    let status = child
+        .wait_with_output(&mut output, Duration::from_secs(5))
+        .expect("child did not exit after q");
+    assert!(libc::WIFEXITED(status), "child did not exit normally: {status}");
+    assert_eq!(libc::WEXITSTATUS(status), 0);
+}
+
+#[test]
+fn picker_manual_pid_entry_switches_process() {
+    let proc = fake_proc(&[123, 456]);
+    let mut child = spawn_pty(proc.path(), None);
+    let mut output = Vec::new();
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
+        output,
+        b"PROC LENS - SELECT PROCESS"
+    )));
+    child.send(b"\r");
+    assert!(child
+        .pump_until(&mut output, Duration::from_secs(5), |output| contains(output, b"PID: 123")));
+
+    let switch_start = output.len();
+    child.send(b"0");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
+        &output[switch_start..],
+        b"PROC LENS - SELECT PROCESS"
+    )));
+    child.send(b"m");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
+        &output[switch_start..],
+        b"Enter process ID"
+    )));
+    child.send(b"456\n");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
+        &output[switch_start..],
+        b"PID: 456"
+    )));
     child.send(b"q");
     let status = child
         .wait_with_output(&mut output, Duration::from_secs(5))
