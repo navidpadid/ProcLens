@@ -17,6 +17,7 @@
 
 - [Features](#features)
 - [Quick Start](#quick-start)
+- [Interactive Process Picker](#interactive-process-picker)
 - [Release Binaries](#release-binaries)
 - [Makefile Targets](#makefile-targets)
 - [Testing](#testing)
@@ -41,6 +42,7 @@
 - **ELF Section Analysis**: Binary base address and section boundaries
 - **Pure Userspace**: No kernel module — reads directly from `/proc` (status, stat, maps, io, task, fd, net)
 - **Live Dashboard Mode**: No-arg mode samples on a monotonic 1s timer with per-second network/I/O rates, recent trend plots, and switchable Memory, Network, Threads, and I/O sections. Alternate-screen synchronized rendering avoids full-screen flicker, and oversized views scroll with `PgUp`/`PgDn`.
+- **Interactive Process Picker**: Choose a process from a live, sortable/filterable procfs list instead of typing a PID; CPU rates appear after two samples and PID reuse is guarded by process start time.
 - **Comprehensive Testing**: Unit tests with Devbox
 - **Code Quality**: `cargo fmt` + `cargo clippy` with CI enforcement
 
@@ -140,6 +142,43 @@ sudo make uninstall
 sudo rm /usr/local/bin/proclens
 ```
 
+
+## Interactive Process Picker
+
+Running `proclens` without a PID in an interactive terminal opens the process
+picker. `proclens <PID>` remains the one-shot interface, and redirected/non-TTY
+no-argument use keeps the original manual PID prompt.
+
+```text
+PROC LENS - SELECT PROCESS
+Filter: [________________________]  Sort: CPU
+  PID   CPU%        RSS  THREADS  COMMAND
+> 1234   12.34      1 MB       8  /usr/bin/example --flag
+
+Up/Down move  PgUp/PgDn page  / filter  s sort  m manual  Enter select  q/Esc cancel
+```
+
+The picker refreshes once per second. The first CPU sample is `N/A`; later
+samples use the same tick-delta formula as live process/thread CPU. Rows are
+identified by `(pid, start_time_ticks)`, so a recycled PID cannot silently
+attach the dashboard to a different process. Unreadable or vanished procfs
+entries are skipped and counted instead of failing the whole list; `hidepid`
+and permissions determine which processes are visible.
+
+| Key | Action |
+|-----|--------|
+| `Up`/`Down`, `j`/`k` | Move selection |
+| `PgUp`/`PgDn`, `Home`/`End` | Page or jump through the process list |
+| `/` | Filter by PID, name, or command line |
+| `s` | Cycle CPU, RSS, PID, and name sorting |
+| `r` | Refresh immediately |
+| `Enter` | Open the selected process in the live dashboard |
+| `m` | Use the manual PID prompt |
+| `Esc`, `q` | Cancel; inside the dashboard, `0` opens the picker first |
+
+From the live dashboard, `0` reopens the picker with the current process
+preselected. Selecting a different process resets the sampler, history, and
+network baselines; cancelling returns to the current dashboard unchanged.
 
 ## Release Binaries
 

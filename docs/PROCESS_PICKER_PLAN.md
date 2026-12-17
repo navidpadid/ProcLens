@@ -1,6 +1,6 @@
 # Interactive Process Picker Plan
 
-Status: in progress; Phases 0–4 complete (2026-12-17).
+Status: complete; Phases 0–5 complete (2026-12-17).
 
 Baseline: `rust-userspace-migration` at `4ba1f14`
 (`fix: stabilize live rendering and CPU bars`).
@@ -14,7 +14,7 @@ Baseline: `rust-userspace-migration` at `4ba1f14`
 | 2 — Picker UI | Complete (2026-12-17) | fmt, clippy, 94 unit + 19 integration + 9 PTY, 20 PTY repeats |
 | 3 — Live integration | Complete (2026-12-17) | fmt, clippy, 93 unit + 19 integration + 11 PTY, 20 PTY repeats |
 | 4 — CPU and identity polish | Complete (2026-12-17) | fmt, clippy, 97 unit + 19 integration + 11 PTY, 20 PTY repeats, 2,000-process scan |
-| 5 — Documentation and final verification | Pending | — |
+| 5 — Documentation and final verification | Complete (2026-12-17) | fmt, clippy, stable/release/Rust 1.75 tests (97 unit + 19 integration + 11 PTY), 20 integration/PTY repeats, real-kernel PTY, 14 Docker E2E assertions, audit, benchmark |
 
 ## Goal
 
@@ -291,6 +291,10 @@ Gate: CPU is `N/A` on the first sample, valid afterward, stable across refreshes
 and never fabricated for vanished processes.
 
 ### Phase 5 — Documentation and Final Verification
+
+Status: complete. Stable, release, and Rust 1.75 suites pass; 20 repeated
+integration/PTY runs, real-kernel picker handoff/switch/cancel checks, Docker
+E2E, fmt, clippy, audit, and benchmark also pass.
 
 - Update `README.md`, `docs/TECHNICAL.md`, `docs/TESTING.md`, and `STATUS.md`.
 - Document picker keys, non-TTY behavior, permissions, and identity handling.

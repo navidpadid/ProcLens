@@ -16,8 +16,10 @@ Tests pure helpers and procfs parsing with fake `/proc` fixtures via `PROCLENS_P
 # One-shot with current shell
 ./target/release/proclens $$
 
-# Live dashboard
+# Interactive picker -> live dashboard
 ./target/release/proclens
+
+# Picker shortcuts: / filter, s sort, r refresh, m manual PID, Enter select
 
 # With fake proc for deterministic testing
 PROCLENS_PROC_DIR=/tmp/fake_proc ./target/release/proclens 123
@@ -89,22 +91,28 @@ behavior, and `status: unavailable` handling.
 
 - `util.rs` — CPU/scale ceilings, zero-based sparklines with explicit ceilings,
   saturating region visualization, exact bytes/percentages, formatting helpers
-- `procfs.rs` — status/stat/io/maps parsing, strict truncation rejection, and
-  `clk_tck` fallback normalization
+- `procfs.rs` — status/stat/io/maps parsing, strict truncation rejection,
+  numeric process enumeration, process summaries, and `clk_tck` fallback
+  normalization
 - `net.rs` — socket inode mapping, FD/table coverage, duplicate FD accounting,
   destination/local route selection, address parsing, protocol counts
 - `netlink.rs` — `tcp_info` parsing, family-scoped completeness, and
   `NLM_F_DUMP_INTR` rejection
 - `elf.rs` — synthetic ELF `.bss` extraction, PIE load bias, static-description
   caching, relocation from cached data, and identity invalidation
-- `collector.rs` — validity-aware CPU/IO/network/per-socket rates, counter resets,
-  membership changes, coverage reasons, and ELF cache lifecycle
+- `collector.rs` — reusable per-ID CPU sampling, validity-aware
+  CPU/IO/network/per-socket rates, counter resets, membership changes,
+  coverage reasons, and ELF cache lifecycle
+- `process_picker.rs` — filter/sort/selection reconciliation, start-time
+  identity, CPU refresh/pruning, narrow rendering, input handling, and a
+  2,000-process stress fixture
 - `live.rs` — hotspot ordering, common-scale bars, full-history scale selection
 - `tests/integration.rs` — end-to-end output anchors via `assert_cmd`, including
   unavailable inventory, `KPRIO`/`NICE`, relative memory sizes, and rate reasons
-- `tests/pty_live.rs` — terminal restore, type-ahead/history behavior,
-  scaled overview lanes with middle-dot gaps, synchronized bounded frames
-  with `PgUp`/`PgDn` viewport support, and `NO_COLOR=1`
+- `tests/pty_live.rs` — picker navigation/filter/selection/manual fallback,
+  picker cancellation and `0` switching, terminal restore, type-ahead/history
+  behavior, scaled overview lanes with middle-dot gaps, synchronized bounded
+  frames with resize and `PgUp`/`PgDn` viewport support, and `NO_COLOR=1`
 
 ## Repeated and Real-Kernel Checks
 
@@ -129,4 +137,7 @@ CPU load, and a TCP traffic generator. Compare TCP counters/backlog with
 network-namespace setups compare `net_devices` with `ip route get <remote>`.
 Verify repeated live captures do not reread the executable, exec/ASLR changes
 refresh the layout, constant RSS keeps an explicit non-full scale, and invalid
-rates/hotspots explain their reason with `N/A` last.
+rates/hotspots explain their reason with `N/A` last. For the picker, compare
+the visible list against `ps -e -o pid,comm,args`, confirm the first CPU value
+is `N/A` and later samples are plausible, check short-lived and permission-
+limited processes, and exercise `0` switching plus cancellation.

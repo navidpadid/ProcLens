@@ -22,13 +22,15 @@ No kernel module is required. No `insmod`/`rmmod`. No kernel headers at build ti
 | Module | Purpose |
 |--------|---------|
 | `main.rs` | CLI entry, arg parsing via `clap` |
-| `collector.rs` | Snapshot assembly from all sources |
+| `collector.rs` | Snapshot assembly and reusable per-ID CPU tick sampling |
 | `procfs.rs` | `/proc` filesystem readers |
 | `net.rs` | Socket inode mapping, `/proc/net` parsing, route lookup, and metric separation |
 | `netlink.rs` | Linux `NETLINK_SOCK_DIAG` TCP diagnostics |
 | `elf.rs` | ELF section/program-header layout and exact `.bss` bounds via `goblin` |
 | `render.rs` | Output formatting and section filtering |
-| `live.rs` | Live dashboard, terminal-sized viewport, and synchronized frame output |
+| `live.rs` | Live dashboard, picker handoff, terminal-sized viewport, and synchronized frame output |
+| `process_picker.rs` | Interactive process list, filtering/sorting/selection state, CPU refresh, and handoff |
+| `tui.rs` | Shared alternate-screen terminal ownership and fixed-header/body frame rendering |
 | `frame.rs` | Buffered frame capture so each live refresh is written atomically |
 | `config.rs` | Proc root and color configuration |
 | `util.rs` | Pure helpers (formatting, calculations) |
@@ -80,6 +82,28 @@ canonical kernel newline escape (`\012`), preserving literal backslashes,
 literal `\012` names, tabs, and trailing carriage returns. A failed
 `sysconf(_SC_CLK_TCK)` uses the documented Linux USER_HZ fallback of 100
 instead of casting `-1` to a large unsigned value.
+
+## Interactive Process Picker
+
+With no PID argument and both stdin/stdout attached to a terminal, ProcLens
+enters the picker before the live dashboard. Numeric `/proc` directories are
+enumerated through `PROCLENS_PROC_DIR` when set; each summary combines `stat`,
+`status`, and `cmdline`. Non-directory/non-numeric entries, per-process races,
+and unreadable records are skipped without aborting the scan. Display text is
+escaped before it reaches the terminal.
+
+Picker rows are keyed by `(pid, start_time_ticks)`. Selection follows that
+identity across refreshes, filtering, sorting, and PID reuse; disappearing rows
+choose the nearest surviving position. The handoff to the dashboard rechecks
+the start time, and `0` can return to the picker with the current identity
+preselected. Cancellation leaves the existing dashboard, sampler, history,
+and network baselines untouched.
+
+CPU columns use `CpuTracker`, a reusable per-ID tick sampler shared with the
+collector's sampling primitives. The first sample is explicitly `N/A`; later
+samples divide the tick delta by the monotonic elapsed interval and procfs
+clock ticks. Disappeared IDs are pruned. Filtering, sorting, and selection
+reconciliation are pure state operations covered without a terminal.
 
 ## I/O Stats
 
@@ -161,8 +185,10 @@ or resize. Each redraw is wrapped in a synchronized terminal update
 (`CSI ?2026`), replaces line contents with `EL`/`ED` instead of clearing the
 whole screen, and is written in one operation. Frames larger than the terminal
 are clipped to a stable viewport with a `PgUp`/`PgDn` scrollable status line,
-so tall views never scroll the terminal during refresh. Non-TTY capture remains
-plain, one-shot output.
+so tall views never scroll the terminal during refresh. The picker uses the
+same terminal session and frame writer, with a fixed header/filter/help area
+and an independently scrollable process body. Non-TTY capture remains plain,
+one-shot output.
 
 ## Limitations
 

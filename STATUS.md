@@ -82,6 +82,10 @@ bars. No open High, Medium, or unaddressed Low issues remain.
 - [x] Interactive picker Phase 4: reusable per-process CPU sampling with
       first-sample `N/A`, CPU sorting/rates, start-time identity handoff,
       disappeared-process pruning, and a 2,000-process scan fixture
+- [x] Interactive picker Phase 5: README, technical/testing guides, and
+      status document keys, non-TTY/permission behavior, and process-identity
+      handling; stable/release/Rust 1.75, real-kernel, repeated PTY, Docker
+      E2E, audit, and benchmark final verification passed
 - [x] Version plumbing: `build.rs` injects `PROCLENS_VERSION`
 - [x] Release pipeline: binary-only `proclens-vX.Y.Z-linux.tar.gz` with
       userspace install/uninstall scripts
@@ -117,10 +121,12 @@ bars. No open High, Medium, or unaddressed Low issues remain.
    correctness (`PL-036`–`PL-039`), CPU/priority/ELF/cache correctness
    (`PL-040`–`PL-043`), and explicitly scaled/reasoned visualizations
    (`PL-044`–`PL-047`) are fixed and verified.
-6. **Interactive process picker** — Phases 0–4 (shared TUI, process
-   enumeration/state, picker UI, dashboard switching, and CPU/identity
-   sampling) are complete (2026-12-17). Phase 5 documentation and final
-   verification remain tracked in `docs/PROCESS_PICKER_PLAN.md`.
+6. **Interactive process picker — complete (2026-12-17)** — shared TUI,
+   process enumeration/state, picker UI, dashboard switching, CPU/identity
+   sampling, documentation, and final verification are complete. Stable,
+   release, and Rust 1.75 suites pass (97 unit + 19 integration + 11 PTY),
+   with 20 integration/PTY repeats, real-kernel PTY checks, and 14 Docker
+   E2E assertions. Details are in `docs/PROCESS_PICKER_PLAN.md`.
 7. **Cut the first userspace release** — apply a `release:minor` label (or
    manual dispatch) to produce `proclens-vX.Y.Z-linux.tar.gz` after the
    remediation phases are complete.
