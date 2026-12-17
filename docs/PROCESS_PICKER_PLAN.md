@@ -1,6 +1,6 @@
 # Interactive Process Picker Plan
 
-Status: in progress; Phases 0–1 complete (2026-12-17).
+Status: in progress; Phases 0–2 complete (2026-12-17).
 
 Baseline: `rust-userspace-migration` at `4ba1f14`
 (`fix: stabilize live rendering and CPU bars`).
@@ -11,7 +11,7 @@ Baseline: `rust-userspace-migration` at `4ba1f14`
 |-------|--------|----------|
 | 0 — Shared TUI extraction | Complete (2026-12-17) | fmt, clippy, 82 unit + 19 integration + 6 PTY, 20 PTY repeats |
 | 1 — Process enumeration and state | Complete (2026-12-17) | fmt, clippy, 91 unit + 19 integration + 6 PTY, 20 PTY repeats |
-| 2 — Picker UI | Pending | — |
+| 2 — Picker UI | Complete (2026-12-17) | fmt, clippy, 94 unit + 19 integration + 9 PTY, 20 PTY repeats |
 | 3 — Live integration | Pending | — |
 | 4 — CPU and identity polish | Pending | — |
 | 5 — Documentation and final verification | Pending | — |
@@ -249,6 +249,10 @@ Status: complete.
 Gate: picker state tests pass without a terminal; existing tests remain green.
 
 ### Phase 2 — Picker UI
+
+Status: complete. No-argument picker entry and manual fallback were wired
+early so the UI could be exercised through PTY tests; Phase 3 still owns
+picker-based `0` switching and identity handoff.
 
 - Implement picker rendering with PID, RSS, threads, and command columns.
 - Add filter mode, sort controls, selection highlighting, fixed header, and

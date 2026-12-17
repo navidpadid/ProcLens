@@ -41,8 +41,14 @@ impl Drop for TerminalGuard {
     }
 }
 
+pub(crate) fn terminal_size() -> Option<(usize, usize)> {
+    crossterm::terminal::size()
+        .ok()
+        .and_then(|(cols, rows)| (rows > 0 && cols > 0).then_some((rows as usize, cols as usize)))
+}
+
 pub(crate) fn terminal_rows() -> Option<usize> {
-    crossterm::terminal::size().ok().and_then(|(_, rows)| (rows > 0).then_some(rows as usize))
+    terminal_size().map(|(rows, _)| rows)
 }
 
 fn write_frame<'a>(lines: impl IntoIterator<Item = &'a str>, status: Option<&'a str>) {

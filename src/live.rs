@@ -5,6 +5,7 @@ use crate::config::{
     color_code, C_BLUE, C_CYAN, C_GREEN, C_MAGENTA, C_RESET, C_YELLOW, MAX_SNAPSHOTS,
     OVERVIEW_PLOT_WIDTH,
 };
+use crate::process_picker::{self, PickerOutcome, ProcessIdentity};
 use crate::render;
 use crate::tui::{self, TerminalGuard};
 use crate::util;
@@ -56,7 +57,7 @@ impl Drop for SignalGuard {
     }
 }
 
-fn requested_termination_signal() -> Option<libc::c_int> {
+pub(crate) fn requested_termination_signal() -> Option<libc::c_int> {
     match TERMINATION_SIGNAL.load(Ordering::SeqCst) {
         0 => None,
         signal => Some(signal),
@@ -807,6 +808,28 @@ fn new_pid_from_prompt(
     }
 }
 
+fn prompt_for_pid_overlay() -> Result<Option<String>, String> {
+    let mut stdout = io::stdout().lock();
+    let _ = write!(stdout, "\x1b[H\x1b[J");
+    let _ = stdout.flush();
+    drop(stdout);
+    prompt_for_pid_events()
+}
+
+fn choose_pid_interactively(initial: Option<ProcessIdentity>) -> Result<Option<String>, String> {
+    loop {
+        match process_picker::run_picker(initial).map_err(|error| format!("{error:#}"))? {
+            PickerOutcome::Selected(choice) => return Ok(Some(choice.pid.to_string())),
+            PickerOutcome::ManualPid => match prompt_for_pid_overlay()? {
+                Some(pid) => return Ok(Some(pid)),
+                None if requested_termination_signal().is_some() => return Ok(None),
+                None => continue,
+            },
+            PickerOutcome::Cancelled => return Ok(None),
+        }
+    }
+}
+
 fn capture_once(pid: &str, view: View) -> Result<()> {
     let mut ring = RingBuffer::new();
     match capture_snapshot(pid, view) {
@@ -830,21 +853,20 @@ pub fn run_live() -> Result<()> {
     let stdin_is_tty = crossterm::tty::IsTty::is_tty(&io::stdin());
     let stdout_is_tty = crossterm::tty::IsTty::is_tty(&io::stdout());
     let interactive = should_use_interactive(stdin_is_tty, stdout_is_tty);
-
-    let mut pid = match prompt_for_pid_stdin() {
-        Ok(Some(pid)) => pid,
-        Ok(None) => {
-            if !stdin_is_tty {
-                return Err(anyhow!("no PID provided"));
-            }
-            eprintln!("invalid input");
-            return Ok(());
-        }
-        Err(error) => return Err(anyhow!(error)),
-    };
     let mut view = View::Overview;
 
     if !interactive {
+        let pid = match prompt_for_pid_stdin() {
+            Ok(Some(pid)) => pid,
+            Ok(None) => {
+                if !stdin_is_tty {
+                    return Err(anyhow!("no PID provided"));
+                }
+                eprintln!("invalid input");
+                return Ok(());
+            }
+            Err(error) => return Err(anyhow!(error)),
+        };
         return capture_once(&pid, view);
     }
 
@@ -852,7 +874,29 @@ pub fn run_live() -> Result<()> {
     let signal_guard = SignalGuard::install();
     let terminal = match TerminalGuard::enable() {
         Ok(guard) => guard,
-        Err(_) => return capture_once(&pid, view),
+        Err(_) => {
+            let pid = match prompt_for_pid_stdin() {
+                Ok(Some(pid)) => pid,
+                Ok(None) => {
+                    eprintln!("invalid input");
+                    return Ok(());
+                }
+                Err(error) => return Err(anyhow!(error)),
+            };
+            return capture_once(&pid, view);
+        }
+    };
+
+    let chosen_pid = choose_pid_interactively(None);
+    if let Some(signal) = requested_termination_signal() {
+        drop(terminal);
+        drop(signal_guard);
+        reraise_termination_signal(signal);
+    }
+    let mut pid = match chosen_pid {
+        Ok(Some(pid)) => pid,
+        Ok(None) => return Ok(()),
+        Err(error) => return Err(anyhow!(error)),
     };
 
     let mut ring = RingBuffer::new();

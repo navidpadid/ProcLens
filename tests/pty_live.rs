@@ -322,9 +322,9 @@ fn interactive_frames_are_synchronized_and_fit_terminal_height() {
     let mut output = Vec::new();
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
         output,
-        b"Enter process ID"
+        b"PROC LENS - SELECT PROCESS"
     )));
-    child.send(b"123\n");
+    child.send(b"\r");
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
         output,
         b"PgUp/PgDn scroll"
@@ -359,9 +359,9 @@ fn overview_first_frame_has_scaled_lanes_and_gaps() {
     let mut output = Vec::new();
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
         output,
-        b"Enter process ID"
+        b"PROC LENS - SELECT PROCESS"
     )));
-    child.send(b"123\n");
+    child.send(b"\r");
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
         contains(output, b"CPU bar scale: 0..100.00%")
             && contains(output, b"TCP RX/s")
@@ -386,9 +386,9 @@ fn termination_signals_restore_terminal() {
         let mut output = Vec::new();
         assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
             output,
-            b"Enter process ID"
+            b"PROC LENS - SELECT PROCESS"
         )));
-        child.send(b"123\n");
+        child.send(b"\r");
         assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
             output,
             b"Mode: live follow"
@@ -411,9 +411,9 @@ fn pid_prompt_consumes_typeahead_without_replaying_commands() {
     let mut output = Vec::new();
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
         output,
-        b"Enter process ID"
+        b"PROC LENS - SELECT PROCESS"
     )));
-    child.send(b"123\n");
+    child.send(b"\r");
     assert!(child
         .pump_until(&mut output, Duration::from_secs(5), |output| contains(output, b"PID: 123")));
     child.send(b"0456\n3");
@@ -435,9 +435,9 @@ fn cancelled_pid_prompt_preserves_history() {
     let mut output = Vec::new();
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
         output,
-        b"Enter process ID"
+        b"PROC LENS - SELECT PROCESS"
     )));
-    child.send(b"123\n");
+    child.send(b"\r");
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
         output,
         b"Snapshot index: 2/2"
@@ -464,4 +464,93 @@ fn cancelled_pid_prompt_preserves_history() {
         .expect("child did not exit after q");
     assert!(libc::WIFEXITED(status), "child did not exit normally: {status}");
     assert_eq!(libc::WEXITSTATUS(status), 0);
+}
+
+#[test]
+fn picker_navigates_filters_and_opens_selected_process() {
+    let proc = fake_proc(&[123, 456]);
+    let mut child = spawn_pty(proc.path(), None);
+    let mut output = Vec::new();
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
+        output,
+        b"PROC LENS - SELECT PROCESS"
+    )));
+    child.send(b"j");
+    assert!(child
+        .pump_until(&mut output, Duration::from_secs(5), |output| contains(output, b">    456")));
+
+    let filter_start = output.len();
+    child.send(b"/456\r");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
+        &output[filter_start..],
+        b"Filter: [456]"
+    )));
+    child.send(b"\r");
+    assert!(child
+        .pump_until(&mut output, Duration::from_secs(5), |output| contains(output, b"PID: 456")));
+    child.send(b"q");
+    let status = child
+        .wait_with_output(&mut output, Duration::from_secs(5))
+        .expect("child did not exit after q");
+    assert!(libc::WIFEXITED(status), "child did not exit normally: {status}");
+    assert_eq!(libc::WEXITSTATUS(status), 0);
+}
+
+#[test]
+fn picker_cancel_restores_terminal() {
+    let proc = fake_proc(&[123]);
+    let mut child = spawn_pty(proc.path(), None);
+    let mut output = Vec::new();
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
+        output,
+        b"PROC LENS - SELECT PROCESS"
+    )));
+    assert!(child.slave_is_raw());
+    child.send(b"q");
+    let status =
+        child.wait_with_output(&mut output, Duration::from_secs(5)).expect("picker did not cancel");
+    assert!(libc::WIFEXITED(status), "child did not exit normally: {status}");
+    assert_eq!(libc::WEXITSTATUS(status), 0);
+    assert!(child.slave_is_cooked(), "picker left terminal in raw mode");
+}
+
+#[test]
+fn picker_resize_keeps_synchronized_frame_bounded() {
+    let proc = fake_proc(&[123, 456]);
+    let mut child = spawn_pty(proc.path(), None);
+    let mut output = Vec::new();
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
+        output,
+        b"PROC LENS - SELECT PROCESS"
+    )));
+
+    let resize_start = output.len();
+    child.set_winsize(6, 24);
+    child.send(b"r");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
+        &output[resize_start..],
+        b"PROC LENS"
+    )));
+    child.send(b"q");
+    let status = child
+        .wait_with_output(&mut output, Duration::from_secs(5))
+        .expect("picker did not exit after resize");
+    assert!(libc::WIFEXITED(status), "child did not exit normally: {status}");
+    assert_eq!(libc::WEXITSTATUS(status), 0);
+    assert!(child.slave_is_cooked(), "resized picker left terminal in raw mode");
+
+    let start_marker = b"\x1b[?2026h";
+    let end_marker = b"\x1b[?2026l";
+    let start = output[resize_start..]
+        .windows(start_marker.len())
+        .rposition(|window| window == start_marker)
+        .map(|position| position + resize_start)
+        .expect("missing resized synchronized-update start");
+    let end = output[start..]
+        .windows(end_marker.len())
+        .position(|window| window == end_marker)
+        .expect("missing resized synchronized-update end");
+    let frame = &output[start..start + end];
+    let line_count = frame.iter().filter(|&&byte| byte == b'\n').count() + 1;
+    assert!(line_count <= 6, "resized frame has {line_count} lines: {frame:?}");
 }

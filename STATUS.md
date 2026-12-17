@@ -73,12 +73,15 @@ bars. No open High, Medium, or unaddressed Low issues remain.
 - [x] Interactive picker Phase 1: numeric `/proc` enumeration, validated
       process summaries, and pure picker state for filtering, sorting,
       identity-preserving selection, paging, and CPU-ready row data
+- [x] Interactive picker Phase 2: responsive fixed-header picker UI with
+      filter/sort/navigation keys, manual fallback, no-argument TTY entry,
+      narrow-safe rows, and synchronized resize-safe rendering
 - [x] Version plumbing: `build.rs` injects `PROCLENS_VERSION`
 - [x] Release pipeline: binary-only `proclens-vX.Y.Z-linux.tar.gz` with
       userspace install/uninstall scripts
 - [x] Devbox, Makefile shim, Docker E2E with optional corporate CA bundle
 - [x] CI: build, fmt, clippy `-D warnings`, test, cargo-audit, Docker E2E
-- [x] Tests: 91 unit + 19 integration + 6 PTY + 14 Docker E2E assertions
+- [x] Tests: 94 unit + 19 integration + 9 PTY + 14 Docker E2E assertions
 - [x] Benchmark: `capture_snapshot` ~0.08ms (target <20ms)
 - [x] Docs: README, TECHNICAL, TESTING, CODE_QUALITY, SCRIPTS, RELEASE,
       copilot-instructions, update-docs-agent
@@ -108,9 +111,10 @@ bars. No open High, Medium, or unaddressed Low issues remain.
    correctness (`PL-036`–`PL-039`), CPU/priority/ELF/cache correctness
    (`PL-040`–`PL-043`), and explicitly scaled/reasoned visualizations
    (`PL-044`–`PL-047`) are fixed and verified.
-6. **Interactive process picker** — Phase 0 shared TUI extraction and Phase 1
-   process enumeration/state are complete (2026-12-17). Phases 2–5 remain
-   tracked in `docs/PROCESS_PICKER_PLAN.md`.
+6. **Interactive process picker** — Phases 0–2 (shared TUI, process
+   enumeration/state, and picker UI with no-argument TTY entry) are complete
+   (2026-12-17). Phases 3–5 remain tracked in
+   `docs/PROCESS_PICKER_PLAN.md`.
 7. **Cut the first userspace release** — apply a `release:minor` label (or
    manual dispatch) to produce `proclens-vX.Y.Z-linux.tar.gz` after the
    remediation phases are complete.

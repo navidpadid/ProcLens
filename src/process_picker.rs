@@ -1,6 +1,15 @@
-use crate::procfs::ProcessSummary;
+use crate::config::{color_code, proc_root, C_GREEN, C_RESET};
+use crate::procfs::{self, ProcessSummary};
+use crate::tui;
+use crate::util;
+use anyhow::Result;
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::io;
+use std::time::{Duration, Instant};
+
+const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 
 pub type ProcessIdentity = (u32, u64);
 
@@ -41,6 +50,12 @@ pub struct ProcessChoice {
 impl From<&ProcessSummary> for ProcessChoice {
     fn from(summary: &ProcessSummary) -> Self {
         Self { pid: summary.pid, start_time_ticks: summary.start_time_ticks }
+    }
+}
+
+impl From<&PickerRow> for ProcessChoice {
+    fn from(row: &PickerRow) -> Self {
+        Self::from(&row.summary)
     }
 }
 
@@ -139,6 +154,22 @@ impl PickerState {
     pub fn set_page_rows(&mut self, rows: usize) {
         self.page_rows = rows.max(1);
         self.ensure_selected_visible();
+    }
+
+    pub fn set_scroll(&mut self, scroll: usize) {
+        self.scroll = scroll;
+    }
+
+    pub fn select_identity(&mut self, identity: ProcessIdentity) -> bool {
+        let Some(position) =
+            self.filtered.iter().position(|index| self.rows[*index].identity() == identity)
+        else {
+            return false;
+        };
+        self.selected = Some(identity);
+        self.ensure_selected_visible();
+        let _ = position;
+        true
     }
 
     pub fn set_rows(&mut self, rows: Vec<ProcessSummary>) {
@@ -299,6 +330,311 @@ fn compare_rows(left: &PickerRow, right: &PickerRow, sort: SortMode) -> Ordering
     ordering
         .then_with(|| left.summary.pid.cmp(&right.summary.pid))
         .then_with(|| left.summary.start_time_ticks.cmp(&right.summary.start_time_ticks))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PickerAction {
+    None,
+    Redraw,
+    Refresh,
+    Exit(PickerOutcome),
+}
+
+fn format_cpu(cpu_permyriad: u32) -> String {
+    format!("{}.{:02}%", cpu_permyriad / 100, cpu_permyriad % 100)
+}
+
+fn fit_width(text: &str, width: usize) -> String {
+    text.chars().take(width).collect()
+}
+
+fn display_command(summary: &ProcessSummary) -> String {
+    let text = if summary.cmdline.trim().is_empty() { &summary.name } else { &summary.cmdline };
+    util::terminal_safe(text)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PickerLayout {
+    cpu: bool,
+    rss: bool,
+    threads: bool,
+}
+
+fn picker_layout(width: usize) -> PickerLayout {
+    match width {
+        45.. => PickerLayout { cpu: true, rss: true, threads: true },
+        37..=44 => PickerLayout { cpu: true, rss: true, threads: false },
+        26..=36 => PickerLayout { cpu: true, rss: false, threads: false },
+        _ => PickerLayout { cpu: false, rss: false, threads: false },
+    }
+}
+
+fn column_header(layout: PickerLayout) -> String {
+    let mut line = format!(" {:>7}", "PID");
+    if layout.cpu {
+        line.push_str(&format!(" {:>7}", "CPU%"));
+    }
+    if layout.rss {
+        line.push_str(&format!(" {:>10}", "RSS"));
+    }
+    if layout.threads {
+        line.push_str(&format!(" {:>7}", "THREADS"));
+    }
+    line.push_str("  COMMAND");
+    line
+}
+
+fn format_process_row(layout: PickerLayout, row: &PickerRow, selected: bool) -> String {
+    let marker = if selected { ">" } else { " " };
+    let mut line = format!("{}{:>7}", marker, row.summary.pid);
+    if layout.cpu {
+        let cpu = row.cpu_permyriad.map(format_cpu).unwrap_or_else(|| "N/A".to_string());
+        line.push_str(&format!(" {:>7}", cpu));
+    }
+    if layout.rss {
+        let rss = util::format_compact_size(row.summary.rss_kb.saturating_mul(1024), None);
+        line.push_str(&format!(" {:>10}", rss));
+    }
+    if layout.threads {
+        line.push_str(&format!(" {:>7}", row.summary.thread_count));
+    }
+    line.push_str("  ");
+    line.push_str(&display_command(&row.summary));
+    line
+}
+
+fn render_picker(
+    state: &PickerState,
+    editing_filter: bool,
+    width: usize,
+    scan_error: Option<&str>,
+) -> (String, String) {
+    let width = width.max(1);
+    let title = fit_width("PROC LENS - SELECT PROCESS", width);
+    let mut header = vec![format!("{}{}{}", color_code(C_GREEN), title, color_code(C_RESET))];
+    let filter = util::terminal_safe(state.filter());
+    let filter = if editing_filter { format!("{filter}_") } else { filter };
+    header.push(fit_width(&format!("Filter: [{filter}]  Sort: {}", state.sort().label()), width));
+    let layout = picker_layout(width);
+    header.push(fit_width(&column_header(layout), width));
+    let help = if editing_filter {
+        "Type to filter  Backspace delete  Enter apply  Esc stop editing"
+    } else {
+        "Up/Down move  PgUp/PgDn page  / filter  s sort  m manual  Enter select  q/Esc cancel"
+    };
+    header.push(fit_width(help, width));
+    if let Some(error) = scan_error {
+        header.push(fit_width(&format!("error: {}", util::terminal_safe(error)), width));
+    } else if state.skipped_processes() > 0 {
+        header.push(fit_width(
+            &format!("{} process entries could not be read", state.skipped_processes()),
+            width,
+        ));
+    }
+
+    let mut body = Vec::new();
+    for index in state.filtered() {
+        let Some(row) = state.rows().get(*index) else {
+            continue;
+        };
+        let selected = state.selected() == Some(row.identity());
+        body.push(fit_width(&format_process_row(layout, row, selected), width));
+    }
+    if body.is_empty() {
+        body.push(fit_width("No matching processes. Press m for manual PID entry.", width));
+    }
+    (header.join("\n"), body.join("\n"))
+}
+
+fn handle_key(state: &mut PickerState, editing_filter: &mut bool, key: KeyEvent) -> PickerAction {
+    if key.kind == KeyEventKind::Release {
+        return PickerAction::None;
+    }
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
+    if ctrl && matches!(key.code, KeyCode::Char('c' | 'C')) {
+        return PickerAction::Exit(PickerOutcome::Cancelled);
+    }
+    if ctrl || alt {
+        return PickerAction::None;
+    }
+
+    if *editing_filter {
+        return match key.code {
+            KeyCode::Enter => {
+                *editing_filter = false;
+                PickerAction::Redraw
+            }
+            KeyCode::Esc => {
+                *editing_filter = false;
+                PickerAction::Redraw
+            }
+            KeyCode::Backspace => {
+                let mut filter = state.filter().to_string();
+                if filter.pop().is_some() {
+                    state.set_filter(filter);
+                }
+                PickerAction::Redraw
+            }
+            KeyCode::Char(ch) => {
+                let mut filter = state.filter().to_string();
+                filter.push(ch);
+                state.set_filter(filter);
+                PickerAction::Redraw
+            }
+            _ => PickerAction::None,
+        };
+    }
+
+    match key.code {
+        KeyCode::Char('/') => {
+            *editing_filter = true;
+            PickerAction::Redraw
+        }
+        KeyCode::Char('q') | KeyCode::Esc => PickerAction::Exit(PickerOutcome::Cancelled),
+        KeyCode::Char('m') => PickerAction::Exit(PickerOutcome::ManualPid),
+        KeyCode::Char('r') => PickerAction::Refresh,
+        KeyCode::Char('s') => {
+            state.cycle_sort();
+            PickerAction::Redraw
+        }
+        KeyCode::Up | KeyCode::Char('k') => {
+            state.move_selection(-1);
+            PickerAction::Redraw
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            state.move_selection(1);
+            PickerAction::Redraw
+        }
+        KeyCode::PageUp => {
+            state.page_up();
+            PickerAction::Redraw
+        }
+        KeyCode::PageDown => {
+            state.page_down();
+            PickerAction::Redraw
+        }
+        KeyCode::Home => {
+            state.home();
+            PickerAction::Redraw
+        }
+        KeyCode::End => {
+            state.end();
+            PickerAction::Redraw
+        }
+        KeyCode::Enter => state
+            .selected_row()
+            .map(|row| PickerAction::Exit(PickerOutcome::Selected(ProcessChoice::from(row))))
+            .unwrap_or(PickerAction::None),
+        _ => PickerAction::None,
+    }
+}
+
+fn load_process_rows() -> Result<(Vec<ProcessSummary>, usize), String> {
+    let pids = procfs::read_process_ids()
+        .map_err(|error| format!("failed to scan {}: {error}", proc_root().display()))?;
+    let mut rows = Vec::with_capacity(pids.len());
+    let mut skipped = 0usize;
+    for pid in pids {
+        if let Some(summary) = procfs::read_process_summary(pid) {
+            rows.push(summary);
+        } else {
+            skipped = skipped.saturating_add(1);
+        }
+    }
+    Ok((rows, skipped))
+}
+
+fn refresh_processes(
+    state: &mut PickerState,
+    initial: Option<ProcessIdentity>,
+    first_refresh: &mut bool,
+) -> Option<String> {
+    match load_process_rows() {
+        Ok((rows, skipped)) => {
+            state.set_rows(rows);
+            state.set_skipped_processes(skipped);
+            if *first_refresh {
+                if let Some(identity) = initial {
+                    state.select_identity(identity);
+                }
+                *first_refresh = false;
+            }
+            None
+        }
+        Err(error) => {
+            state.set_rows(Vec::new());
+            state.set_skipped_processes(0);
+            *first_refresh = false;
+            Some(error)
+        }
+    }
+}
+
+fn draw_picker(state: &mut PickerState, editing_filter: bool, scan_error: Option<&str>) {
+    let (height, width) = tui::terminal_size().unwrap_or((24, 80));
+    let (header, body) = render_picker(state, editing_filter, width, scan_error);
+    let remaining = height.saturating_sub(header.lines().count());
+    let body_lines = body.lines().count();
+    let page_rows =
+        if body_lines > remaining { remaining.saturating_sub(1).max(1) } else { remaining.max(1) };
+    state.set_page_rows(page_rows);
+    let mut scroll = state.scroll();
+    let mut page_lines = page_rows;
+    tui::draw_fixed_frame(&header, &body, &mut scroll, &mut page_lines);
+    state.set_scroll(scroll);
+    state.set_page_rows(page_lines);
+}
+
+pub fn run_picker(initial: Option<ProcessIdentity>) -> Result<PickerOutcome> {
+    let mut state = PickerState::new();
+    let mut editing_filter = false;
+    let mut first_refresh = true;
+    let mut scan_error = refresh_processes(&mut state, initial, &mut first_refresh);
+    let mut last_refresh = Instant::now();
+    let mut dirty = true;
+
+    loop {
+        if crate::live::requested_termination_signal().is_some() {
+            return Ok(PickerOutcome::Cancelled);
+        }
+        if last_refresh.elapsed() >= REFRESH_INTERVAL {
+            scan_error = refresh_processes(&mut state, initial, &mut first_refresh);
+            last_refresh = Instant::now();
+            dirty = true;
+        }
+        if dirty {
+            draw_picker(&mut state, editing_filter, scan_error.as_deref());
+            dirty = false;
+        }
+        let timeout =
+            REFRESH_INTERVAL.saturating_sub(last_refresh.elapsed()).min(Duration::from_millis(250));
+        match event::poll(timeout) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.into()),
+        }
+        let event = match event::read() {
+            Ok(event) => event,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.into()),
+        };
+        match event {
+            Event::Key(key) => match handle_key(&mut state, &mut editing_filter, key) {
+                PickerAction::None => {}
+                PickerAction::Redraw => dirty = true,
+                PickerAction::Refresh => {
+                    scan_error = refresh_processes(&mut state, initial, &mut first_refresh);
+                    last_refresh = Instant::now();
+                    dirty = true;
+                }
+                PickerAction::Exit(outcome) => return Ok(outcome),
+            },
+            Event::Resize(_, _) => dirty = true,
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]
@@ -462,5 +798,70 @@ mod tests {
         state.set_cpu_permyriad((3, 1), None);
         assert_eq!(identities(&state), vec![1, 2, 3]);
         assert_eq!(state.selected(), Some((3, 1)));
+    }
+    #[test]
+    fn rendered_picker_is_narrow_safe_and_escapes_process_text() {
+        let mut state = PickerState::new();
+        state.set_rows(vec![
+            summary(7, 1, "bad\u{1b}[31m", "", 1024),
+            summary(8, 1, "named", "/bin/tool\u{7}", 2048),
+        ]);
+        let (header, body) = render_picker(&state, false, 32, Some("scan \u{1b}failed"));
+        for line in header.lines().chain(body.lines()) {
+            assert!(line.chars().count() <= 32, "line too wide: {line:?}");
+        }
+        assert!(header.contains("error:"));
+        assert!(!body.contains('\u{1b}'));
+        assert!(body.contains("\\u{1b}"));
+        assert!(body.contains("N/A"));
+        assert!(body.lines().next().unwrap().starts_with('>'));
+    }
+
+    #[test]
+    fn filter_editing_and_selection_keys_are_stateful() {
+        let mut state = PickerState::new();
+        state.set_rows(vec![summary(1, 1, "alpha", "", 1), summary(2, 1, "beta", "", 2)]);
+        let mut editing = false;
+        assert_eq!(
+            handle_key(
+                &mut state,
+                &mut editing,
+                KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE)
+            ),
+            PickerAction::Redraw
+        );
+        assert!(editing);
+        handle_key(&mut state, &mut editing, KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE));
+        handle_key(&mut state, &mut editing, KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
+        assert_eq!(state.filter(), "be");
+        assert_eq!(identities(&state), vec![2]);
+        assert_eq!(
+            handle_key(&mut state, &mut editing, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            PickerAction::Redraw
+        );
+        assert!(!editing);
+        assert_eq!(
+            handle_key(&mut state, &mut editing, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            PickerAction::Exit(PickerOutcome::Selected(ProcessChoice {
+                pid: 2,
+                start_time_ticks: 1,
+            }))
+        );
+        assert_eq!(
+            handle_key(
+                &mut state,
+                &mut editing,
+                KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)
+            ),
+            PickerAction::Exit(PickerOutcome::Cancelled)
+        );
+    }
+
+    #[test]
+    fn empty_scan_keeps_manual_entry_available() {
+        let state = PickerState::new();
+        let (_, body) = render_picker(&state, false, 80, None);
+        assert!(body.contains("No matching processes"));
+        assert!(body.contains("manual PID"));
     }
 }
