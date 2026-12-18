@@ -90,12 +90,15 @@ bars. No open High, Medium, or unaddressed Low issues remain.
       welcome banner/release info above live process list, direct PID entry,
       and quit actions, with a compact header on small terminals; process-list
       auto-refresh is 5 seconds with `r` for immediate refresh
+- [x] Optional UID column: numeric real UID from `status` `Uid:`, wide-only
+      picker rendering with `N/A` for missing/malformed values, and no username
+      lookup
 - [x] Version plumbing: `build.rs` injects `PROCLENS_VERSION`
 - [x] Release pipeline: binary-only `proclens-vX.Y.Z-linux.tar.gz` with
       userspace install/uninstall scripts
 - [x] Devbox, Makefile shim, Docker E2E with optional corporate CA bundle
 - [x] CI: build, fmt, clippy `-D warnings`, test, cargo-audit, Docker E2E
-- [x] Tests: 102 unit + 19 integration + 15 PTY + 14 Docker E2E assertions
+- [x] Tests: 104 unit + 19 integration + 15 PTY + 14 Docker E2E assertions
 - [x] Benchmark: `capture_snapshot` ~0.08ms (target <20ms)
 - [x] Docs: README, TECHNICAL, TESTING, CODE_QUALITY, SCRIPTS, RELEASE,
       copilot-instructions, update-docs-agent
@@ -128,7 +131,7 @@ bars. No open High, Medium, or unaddressed Low issues remain.
 6. **Interactive process picker — complete (2026-12-17)** — shared TUI,
    process enumeration/state, picker UI, dashboard switching, CPU/identity
    sampling, documentation, and final verification are complete. Stable,
-   release, and Rust 1.75 suites pass (102 unit + 19 integration + 15 PTY),
+   release, and Rust 1.75 suites pass (104 unit + 19 integration + 15 PTY),
    with startup chooser and 5-second refresh coverage, 20 integration/PTY
    repeats, real-kernel PTY checks, and 14 Docker E2E assertions. Details
    are in `docs/PROCESS_PICKER_PLAN.md`.

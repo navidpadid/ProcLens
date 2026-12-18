@@ -16,6 +16,7 @@ fn proc_file(pid: &str, name: &str) -> PathBuf {
 // ── Status ──
 #[derive(Debug, Default, Clone)]
 pub struct Status {
+    pub uid: Option<u32>,
     pub vm_rss_kb: u64,
     pub vm_size_kb: u64,
     pub vm_swap_kb: u64,
@@ -39,7 +40,9 @@ pub fn read_status(pid: &str) -> Result<Status> {
     let content = read_file(&path)?;
     let mut s = Status::default();
     for line in content.lines() {
-        if line.starts_with("VmRSS:") {
+        if line.starts_with("Uid:") {
+            s.uid = line.split_whitespace().nth(1).and_then(|value| value.parse().ok());
+        } else if line.starts_with("VmRSS:") {
             if let Some(v) = parse_kb_value(line) {
                 s.vm_rss_kb = v;
             }
@@ -240,6 +243,7 @@ pub fn read_cmdline(pid: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessSummary {
     pub pid: u32,
+    pub uid: Option<u32>,
     pub start_time_ticks: u64,
     pub name: String,
     pub cmdline: String,
@@ -275,6 +279,7 @@ pub fn read_process_summary(pid: u32) -> Option<ProcessSummary> {
     let status = read_status(&pid_string).ok()?;
     Some(ProcessSummary {
         pid,
+        uid: status.uid,
         start_time_ticks: stat.starttime,
         name: stat.comm,
         cmdline: read_cmdline(&pid_string),
@@ -457,13 +462,34 @@ mod tests {
     #[test]
     fn test_read_status() {
         let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
-        let dir = setup_fake_proc(&[("123/status", "Name:\tfoo\nVmRSS:\t  1024 kB\nVmSize:\t  2048 kB\nVmSwap:\t    64 kB\nRssAnon:\t   512 kB\nRssFile:\t   256 kB\nRssShmem:\t   128 kB\n")]);
+        let dir = setup_fake_proc(&[("123/status", "Name:\tfoo\nUid:\t1000\t1001\t1002\t1003\nVmRSS:\t  1024 kB\nVmSize:\t  2048 kB\nVmSwap:\t    64 kB\nRssAnon:\t   512 kB\nRssFile:\t   256 kB\nRssShmem:\t   128 kB\n")]);
         std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
         let s = read_status("123").unwrap();
+        assert_eq!(s.uid, Some(1000));
         assert_eq!(s.vm_rss_kb, 1024);
         assert_eq!(s.vm_size_kb, 2048);
         assert_eq!(s.vm_swap_kb, 64);
         assert_eq!(s.rss_anon_kb, 512);
+        std::env::remove_var("PROCLENS_PROC_DIR");
+    }
+
+    #[test]
+    fn test_read_status_uid_is_optional_and_uses_real_uid() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = setup_fake_proc(&[]);
+        std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
+        fs::create_dir_all(dir.path().join("123")).unwrap();
+        let status_path = dir.path().join("123/status");
+
+        fs::write(&status_path, "Name:\tfoo\n").unwrap();
+        assert_eq!(read_status("123").unwrap().uid, None);
+
+        fs::write(&status_path, "Uid:\t1000\t1001\t1002\t1003\n").unwrap();
+        assert_eq!(read_status("123").unwrap().uid, Some(1000));
+
+        fs::write(&status_path, "Uid:\tnot-a-uid\t1001\n").unwrap();
+        assert_eq!(read_status("123").unwrap().uid, None);
+
         std::env::remove_var("PROCLENS_PROC_DIR");
     }
 
@@ -580,13 +606,14 @@ mod tests {
         let stat = "123 (my proc) S 1 123 123 0 -1 4194304 100 0 5 0 10 20 0 0 20 0 7 0 12345";
         let dir = setup_fake_proc(&[
             ("123/stat", stat),
-            ("123/status", "Name:\tmy proc\nVmRSS:\t  1024 kB\n"),
+            ("123/status", "Name:\tmy proc\nUid:\t1234\t1235\t1236\t1237\nVmRSS:\t  1024 kB\n"),
             ("123/cmdline", "/usr/bin/foo\0--bar\0"),
             ("999/status", "VmRSS:\t  1 kB\n"),
         ]);
         std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
         let summary = read_process_summary(123).unwrap();
         assert_eq!(summary.pid, 123);
+        assert_eq!(summary.uid, Some(1234));
         assert_eq!(summary.start_time_ticks, 12345);
         assert_eq!(summary.name, "my proc");
         assert_eq!(summary.cmdline, "/usr/bin/foo --bar");

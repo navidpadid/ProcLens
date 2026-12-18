@@ -167,15 +167,18 @@ header. Choosing the process list opens the picker:
 ```text
 PROC LENS - SELECT PROCESS
 Filter: [________________________]  Sort: CPU
-  PID   CPU%        RSS  THREADS  COMMAND
-> 1234   12.34      1 MB       8  /usr/bin/example --flag
+  PID       UID   CPU%        RSS  THREADS  COMMAND
+> 1234     1000   12.34      1 MB       8  /usr/bin/example --flag
 
 Up/Down move  PgUp/PgDn page  / filter  s sort  m manual  Enter select  q/Esc cancel
 ```
 
-The picker refreshes every 5 seconds; press `r` to refresh immediately. The
-first CPU sample is `N/A`; later samples use the same tick-delta formula as
-live process/thread CPU. Rows are
+The picker refreshes every 5 seconds; press `r` to refresh immediately.
+Resizing redraws and re-clips the current rows; process data updates on the
+next scheduled or manual scan. Wide terminals include a numeric UID parsed
+from the real `Uid:` value in `/proc/<pid>/status`; missing or malformed values
+show `N/A`, and usernames are not resolved. The first CPU sample is `N/A`; later
+samples use the same tick-delta formula as live process/thread CPU. Rows are
 identified by `(pid, start_time_ticks)`, so a recycled PID cannot silently
 attach the dashboard to a different process. Unreadable or vanished procfs
 entries are skipped and counted instead of failing the whole list; `hidepid`

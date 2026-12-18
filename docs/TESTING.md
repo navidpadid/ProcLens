@@ -93,8 +93,8 @@ behavior, and `status: unavailable` handling.
 - `util.rs` — CPU/scale ceilings, zero-based sparklines with explicit ceilings,
   saturating region visualization, exact bytes/percentages, formatting helpers
 - `procfs.rs` — status/stat/io/maps parsing, strict truncation rejection,
-  numeric process enumeration, process summaries, and `clk_tck` fallback
-  normalization
+  numeric process enumeration, process summaries with real-UID parsing, and
+  `clk_tck` fallback normalization
 - `net.rs` — socket inode mapping, FD/table coverage, duplicate FD accounting,
   destination/local route selection, address parsing, protocol counts
 - `netlink.rs` — `tcp_info` parsing, family-scoped completeness, and
@@ -105,8 +105,8 @@ behavior, and `status: unavailable` handling.
   CPU/IO/network/per-socket rates, counter resets, membership changes,
   coverage reasons, and ELF cache lifecycle
 - `process_picker.rs` — filter/sort/selection reconciliation, start-time
-  identity, CPU refresh/pruning, narrow rendering, input handling, and a
-  2,000-process stress fixture
+  identity, CPU refresh/pruning, numeric UID rendering and `N/A` fallback,
+  narrow rendering, input handling, and a 2,000-process stress fixture
 - `chooser.rs` — startup chooser navigation, shortcuts, narrow rendering, and
   process-list/manual-PID/quit outcomes
 - `live.rs` — hotspot ordering, common-scale bars, full-history scale selection
@@ -143,6 +143,7 @@ network-namespace setups compare `net_devices` with `ip route get <remote>`.
 Verify repeated live captures do not reread the executable, exec/ASLR changes
 refresh the layout, constant RSS keeps an explicit non-full scale, and invalid
 rates/hotspots explain their reason with `N/A` last. For the picker, compare
-the visible list against `ps -e -o pid,comm,args`, confirm the first CPU value
+the visible list against `ps -e -o pid,uid,comm,args`, confirm the numeric UID
+column (or `N/A`), confirm the first CPU value
 is `N/A` and later samples are plausible, check short-lived and permission-
 limited processes, and exercise `0` switching plus cancellation.

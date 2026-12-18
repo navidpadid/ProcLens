@@ -31,7 +31,7 @@ fn add_fake_process(root: &Path, pid: u32) {
     let pid = pid.to_string();
     write(
         &root.join(format!("{pid}/status")),
-        "Name:\tfoo\nVmRSS:\t  1024 kB\nVmSize:\t  2048 kB\nVmSwap:\t    64 kB\nRssAnon:\t   512 kB\nRssFile:\t   256 kB\nRssShmem:\t   128 kB\n",
+        "Name:\tfoo\nUid:\t1000\t1000\t1000\t1000\nVmRSS:\t  1024 kB\nVmSize:\t  2048 kB\nVmSwap:\t    64 kB\nRssAnon:\t   512 kB\nRssFile:\t   256 kB\nRssShmem:\t   128 kB\n",
     );
     write(
         &root.join(format!("{pid}/stat")),
@@ -568,6 +568,13 @@ fn picker_navigates_filters_and_opens_selected_process() {
     let mut child = spawn_pty(proc.path(), None);
     let mut output = Vec::new();
     open_process_list(&mut child, &mut output);
+    assert!(
+        child.pump_until(&mut output, Duration::from_secs(5), |output| {
+            contains(output, b"UID") && contains(output, b"1000")
+        }),
+        "picker did not render UID information: {}",
+        String::from_utf8_lossy(&output)
+    );
     child.send(b"j");
     assert!(child
         .pump_until(&mut output, Duration::from_secs(5), |output| contains(output, b">    456")));

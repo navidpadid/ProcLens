@@ -24,7 +24,7 @@ No kernel module is required. No `insmod`/`rmmod`. No kernel headers at build ti
 | `main.rs` | CLI entry, arg parsing via `clap` |
 | `chooser.rs` | Startup target chooser for the process list, direct PID entry, or quit |
 | `collector.rs` | Snapshot assembly and reusable per-ID CPU tick sampling |
-| `procfs.rs` | `/proc` filesystem readers |
+| `procfs.rs` | `/proc` filesystem readers, process enumeration, and numeric UID parsing |
 | `net.rs` | Socket inode mapping, `/proc/net` parsing, route lookup, and metric separation |
 | `netlink.rs` | Linux `NETLINK_SOCK_DIAG` TCP diagnostics |
 | `elf.rs` | ELF section/program-header layout and exact `.bss` bounds via `goblin` |
@@ -94,10 +94,12 @@ default action opens the process picker; the other actions are direct PID entry
 and quit. Dashboard `0` switching opens the picker directly, while non-TTY
 no-argument use retains the manual PID prompt. Numeric `/proc` directories are
 enumerated through `PROCLENS_PROC_DIR`
-when set; each summary combines `stat`, `status`, and `cmdline`.
-Non-directory/non-numeric entries, per-process races, and unreadable records
-are skipped without aborting the scan. Display text is escaped before it
-reaches the terminal.
+when set; each summary combines `stat`, `status`, and `cmdline`. The summary
+keeps the real UID from the first `Uid:` value as `Option<u32>`; missing or
+malformed values render as `N/A` and usernames are not resolved. The UID column
+is shown on wide terminals. Non-directory/non-numeric entries, per-process
+races, and unreadable records are skipped without aborting the scan. Display
+text is escaped before it reaches the terminal.
 
 Picker rows are keyed by `(pid, start_time_ticks)`. Selection follows that
 identity across refreshes, filtering, sorting, and PID reuse; disappearing rows
@@ -108,7 +110,9 @@ and network baselines untouched.
 
 CPU columns use `CpuTracker`, a reusable per-ID tick sampler shared with the
 collector's sampling primitives. The picker scans immediately and then every
-5 seconds; `r` forces an immediate scan. The first sample is explicitly `N/A`;
+5 seconds; `r` forces an immediate scan. Terminal resize only redraws and
+re-clips the current rows; it does not rescan process data. The first sample is
+explicitly `N/A`;
 later samples divide the tick delta by the monotonic elapsed interval and
 procfs clock ticks. Disappeared IDs are pruned. Filtering, sorting, and
 selection reconciliation are pure state operations covered without a terminal.

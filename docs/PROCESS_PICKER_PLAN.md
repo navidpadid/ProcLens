@@ -32,7 +32,10 @@ behavior unchanged.
 - Changed process-list automatic refresh from 1 second to 5 seconds; `r`
   remains the immediate manual refresh.
 - Added chooser flow tests, a 5-second auto-refresh PTY test, and a documented
-  5-second refresh constant. Current inventory: 102 unit, 19 integration, and
+  5-second refresh constant.
+- Added the numeric UID column with optional parsing, wide-only rendering, and
+  `N/A` fallback. Clarified that resize redraws/re-clips existing rows without
+  forcing a process rescan. Current inventory: 104 unit, 19 integration, and
   15 PTY tests.
 
 The picker must use the existing no-flicker terminal infrastructure, preserve
@@ -66,9 +69,9 @@ into a fatal error.
 ```text
 PROC LENS - SELECT PROCESS
 Filter: [________________________]  Sort: CPU
-  PID   CPU%   RSS      THREADS  COMMAND
-> 1234   12.34  128 MB        8  /usr/bin/example --flag
-  1250    0.00   42 MB        1  sshd: user@pts/0
+  PID       UID   CPU%   RSS      THREADS  COMMAND
+> 1234     1000   12.34  128 MB        8  /usr/bin/example --flag
+  1250        0    0.00   42 MB        1  sshd: user@pts/0
 
 Up/Down move  PgUp/PgDn page  / filter  s sort  Enter select  Esc cancel
 ```
@@ -114,7 +117,7 @@ A process summary should contain:
 - `cmdline: String`
 - `rss_kb: u64`
 - `thread_count: u64`
-- `uid: Option<u32>` only if a user column is implemented
+- `uid: Option<u32>` parsed from the real UID in `status` `Uid:`
 
 Enumeration rules:
 
@@ -127,9 +130,9 @@ Enumeration rules:
 - Pass all process-controlled text through `util::terminal_safe()` before
   rendering. `read_cmdline()` already handles lossy UTF-8 and NUL replacement.
 
-UID is not currently present in `Status`. Either extend `Status` with a parsed
-`Uid:` field or omit the user column in the first release; do not make process
-listing depend on resolving `/etc/passwd`.
+`Status.uid` holds the first (real) value from `Uid:`. Missing or malformed
+values remain `None` and render as `N/A`, never a fabricated zero. Username
+lookup through `/etc/passwd` is intentionally not performed.
 
 ### `src/tui.rs`: Shared Terminal Session
 
@@ -224,7 +227,9 @@ modes must remain deterministic and preserve the selected identity.
 
 - Scan immediately when the picker opens.
 - Refresh process rows every 5 seconds while the picker is active.
-- Refresh immediately on `r`, terminal resize, or return from manual PID entry.
+- Refresh immediately on `r` or when returning from cancelled manual PID entry.
+- Redraw and re-clip existing rows on terminal resize; process data refreshes
+  on the next scheduled or manual scan.
 - Do not reset filter, sort, or selection on refresh.
 - Preserve selection by `(pid, start_time_ticks)`.
 - If the selected process exits, choose the nearest row by sorted position,
@@ -297,7 +302,8 @@ Status: complete.
 - Extract the reusable `CpuTracker` from collector sampling.
 - Add per-process CPU rates, CPU sorting, and stale-entry cleanup.
 - Verify selection and handoff use `(pid, start_time_ticks)`.
-- Add a user column only if UID parsing is included and tested.
+- Parse the numeric real UID from `status` and show it on wide terminals,
+  with `N/A` for missing/malformed values and no username lookup.
 - Add stress coverage for large process lists.
 
 Gate: CPU is `N/A` on the first sample, valid afterward, stable across refreshes,

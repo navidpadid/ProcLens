@@ -368,6 +368,7 @@ fn display_command(summary: &ProcessSummary) -> String {
 
 #[derive(Debug, Clone, Copy)]
 struct PickerLayout {
+    uid: bool,
     cpu: bool,
     rss: bool,
     threads: bool,
@@ -375,15 +376,19 @@ struct PickerLayout {
 
 fn picker_layout(width: usize) -> PickerLayout {
     match width {
-        45.. => PickerLayout { cpu: true, rss: true, threads: true },
-        37..=44 => PickerLayout { cpu: true, rss: true, threads: false },
-        26..=36 => PickerLayout { cpu: true, rss: false, threads: false },
-        _ => PickerLayout { cpu: false, rss: false, threads: false },
+        55.. => PickerLayout { uid: true, cpu: true, rss: true, threads: true },
+        45..=54 => PickerLayout { uid: false, cpu: true, rss: true, threads: true },
+        37..=44 => PickerLayout { uid: false, cpu: true, rss: true, threads: false },
+        26..=36 => PickerLayout { uid: false, cpu: true, rss: false, threads: false },
+        _ => PickerLayout { uid: false, cpu: false, rss: false, threads: false },
     }
 }
 
 fn column_header(layout: PickerLayout) -> String {
     let mut line = format!(" {:>7}", "PID");
+    if layout.uid {
+        line.push_str(&format!(" {:>10}", "UID"));
+    }
     if layout.cpu {
         line.push_str(&format!(" {:>7}", "CPU%"));
     }
@@ -400,6 +405,10 @@ fn column_header(layout: PickerLayout) -> String {
 fn format_process_row(layout: PickerLayout, row: &PickerRow, selected: bool) -> String {
     let marker = if selected { ">" } else { " " };
     let mut line = format!("{}{:>7}", marker, row.summary.pid);
+    if layout.uid {
+        let uid = row.summary.uid.map_or_else(|| "N/A".to_string(), |uid| uid.to_string());
+        line.push_str(&format!(" {:>10}", uid));
+    }
     if layout.cpu {
         let cpu = row.cpu_permyriad.map(format_cpu).unwrap_or_else(|| "N/A".to_string());
         line.push_str(&format!(" {:>7}", cpu));
@@ -713,6 +722,7 @@ mod tests {
     fn summary(pid: u32, start: u64, name: &str, cmdline: &str, rss_kb: u64) -> ProcessSummary {
         ProcessSummary {
             pid,
+            uid: Some(1000),
             start_time_ticks: start,
             name: name.to_string(),
             cmdline: cmdline.to_string(),
@@ -943,6 +953,24 @@ mod tests {
         assert_eq!(state.filtered().len(), 2000);
         assert_eq!(state.selected(), Some((1, 12345)));
         std::env::remove_var("PROCLENS_PROC_DIR");
+    }
+
+    #[test]
+    fn rendered_picker_shows_uid_only_when_wide() {
+        let mut state = PickerState::new();
+        state.set_rows(vec![summary(7, 1, "named", "/bin/tool", 1024)]);
+        let (wide_header, wide_body) = render_picker(&state, false, 80, None);
+        assert!(wide_header.contains("UID"));
+        assert!(wide_body.contains("1000"));
+
+        let (narrow_header, narrow_body) = render_picker(&state, false, 44, None);
+        assert!(!narrow_header.contains("UID"));
+        assert!(!narrow_body.contains("1000"));
+
+        state.set_rows(vec![ProcessSummary { uid: None, ..summary(8, 1, "unknown", "", 1) }]);
+        let (_, missing_uid_body) = render_picker(&state, false, 80, None);
+        let row = missing_uid_body.lines().next().unwrap();
+        assert!(row.contains("N/A"));
     }
 
     #[test]
