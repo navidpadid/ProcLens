@@ -197,7 +197,9 @@ and permissions determine which processes are visible.
 
 From the live dashboard, `0` reopens the picker with the current process
 preselected. Selecting a different process resets the sampler, history, and
-network baselines; cancelling returns to the current dashboard unchanged.
+network baselines. Cancelling returns to the current dashboard and history,
+but sampling baselines are re-established immediately so rates never average
+the time spent in the picker.
 
 ## Release Binaries
 

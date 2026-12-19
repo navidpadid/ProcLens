@@ -364,6 +364,15 @@ impl Sampler {
         changed
     }
 
+    pub(crate) fn reset_samples(&mut self) {
+        self.process = None;
+        self.process_cpu = None;
+        self.thread_cpu.clear();
+        self.network.clear();
+        self.network_initialized = false;
+        self.io = None;
+    }
+
     #[cfg(test)]
     pub(crate) fn has_samples(&self) -> bool {
         self.process.is_some()
@@ -677,7 +686,16 @@ pub fn capture_snapshot_with_sampler(
 fn capture_snapshot_inner(
     pid: &str,
     view: View,
+    sampler: Option<&mut Sampler>,
+) -> Result<Snapshot> {
+    capture_snapshot_inner_with_probe(pid, view, sampler, || {})
+}
+
+fn capture_snapshot_inner_with_probe(
+    pid: &str,
+    view: View,
     mut sampler: Option<&mut Sampler>,
+    before_final_identity_check: impl FnOnce(),
 ) -> Result<Snapshot> {
     let captured_at = crate::live::format_current_time();
 
@@ -807,6 +825,12 @@ fn capture_snapshot_inner(
 
     // Threads
     let threads = collect_threads(pid, &stat, clk, uptime, sampler);
+    before_final_identity_check();
+    let final_stat = procfs::read_stat(pid)
+        .map_err(|error| anyhow::anyhow!("failed to revalidate process identity: {error:#}"))?;
+    if final_stat.starttime != stat.starttime {
+        anyhow::bail!("process identity changed during capture (PID reused)");
+    }
     let capture_finished_at = crate::live::format_current_time();
 
     Ok(Snapshot {
@@ -909,11 +933,11 @@ fn collect_threads(
 #[cfg(test)]
 mod tests {
     use super::{
-        capture_snapshot_with_sampler, initialize_socket_rates, lifetime_cpu,
-        network_coverage_reason, rate_per_second, sample_cpu_at, sample_thread_cpu_at,
-        sampled_permyriad, CounterSample, CpuSample, CpuTracker, IoSample, IoStats, NetworkBrief,
-        NetworkRateReason, NetworkReadError, NetworkTableError, Sampler, SocketInfo, TrafficSource,
-        View,
+        capture_snapshot_inner_with_probe, capture_snapshot_with_sampler, initialize_socket_rates,
+        lifetime_cpu, network_coverage_reason, rate_per_second, sample_cpu_at,
+        sample_thread_cpu_at, sampled_permyriad, CounterSample, CpuSample, CpuTracker, IoSample,
+        IoStats, NetworkBrief, NetworkRateReason, NetworkReadError, NetworkTableError, Sampler,
+        SocketInfo, TrafficSource, View,
     };
     use std::fs;
     use std::time::{Duration, Instant};
@@ -1138,6 +1162,40 @@ mod tests {
         assert!(sampler.network.is_empty());
         assert!(!sampler.network_initialized);
         assert!(sampler.io.is_none());
+    }
+
+    #[test]
+    fn reset_samples_clears_dynamic_state_and_keeps_executable_cache() {
+        let mut sampler = Sampler::new();
+        assert!(!sampler.begin_process(123, 100));
+        let now = Instant::now();
+        sampler.process_cpu = Some(CpuSample { ticks: 10, start_time_ticks: 100, at: now });
+        sampler.thread_cpu.insert(123, CpuSample { ticks: 5, start_time_ticks: 100, at: now });
+        sampler.network.insert(1, CounterSample { rx: 10, tx: 20, retransmits: 2, at: now });
+        sampler.network_initialized = true;
+        sampler.io = Some(IoSample { read: 30, write: 40, at: now });
+        let _ = sampler.executable.layout(std::path::Path::new("/proc/self/exe"), &[]);
+        assert!(sampler.executable.is_cached());
+
+        sampler.reset_samples();
+        assert!(!sampler.has_samples());
+        assert!(sampler.executable.is_cached());
+    }
+
+    #[test]
+    fn capture_rejects_process_identity_change_during_reads() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = TempDir::new().unwrap();
+        write_capture_proc(&dir, 100);
+        std::env::set_var("PROCLENS_PROC_DIR", dir.path());
+        let replacement = "123 (my proc) S 1 123 123 0 -1 4194304 100 0 5 0 10 20 0 0 20 0 1 0 200 1000 100 0 0 0\n".to_string();
+        let root = dir.path().to_path_buf();
+        let result = capture_snapshot_inner_with_probe("123", View::Overview, None, || {
+            fs::write(root.join("123/stat"), replacement).unwrap()
+        });
+        std::env::remove_var("PROCLENS_PROC_DIR");
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(error.contains("identity changed"), "unexpected error: {error}");
     }
 
     #[test]

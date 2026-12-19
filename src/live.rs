@@ -89,6 +89,11 @@ fn resume_follow(ring: &mut RingBuffer, sampler: &mut Sampler, force_capture: &m
     }
 }
 
+fn reset_sampling_after_picker(sampler: &mut Sampler, force_capture: &mut bool) {
+    sampler.reset_samples();
+    *force_capture = true;
+}
+
 fn reset_view_history(ring: &mut RingBuffer, sampler: &mut Sampler, force_capture: &mut bool) {
     let was_browsing = ring.browse_offset > 0;
     ring.clear();
@@ -1068,6 +1073,7 @@ pub fn run_live() -> Result<()> {
                             let same_identity = new_start_time
                                 .map_or(true, |start| Some(start) == process_start_time);
                             if same_pid && same_identity {
+                                reset_sampling_after_picker(&mut sampler, &mut force_capture);
                                 dirty = true;
                                 continue;
                             }
@@ -1079,6 +1085,7 @@ pub fn run_live() -> Result<()> {
                                         capture_error = Some(
                                             "selected process changed before capture".to_string(),
                                         );
+                                        sampler.reset_samples();
                                         last_capture = Some(Instant::now());
                                     } else {
                                         pid = new_pid;
@@ -1096,13 +1103,17 @@ pub fn run_live() -> Result<()> {
                                 Err(error) => {
                                     capture_error =
                                         Some(format!("failed to switch PID: {error:#}"));
+                                    sampler.reset_samples();
                                     last_capture = Some(Instant::now());
                                 }
                             }
                         }
-                        Ok(None) => {}
+                        Ok(None) => {
+                            reset_sampling_after_picker(&mut sampler, &mut force_capture);
+                        }
                         Err(error) => {
                             capture_error = Some(error);
+                            sampler.reset_samples();
                             last_capture = Some(Instant::now());
                         }
                     }
@@ -1286,6 +1297,18 @@ mod tests {
         let plot = util::render_optional_sparkline(&series.0);
         assert_eq!(plot.chars().count(), 3);
         assert_eq!(plot.chars().nth(1), Some('·'));
+    }
+
+    #[test]
+    fn picker_return_resets_sampling_baseline_and_forces_capture() {
+        let mut sampler = Sampler::new();
+        sampler.begin_process(123, 1);
+        assert!(sampler.has_samples());
+        let mut force_capture = false;
+
+        reset_sampling_after_picker(&mut sampler, &mut force_capture);
+        assert!(!sampler.has_samples());
+        assert!(force_capture);
     }
 
     #[test]

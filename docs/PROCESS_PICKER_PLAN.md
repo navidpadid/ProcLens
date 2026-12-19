@@ -197,7 +197,9 @@ dashboard must not leave and re-enter the alternate screen.
 
 `0 change PID` should open the picker with the current `(pid, start_time)`
 preselected. On selection, reset the sampler, network baselines, history, and
-scroll state before starting the new process.
+scroll state before starting the new process. Cancelling preserves the visible
+history but resets dynamic sampler baselines and forces a fresh capture so the
+picker pause is not included in rate intervals.
 
 ### `src/main.rs`
 

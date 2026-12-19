@@ -105,8 +105,11 @@ Picker rows are keyed by `(pid, start_time_ticks)`. Selection follows that
 identity across refreshes, filtering, sorting, and PID reuse; disappearing rows
 choose the nearest surviving position. The handoff to the dashboard rechecks
 the start time, and `0` can return to the picker with the current identity
-preselected. Cancellation leaves the existing dashboard, sampler, history,
-and network baselines untouched.
+preselected. Cancellation leaves the existing dashboard and history visible,
+but dynamic sampling baselines are reset and an immediate capture establishes
+a fresh baseline; rates never average the time spent in the picker. Snapshot
+assembly also re-reads `stat` after its component reads and rejects a start-time
+change, so a reused PID cannot produce a mixed-generation result.
 
 CPU columns use `CpuTracker`, a reusable per-ID tick sampler shared with the
 collector's sampling primitives. The picker scans immediately and then every

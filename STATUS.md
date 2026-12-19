@@ -1,6 +1,6 @@
 # ProcLens — Migration Status
 
-Last updated: 2026-12-17
+Last updated: 2026-12-19
 Branch: `rust-userspace-migration`
 
 ## Current State
@@ -93,12 +93,15 @@ bars. No open High, Medium, or unaddressed Low issues remain.
 - [x] Optional UID column: numeric real UID from `status` `Uid:`, wide-only
       picker rendering with `N/A` for missing/malformed values, and no username
       lookup
+- [x] Post-UID correctness Phase 1: picker-pause sampling baselines are reset
+      on return, and process snapshots/summaries reject start-time changes
+      during collection instead of mixing PID generations
 - [x] Version plumbing: `build.rs` injects `PROCLENS_VERSION`
 - [x] Release pipeline: binary-only `proclens-vX.Y.Z-linux.tar.gz` with
       userspace install/uninstall scripts
 - [x] Devbox, Makefile shim, Docker E2E with optional corporate CA bundle
 - [x] CI: build, fmt, clippy `-D warnings`, test, cargo-audit, Docker E2E
-- [x] Tests: 104 unit + 19 integration + 15 PTY + 14 Docker E2E assertions
+- [x] Tests: 108 unit + 19 integration + 15 PTY + 14 Docker E2E assertions
 - [x] Benchmark: `capture_snapshot` ~0.08ms (target <20ms)
 - [x] Docs: README, TECHNICAL, TESTING, CODE_QUALITY, SCRIPTS, RELEASE,
       copilot-instructions, update-docs-agent

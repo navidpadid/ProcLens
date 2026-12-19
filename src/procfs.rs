@@ -274,15 +274,28 @@ pub fn read_process_ids() -> std::io::Result<Vec<u32>> {
 }
 
 pub fn read_process_summary(pid: u32) -> Option<ProcessSummary> {
+    read_process_summary_with_probe(pid, || {})
+}
+
+fn read_process_summary_with_probe(
+    pid: u32,
+    before_final_stat: impl FnOnce(),
+) -> Option<ProcessSummary> {
     let pid_string = pid.to_string();
     let stat = read_stat(&pid_string).ok()?;
     let status = read_status(&pid_string).ok()?;
+    let cmdline = read_cmdline(&pid_string);
+    before_final_stat();
+    let final_stat = read_stat(&pid_string).ok()?;
+    if final_stat.starttime != stat.starttime {
+        return None;
+    }
     Some(ProcessSummary {
         pid,
         uid: status.uid,
         start_time_ticks: stat.starttime,
         name: stat.comm,
-        cmdline: read_cmdline(&pid_string),
+        cmdline,
         rss_kb: status.vm_rss_kb,
         thread_count: stat.num_threads,
         cpu_ticks: stat.utime.saturating_add(stat.stime),
@@ -623,6 +636,24 @@ mod tests {
         assert!(read_process_summary(999).is_none());
         assert!(read_process_summary(404).is_none());
         std::env::remove_var("PROCLENS_PROC_DIR");
+    }
+
+    #[test]
+    fn test_process_summary_rejects_identity_change_during_reads() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let stat = "123 (my proc) S 1 123 123 0 -1 4194304 100 0 5 0 10 20 0 0 20 0 7 0 12345";
+        let dir = setup_fake_proc(&[
+            ("123/stat", stat),
+            ("123/status", "Name:\tmy proc\nUid:\t1234\t1235\t1236\t1237\nVmRSS:\t  1024 kB\n"),
+            ("123/cmdline", "/usr/bin/foo\0--bar\0"),
+        ]);
+        std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
+        let replacement = stat.replace("12345", "54321");
+        let summary = read_process_summary_with_probe(123, || {
+            fs::write(dir.path().join("123/stat"), replacement).unwrap();
+        });
+        std::env::remove_var("PROCLENS_PROC_DIR");
+        assert!(summary.is_none());
     }
 
     #[test]
