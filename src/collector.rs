@@ -182,11 +182,18 @@ pub struct NetworkBrief {
     pub fd_scan_complete: bool,
     /// Whether FD and protocol-table collection are complete.
     pub inventory_complete: bool,
+    /// Whether repeated FD/table observations described one stable inventory.
+    pub inventory_stable: bool,
     pub inventory_error: Option<NetworkReadError>,
     pub table_errors: Vec<NetworkTableError>,
+    pub tcp_ipv4_required: bool,
+    pub tcp_ipv6_required: bool,
+    pub udp_ipv4_required: bool,
+    pub udp_ipv6_required: bool,
     pub tcp_count: usize,
     pub udp_count: usize,
     pub unix_count: usize,
+    pub other_count: usize,
     pub rx_packets: u64,
     pub tx_packets: u64,
     pub rx_bytes: u64,
@@ -215,11 +222,25 @@ impl NetworkBrief {
     }
 
     pub fn tcp_counts_complete(&self) -> bool {
-        self.fd_scan_complete && self.table_complete("tcp") && self.table_complete("tcp6")
+        if !self.fd_scan_complete {
+            return false;
+        }
+        if !self.tcp_ipv4_required && !self.tcp_ipv6_required {
+            return self.table_complete("tcp") && self.table_complete("tcp6");
+        }
+        (!self.tcp_ipv4_required || self.table_complete("tcp"))
+            && (!self.tcp_ipv6_required || self.table_complete("tcp6"))
     }
 
     pub fn udp_counts_complete(&self) -> bool {
-        self.fd_scan_complete && self.table_complete("udp") && self.table_complete("udp6")
+        if !self.fd_scan_complete {
+            return false;
+        }
+        if !self.udp_ipv4_required && !self.udp_ipv6_required {
+            return self.table_complete("udp") && self.table_complete("udp6");
+        }
+        (!self.udp_ipv4_required || self.table_complete("udp"))
+            && (!self.udp_ipv6_required || self.table_complete("udp6"))
     }
 
     pub fn unix_counts_complete(&self) -> bool {
@@ -643,7 +664,7 @@ fn network_coverage_reason(
     brief: &NetworkBrief,
     has_tcp_lifetime: bool,
 ) -> Option<NetworkRateReason> {
-    if !brief.fd_scan_available || !brief.fd_scan_complete {
+    if !brief.fd_scan_available || !brief.fd_scan_complete || !brief.inventory_stable {
         Some(NetworkRateReason::InventoryUnavailable)
     } else if !brief.tcp_counts_complete() {
         Some(NetworkRateReason::TcpCountersIncomplete)
@@ -751,15 +772,27 @@ fn capture_snapshot_inner_with_probe(
     // Memory layout from maps and the target executable
     let maps = procfs::read_maps(pid).unwrap_or_default();
     let mut layout = MemoryLayout::default();
+    let mut heap_start = u64::MAX;
+    let mut heap_end = 0u64;
+    let mut stack_low = u64::MAX;
+    let mut stack_high = 0u64;
     for m in &maps {
         if m.pathname == "[heap]" {
-            layout.heap_start = m.start;
-            layout.heap_end = m.end;
+            heap_start = heap_start.min(m.start);
+            heap_end = heap_end.max(m.end);
         }
         if m.pathname == "[stack]" {
-            layout.stack_start = m.end; // stack grows down, start is high
-            layout.stack_end = m.start;
+            stack_low = stack_low.min(m.start);
+            stack_high = stack_high.max(m.end);
         }
+    }
+    if heap_start != u64::MAX {
+        layout.heap_start = heap_start;
+        layout.heap_end = heap_end;
+    }
+    if stack_low != u64::MAX {
+        layout.stack_start = stack_high; // stack grows down, start is high
+        layout.stack_end = stack_low;
     }
     let exe_link = proc_root().join(pid).join("exe");
     let exe_layout = match sampler.as_mut() {
@@ -1006,6 +1039,7 @@ mod tests {
         let mut brief = NetworkBrief {
             fd_scan_available: true,
             fd_scan_complete: true,
+            inventory_stable: true,
             tcp_counters_complete: true,
             table_errors: vec![NetworkTableError {
                 table: "unix",
@@ -1020,6 +1054,43 @@ mod tests {
         assert_eq!(
             network_coverage_reason(&brief, true),
             Some(NetworkRateReason::TcpCountersIncomplete)
+        );
+    }
+
+    #[test]
+    fn ipv4_only_coverage_ignores_missing_ipv6_tables() {
+        let brief = NetworkBrief {
+            fd_scan_available: true,
+            fd_scan_complete: true,
+            inventory_stable: true,
+            tcp_ipv4_required: true,
+            tcp_ipv6_required: false,
+            udp_ipv4_required: true,
+            udp_ipv6_required: false,
+            tcp_counters_complete: true,
+            table_errors: vec![
+                NetworkTableError { table: "tcp6", error: NetworkReadError::NotFound },
+                NetworkTableError { table: "udp6", error: NetworkReadError::NotFound },
+            ],
+            ..Default::default()
+        };
+        assert!(brief.tcp_counts_complete());
+        assert!(brief.udp_counts_complete());
+        assert_eq!(network_coverage_reason(&brief, true), None);
+    }
+
+    #[test]
+    fn changing_inventory_invalidates_network_rates() {
+        let brief = NetworkBrief {
+            fd_scan_available: true,
+            fd_scan_complete: true,
+            inventory_stable: false,
+            tcp_counters_complete: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            network_coverage_reason(&brief, true),
+            Some(NetworkRateReason::InventoryUnavailable)
         );
     }
 
@@ -1162,6 +1233,31 @@ mod tests {
         assert!(sampler.network.is_empty());
         assert!(!sampler.network_initialized);
         assert!(sampler.io.is_none());
+    }
+
+    #[test]
+    fn split_heap_and_stack_mappings_are_aggregated() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = TempDir::new().unwrap();
+        write_capture_proc(&dir, 100);
+        fs::write(
+            dir.path().join("123/maps"),
+            "01000000-01001000 rw-p 00000000 00:00 0 [heap]\n\
+             01800000-01802000 rw-p 00000000 00:00 0 [heap]\n\
+             7ffd00000000-7ffd00001000 rw-p 00000000 00:00 0 [stack]\n\
+             7ffe00000000-7ffe00002000 rw-p 00000000 00:00 0 [stack]\n",
+        )
+        .unwrap();
+        std::env::set_var("PROCLENS_PROC_DIR", dir.path());
+
+        let mut sampler = Sampler::new();
+        let snapshot = capture_snapshot_with_sampler("123", View::Overview, &mut sampler).unwrap();
+
+        std::env::remove_var("PROCLENS_PROC_DIR");
+        assert_eq!(snapshot.memory_layout.heap_start, 0x0100_0000);
+        assert_eq!(snapshot.memory_layout.heap_end, 0x0180_2000);
+        assert_eq!(snapshot.memory_layout.stack_start, 0x7ffe_0000_2000);
+        assert_eq!(snapshot.memory_layout.stack_end, 0x7ffd_0000_0000);
     }
 
     #[test]

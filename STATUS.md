@@ -96,12 +96,17 @@ bars. No open High, Medium, or unaddressed Low issues remain.
 - [x] Post-UID correctness Phase 1: picker-pause sampling baselines are reset
       on return, and process snapshots/summaries reject start-time changes
       during collection instead of mixing PID generations
+- [x] Post-UID correctness Phase 2: split heap/stack VMAs are aggregated,
+      unstable socket inventories are retried or marked partial, unknown
+      sockets are counted without fake endpoints, table completeness is scoped
+      to observed address families, and status access errors are distinct from
+      missing processes
 - [x] Version plumbing: `build.rs` injects `PROCLENS_VERSION`
 - [x] Release pipeline: binary-only `proclens-vX.Y.Z-linux.tar.gz` with
       userspace install/uninstall scripts
 - [x] Devbox, Makefile shim, Docker E2E with optional corporate CA bundle
 - [x] CI: build, fmt, clippy `-D warnings`, test, cargo-audit, Docker E2E
-- [x] Tests: 108 unit + 19 integration + 15 PTY + 14 Docker E2E assertions
+- [x] Tests: 115 unit + 21 integration + 15 PTY + 14 Docker E2E assertions
 - [x] Benchmark: `capture_snapshot` ~0.08ms (target <20ms)
 - [x] Docs: README, TECHNICAL, TESTING, CODE_QUALITY, SCRIPTS, RELEASE,
       copilot-instructions, update-docs-agent

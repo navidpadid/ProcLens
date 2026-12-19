@@ -95,15 +95,17 @@ behavior, and `status: unavailable` handling.
 - `procfs.rs` — status/stat/io/maps parsing, strict truncation rejection,
   numeric process enumeration, process summaries with real-UID parsing, and
   `clk_tck` fallback normalization
-- `net.rs` — socket inode mapping, FD/table coverage, duplicate FD accounting,
-  destination/local route selection, address parsing, protocol counts
+- `net.rs` — socket inode mapping, stable FD/table observations and retry,
+  unknown-socket accounting, family-scoped table coverage, duplicate FD
+  accounting, destination/local route selection, address parsing, protocol counts
 - `netlink.rs` — `tcp_info` parsing, family-scoped completeness, and
   `NLM_F_DUMP_INTR` rejection
 - `elf.rs` — synthetic ELF `.bss` extraction, PIE load bias, static-description
   caching, relocation from cached data, and identity invalidation
 - `collector.rs` — reusable per-ID CPU sampling, validity-aware
   CPU/IO/network/per-socket rates, counter resets, membership changes,
-  coverage reasons, and ELF cache lifecycle
+  family-scoped coverage reasons, split heap/stack aggregation, sampling
+  resets, process-generation validation, and ELF cache lifecycle
 - `process_picker.rs` — filter/sort/selection reconciliation, start-time
   identity, CPU refresh/pruning, numeric UID rendering and `N/A` fallback,
   narrow rendering, input handling, and a 2,000-process stress fixture
@@ -111,7 +113,8 @@ behavior, and `status: unavailable` handling.
   process-list/manual-PID/quit outcomes
 - `live.rs` — hotspot ordering, common-scale bars, full-history scale selection
 - `tests/integration.rs` — end-to-end output anchors via `assert_cmd`, including
-  unavailable inventory, `KPRIO`/`NICE`, relative memory sizes, and rate reasons
+  unavailable/unstable inventory, unknown-socket accounting, status-access
+  errors, `KPRIO`/`NICE`, relative memory sizes, and rate reasons
 - `tests/pty_live.rs` — startup chooser navigation/process-list/manual-PID/cancel
   paths, picker navigation/filter/selection/manual fallback, 5-second automatic
   list refresh, picker cancellation and `0` switching, terminal restore,

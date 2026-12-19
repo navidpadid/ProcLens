@@ -171,12 +171,15 @@ fn print_memory_layout(snap: &Snapshot) {
 
 pub fn print_network_socket_counts(nb: &NetworkBrief) {
     if nb.inventory_complete {
+        let other =
+            if nb.other_count > 0 { format!(", other: {}", nb.other_count) } else { String::new() };
         emitln!(
-            "sockets_total: {} (tcp: {}, udp: {}, unix: {})",
+            "sockets_total: {} (tcp: {}, udp: {}, unix: {}{})",
             nb.sockets_total,
             nb.tcp_count,
             nb.udp_count,
-            nb.unix_count
+            nb.unix_count,
+            other
         );
         emitln!("socket_fds: {}", nb.socket_fds);
     } else if !nb.fd_scan_available {
@@ -191,14 +194,29 @@ pub fn print_network_socket_counts(nb: &NetworkBrief) {
         let udp = if nb.udp_counts_complete() { nb.udp_count.to_string() } else { "?".to_string() };
         let unix =
             if nb.unix_counts_complete() { nb.unix_count.to_string() } else { "?".to_string() };
+        let show_other = nb.other_count > 0 || !nb.table_errors.is_empty() || !nb.inventory_stable;
+        let other = if show_other {
+            let value = if nb.fd_scan_complete && nb.table_errors.is_empty() {
+                nb.other_count.to_string()
+            } else {
+                "?".to_string()
+            };
+            format!(", other: {value}")
+        } else {
+            String::new()
+        };
         emitln!(
-            "sockets_total: {} (tcp: {}, udp: {}, unix: {}) (partial)",
+            "sockets_total: {} (tcp: {}, udp: {}, unix: {}{}) (partial)",
             nb.sockets_total,
             tcp,
             udp,
-            unix
+            unix,
+            other
         );
         emitln!("socket_fds: {} (partial)", nb.socket_fds);
+    }
+    if !nb.inventory_stable {
+        emitln!("socket_inventory: partial (inventory changed during collection)");
     }
     if !nb.fd_scan_available || !nb.fd_scan_complete {
         if let Some(error) = nb.inventory_error {
@@ -308,7 +326,7 @@ fn print_sockets(snap: &Snapshot) {
         emitln!("  Socket inventory {status} ({reason})");
     }
     if snap.sockets.is_empty() {
-        if snap.network_brief.fd_scan_complete {
+        if snap.network_brief.inventory_complete {
             emitln!("  No open sockets");
         }
     } else {

@@ -144,6 +144,20 @@ fn missing_process_fails_with_hint() {
 }
 
 #[test]
+fn inaccessible_process_status_is_not_reported_as_missing() {
+    let proc = TempDir::new().unwrap();
+    fs::write(proc.path().join("123"), "not a directory").unwrap();
+    Command::cargo_bin("proclens")
+        .unwrap()
+        .env("PROCLENS_PROC_DIR", proc.path())
+        .arg("123")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("failed to access process 123"))
+        .stderr(predicate::str::contains("no such process").not());
+}
+
+#[test]
 fn missing_io_reports_unavailable() {
     let proc = fake_proc();
     fs::remove_file(proc.path().join("123/io")).unwrap();
@@ -193,6 +207,20 @@ fn missing_udp_table_does_not_invalidate_tcp_counters() {
         .stdout(predicate::str::contains("drops: N/A"))
         .stdout(predicate::str::contains("drops_complete: false"))
         .stdout(predicate::str::contains("tcp_queue_bytes: rx=0 tx=0 (queued)"));
+}
+
+#[test]
+fn unknown_socket_family_is_counted_without_fake_endpoints() {
+    let proc = fake_proc();
+    std::os::unix::fs::symlink("socket:[9999]", proc.path().join("123/fd/9")).unwrap();
+    Command::cargo_bin("proclens")
+        .unwrap()
+        .env("PROCLENS_PROC_DIR", proc.path())
+        .arg("123")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("sockets_total: 2 (tcp: 1, udp: 0, unix: 0, other: 1)"))
+        .stdout(predicate::str::contains("Local:  unknown  Remote: unknown"));
 }
 
 #[test]

@@ -33,9 +33,16 @@ fn main() {
 
         // Check process exists
         let status_path = config::proc_root().join(&pid).join("status");
-        if !status_path.exists() {
-            eprintln!("error: no such process: {}", pid);
-            eprintln!("hint: check PID or try sudo for other users' processes");
+        if let Err(error) = std::fs::metadata(&status_path) {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                eprintln!("error: no such process: {}", pid);
+                eprintln!("hint: check PID or try sudo for other users' processes");
+            } else {
+                eprintln!("error: failed to access process {}: {}", pid, error);
+                eprintln!(
+                    "hint: check PID and permissions, or try sudo for other users' processes"
+                );
+            }
             std::process::exit(1);
         }
 

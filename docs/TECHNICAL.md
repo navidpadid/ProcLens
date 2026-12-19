@@ -43,8 +43,8 @@ No kernel module is required. No `insmod`/`rmmod`. No kernel headers at build ti
 | **Code Section** | `.text` section; fallback aggregates executable `PT_LOAD` segments | ELF section/program headers |
 | **Data Section** | `.data` section; fallback aggregates writable `PT_LOAD` file ranges | ELF section/program headers |
 | **BSS Section** | `.bss` section bounds | `goblin` on `/proc/pid/exe` |
-| **Heap Section** | Dynamic allocation | `maps` [heap] |
-| **Stack** | Stack region | `maps` [stack] |
+| **Heap Section** | Enclosing bounds of all `maps` `[heap]` VMAs | `maps` [heap] |
+| **Stack** | Enclosing bounds of all `maps` `[stack]` VMAs | `maps` [stack] |
 | **ELF Base** | Load bias plus first `PT_LOAD` address | ELF program headers |
 
 The memory visualization is a relative-size chart, not an address map. Bars are
@@ -144,8 +144,8 @@ overflow.
 |-------|-------------|--------|
 | **sockets_total** | Unique socket inodes, including protocol counts | `fd/` inode deduplication |
 | **socket_fds** | Socket directory entries, including duplicate FDs for one socket | `fd/` scan |
-| **tcp/udp/unix** | Unique sockets by protocol, or `?` when that family is incomplete | `/proc/net/*` inode join |
-| **socket_inventory** | FD scan and per-table coverage; failures are `unavailable`/`partial`, not zero sockets | `fd/` and `/proc/net/*` read results |
+| **tcp/udp/unix/other** | Unique sockets by protocol, or `?` when that family is incomplete; `other` contains non-TCP/UDP/Unix sockets | `/proc/net/*` inode join |
+| **socket_inventory** | Stable FD scan and per-table coverage; failures are `unavailable`/`partial`, not zero sockets | repeated `fd/` and `/proc/net/*` observations |
 | **rx/tx bytes/packets** | TCP lifetime counters only; `N/A` when the scoped counters are unavailable | `NETLINK_SOCK_DIAG` |
 | **tcp_queue_bytes** | Established TCP queue occupancy | `/proc/net/*` |
 | **tcp_listen_backlog** | Pending TCP listener connections | `/proc/net/tcp{,6}` receive queue |
@@ -159,15 +159,21 @@ overflow.
 
 FD and table reads carry typed errors. An FD that disappears between `readdir`
 and `readlink` is ignored, but permission/read failures make the inventory
-partial or unavailable. A Unix-table failure does not invalidate complete TCP
-coverage. `sockets_total` and protocol counts are unique inodes while
-`socket_fds` counts directory entries, so `dup()` does not double counters.
+partial or unavailable. Collection compares repeated FD snapshots and protocol
+table identities; a bounded retry handles concurrent socket creation/teardown,
+and persistent changes are marked `partial (inventory changed during
+collection)` instead of being presented as a coherent snapshot. A Unix-table
+failure does not invalidate complete TCP coverage. `sockets_total` and protocol
+counts are unique inodes while `socket_fds` counts directory entries, so `dup()`
+does not double counters. Unknown non-IP sockets are counted in `other` and
+shown with `unknown` endpoints rather than fabricated `0.0.0.0:0` addresses.
 Connected TCP/UDP route inference uses the destination address; listeners and
 unconnected sockets use the local/bind address. Route-table lookup remains a
 fallback, not full policy-routing parity.
 
-Netlink completeness is scoped to the address families used by the target.
-An unused IPv6 failure does not invalidate IPv4-only rates, while
+Netlink and protocol-table completeness are scoped to the address families used
+by the target. An unused IPv6 failure does not invalidate IPv4-only TCP/UDP
+metrics, while a used-family failure remains incomplete. Netlink
 `NLM_F_DUMP_INTR` rejects the affected dump instead of accepting interrupted
 results. Aggregate and per-socket rates require two samples of the same TCP
 socket set. One-shot per-socket rates are `N/A (needs two live samples)`;

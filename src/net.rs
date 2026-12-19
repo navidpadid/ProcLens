@@ -372,7 +372,7 @@ fn inferred_interface(pid: &str, local: &str, remote: &str, family: &str, state:
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct FdSocketScan {
     sockets: Vec<(u32, u64)>,
     available: bool,
@@ -483,98 +483,169 @@ fn add_netdev(netdevs: &mut Vec<(String, usize)>, name: String) {
     }
 }
 
-pub fn collect(pid: &str) -> (Vec<SocketInfo>, NetworkBrief) {
-    let net_dir = proc_root().join(pid).join("net");
+const MAX_INVENTORY_ATTEMPTS: usize = 3;
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct TableIdentity {
+    inode: u64,
+    family: String,
+    sock_type: String,
+    proto: String,
+    local: String,
+    remote: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TableObservation {
+    identities: Vec<TableIdentity>,
+    errors: Vec<NetworkTableError>,
+}
+
+fn table_observation(
+    index: &HashMap<u64, NetEntry>,
+    errors: &[NetworkTableError],
+) -> TableObservation {
+    let mut identities: Vec<TableIdentity> = index
+        .values()
+        .map(|entry| TableIdentity {
+            inode: entry.inode,
+            family: entry.family.clone(),
+            sock_type: entry.sock_type.clone(),
+            proto: entry.proto.clone(),
+            local: entry.local.clone(),
+            remote: entry.remote.clone(),
+        })
+        .collect();
+    identities.sort();
+    let mut errors = errors.to_vec();
+    errors.sort_by_key(|entry| entry.table);
+    TableObservation { identities, errors }
+}
+
+fn load_table_index(net_dir: &Path) -> (HashMap<u64, NetEntry>, Vec<NetworkTableError>) {
     let mut table_errors = Vec::new();
     let mut index = HashMap::new();
+    index.extend(build_index(load_inet_table(net_dir, "tcp", "AF_INET", "TCP", &mut table_errors)));
     index.extend(build_index(load_inet_table(
-        &net_dir,
-        "tcp",
-        "AF_INET",
-        "TCP",
-        &mut table_errors,
-    )));
-    index.extend(build_index(load_inet_table(
-        &net_dir,
+        net_dir,
         "tcp6",
         "AF_INET6",
         "TCP",
         &mut table_errors,
     )));
+    index.extend(build_index(load_inet_table(net_dir, "udp", "AF_INET", "UDP", &mut table_errors)));
     index.extend(build_index(load_inet_table(
-        &net_dir,
-        "udp",
-        "AF_INET",
-        "UDP",
-        &mut table_errors,
-    )));
-    index.extend(build_index(load_inet_table(
-        &net_dir,
+        net_dir,
         "udp6",
         "AF_INET6",
         "UDP",
         &mut table_errors,
     )));
-    index.extend(build_index(load_unix_table(&net_dir, &mut table_errors)));
+    index.extend(build_index(load_unix_table(net_dir, &mut table_errors)));
+    (index, table_errors)
+}
 
-    let fd_scan = socket_inodes(pid);
-    let drops_complete = fd_scan.complete
-        && !table_errors.iter().any(|entry| entry.table == "udp" || entry.table == "udp6");
-    let fd_inodes = fd_scan.sockets;
-    let mut need_ipv4 = false;
-    let mut need_ipv6 = false;
-    for (_, inode) in &fd_inodes {
-        if let Some(entry) = index.get(inode).filter(|entry| entry.proto == "TCP") {
-            match entry.family.as_str() {
-                "AF_INET" => need_ipv4 = true,
-                "AF_INET6" => need_ipv6 = true,
-                _ => {}
-            }
+fn required_families(
+    fd_sockets: &[(u32, u64)],
+    index: &HashMap<u64, NetEntry>,
+) -> (bool, bool, bool, bool) {
+    let mut tcp_ipv4 = false;
+    let mut tcp_ipv6 = false;
+    let mut udp_ipv4 = false;
+    let mut udp_ipv6 = false;
+    for (_, inode) in fd_sockets {
+        let Some(entry) = index.get(inode) else { continue };
+        match (entry.proto.as_str(), entry.family.as_str()) {
+            ("TCP", "AF_INET") => tcp_ipv4 = true,
+            ("TCP", "AF_INET6") => tcp_ipv6 = true,
+            ("UDP", "AF_INET") => udp_ipv4 = true,
+            ("UDP", "AF_INET6") => udp_ipv6 = true,
+            _ => {}
         }
     }
+    (tcp_ipv4, tcp_ipv6, udp_ipv4, udp_ipv6)
+}
+
+struct CollectionAttempt {
+    sockets: Vec<SocketInfo>,
+    brief: NetworkBrief,
+    stable: bool,
+}
+
+fn collect_attempt(pid: &str, attempt: usize, probe: &mut impl FnMut(usize)) -> CollectionAttempt {
+    let net_dir = proc_root().join(pid).join("net");
+    let fd_before = socket_inodes(pid);
+    probe(attempt);
+    let (index, table_errors) = load_table_index(&net_dir);
+    let first_observation = table_observation(&index, &table_errors);
+    let (second_index, second_errors) = load_table_index(&net_dir);
+    let second_observation = table_observation(&second_index, &second_errors);
+
+    let (need_ipv4, need_ipv6, _, _) = required_families(&fd_before.sockets, &index);
     let need_netlink =
-        crate::netlink::available_for(pid) && (need_ipv4 || need_ipv6) && fd_scan.complete;
+        crate::netlink::available_for(pid) && (need_ipv4 || need_ipv6) && fd_before.complete;
     let tcp_diag = if need_netlink { crate::netlink::tcp_stats().ok() } else { None };
     let tcp_diag_complete = if need_netlink {
         tcp_diag.as_ref().is_some_and(|diag| diag.complete_for(need_ipv4, need_ipv6))
     } else {
         true
     };
-    let mut sockets = Vec::new();
-    let mut unique_sockets = Vec::new();
-    let mut seen_inodes = HashSet::new();
+
+    let fd_scan = socket_inodes(pid);
+    let stable = fd_before == fd_scan && first_observation == second_observation;
+    let fd_inodes = fd_scan.sockets;
+    let (tcp_ipv4_required, tcp_ipv6_required, udp_ipv4_required, udp_ipv6_required) =
+        required_families(&fd_inodes, &index);
+    let any_udp = udp_ipv4_required || udp_ipv6_required;
+    let udp_tables_complete = if any_udp {
+        (!udp_ipv4_required || !table_errors.iter().any(|entry| entry.table == "udp"))
+            && (!udp_ipv6_required || !table_errors.iter().any(|entry| entry.table == "udp6"))
+    } else {
+        !table_errors.iter().any(|entry| entry.table == "udp" || entry.table == "udp6")
+    };
+    let drops_complete = fd_scan.complete && udp_tables_complete;
+
     let mut brief = NetworkBrief {
         fd_scan_available: fd_scan.available,
         fd_scan_complete: fd_scan.complete,
+        inventory_stable: stable,
         inventory_error: fd_scan.error,
         table_errors,
+        tcp_ipv4_required,
+        tcp_ipv6_required,
+        udp_ipv4_required,
+        udp_ipv6_required,
         drops_complete,
         ..Default::default()
     };
-    brief.inventory_complete =
-        brief.fd_scan_available && brief.fd_scan_complete && brief.table_errors.is_empty();
-    let mut tcp_counters_complete =
-        brief.fd_scan_complete && brief.table_complete("tcp") && brief.table_complete("tcp6");
+    brief.inventory_complete = stable
+        && brief.fd_scan_available
+        && brief.fd_scan_complete
+        && brief.table_errors.is_empty();
+    let mut tcp_counters_complete = brief.tcp_counts_complete();
 
+    let mut sockets = Vec::new();
+    let mut unique_sockets = Vec::new();
+    let mut seen_inodes = HashSet::new();
     for (fd, inode) in fd_inodes {
         brief.socket_fds += 1;
         let entry = index.get(&inode);
         let (family, sock_type, proto, state, local, remote) = match entry {
-            Some(e) => (
-                e.family.clone(),
-                e.sock_type.clone(),
-                e.proto.clone(),
-                e.state.clone(),
-                e.local.clone(),
-                e.remote.clone(),
+            Some(entry) => (
+                entry.family.clone(),
+                entry.sock_type.clone(),
+                entry.proto.clone(),
+                entry.state.clone(),
+                entry.local.clone(),
+                entry.remote.clone(),
             ),
             None => (
                 "UNKNOWN".to_string(),
                 "UNKNOWN".to_string(),
                 "OTHER".to_string(),
                 "UNKNOWN".to_string(),
-                "0.0.0.0:0".to_string(),
-                "0.0.0.0:0".to_string(),
+                "unknown".to_string(),
+                "unknown".to_string(),
             ),
         };
 
@@ -587,44 +658,31 @@ pub fn collect(pid: &str) -> (Vec<SocketInfo>, NetworkBrief) {
             TrafficSource::TcpLifetime
         } else {
             match entry {
-                Some(e) if e.proto == "TCP" => TrafficSource::Queue,
-                Some(e) if e.proto == "UDP" => TrafficSource::UdpSocketMemory,
+                Some(entry) if entry.proto == "TCP" => TrafficSource::Queue,
+                Some(entry) if entry.proto == "UDP" => TrafficSource::UdpSocketMemory,
                 _ => TrafficSource::Unavailable,
             }
         };
-        let rx_packets = diag.map(|d| d.rx_packets).unwrap_or(0);
-        let tx_packets = diag.map(|d| d.tx_packets).unwrap_or(0);
-        let rx_bytes = diag.map(|d| d.rx_bytes).unwrap_or(0);
-        let tx_bytes = diag.map(|d| d.tx_bytes).unwrap_or(0);
-        let tcp_retransmits = diag.map(|d| d.retransmits).unwrap_or(0);
-        let if_index = diag.map(|d| d.if_index).unwrap_or(0);
-        let queued_rx_bytes = entry.map_or(0, |e| e.queued_rx_bytes);
-        let queued_tx_bytes = entry.map_or(0, |e| e.queued_tx_bytes);
-        let tcp_listen_backlog = entry.map_or(0, |e| e.tcp_listen_backlog);
-        let udp_rx_alloc_bytes = entry.map_or(0, |e| e.udp_rx_alloc_bytes);
-        let udp_tx_alloc_bytes = entry.map_or(0, |e| e.udp_tx_alloc_bytes);
-        let drops = entry.and_then(|e| e.drops);
-
         let socket = SocketInfo {
             fd,
             inode,
-            if_index,
+            if_index: diag.map(|diag| diag.if_index).unwrap_or(0),
             family,
             sock_type,
             state,
             proto,
             traffic_source,
-            rx_packets,
-            rx_bytes,
-            tx_packets,
-            tx_bytes,
-            queued_rx_bytes,
-            queued_tx_bytes,
-            tcp_listen_backlog,
-            udp_rx_alloc_bytes,
-            udp_tx_alloc_bytes,
-            drops,
-            tcp_retransmits,
+            rx_packets: diag.map(|diag| diag.rx_packets).unwrap_or(0),
+            rx_bytes: diag.map(|diag| diag.rx_bytes).unwrap_or(0),
+            tx_packets: diag.map(|diag| diag.tx_packets).unwrap_or(0),
+            tx_bytes: diag.map(|diag| diag.tx_bytes).unwrap_or(0),
+            tcp_retransmits: diag.map(|diag| diag.retransmits).unwrap_or(0),
+            queued_rx_bytes: entry.map_or(0, |entry| entry.queued_rx_bytes),
+            queued_tx_bytes: entry.map_or(0, |entry| entry.queued_tx_bytes),
+            tcp_listen_backlog: entry.map_or(0, |entry| entry.tcp_listen_backlog),
+            udp_rx_alloc_bytes: entry.map_or(0, |entry| entry.udp_rx_alloc_bytes),
+            udp_tx_alloc_bytes: entry.map_or(0, |entry| entry.udp_tx_alloc_bytes),
+            drops: entry.and_then(|entry| entry.drops),
             local,
             remote,
             ..Default::default()
@@ -645,7 +703,7 @@ pub fn collect(pid: &str) -> (Vec<SocketInfo>, NetworkBrief) {
             "TCP" => brief.tcp_count += 1,
             "UDP" => brief.udp_count += 1,
             _ if socket.family == "AF_UNIX" => brief.unix_count += 1,
-            _ => {}
+            _ => brief.other_count += 1,
         }
 
         if socket.traffic_source == TrafficSource::TcpLifetime {
@@ -709,7 +767,7 @@ pub fn collect(pid: &str) -> (Vec<SocketInfo>, NetworkBrief) {
         }
     }
 
-    talkers.sort_by_key(|t: &TopTalker| std::cmp::Reverse(t.total_bytes));
+    talkers.sort_by_key(|talker: &TopTalker| std::cmp::Reverse(talker.total_bytes));
     talkers.truncate(MAX_TOP_TALKERS);
     for (index, talker) in talkers.iter_mut().enumerate() {
         talker.rank = index + 1;
@@ -726,9 +784,33 @@ pub fn collect(pid: &str) -> (Vec<SocketInfo>, NetworkBrief) {
     brief.net_devices = netdevs;
     brief.top_talkers = talkers;
 
-    (sockets, brief)
+    CollectionAttempt { sockets, brief, stable }
 }
 
+fn collect_with_probe(pid: &str, mut probe: impl FnMut(usize)) -> (Vec<SocketInfo>, NetworkBrief) {
+    let mut fallback = None;
+    for attempt in 0..MAX_INVENTORY_ATTEMPTS {
+        let result = collect_attempt(pid, attempt, &mut probe);
+        if result.stable {
+            return (result.sockets, result.brief);
+        }
+        fallback = Some(result);
+    }
+
+    let mut result = fallback.expect("at least one inventory attempt");
+    result.brief.inventory_stable = false;
+    result.brief.inventory_complete = false;
+    result.brief.tcp_counters_complete = false;
+    result.brief.drops_complete = false;
+    for socket in &mut result.sockets {
+        socket.rates_valid = false;
+    }
+    (result.sockets, result.brief)
+}
+
+pub fn collect(pid: &str) -> (Vec<SocketInfo>, NetworkBrief) {
+    collect_with_probe(pid, |_| {})
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -931,6 +1013,118 @@ mod tests {
         assert_eq!(brief.udp_rx_alloc_bytes, 32);
         assert_eq!(brief.udp_tx_alloc_bytes, 16);
         assert_eq!(brief.net_devices, vec![("lo".to_string(), 1), ("unknown".to_string(), 1)]);
+    }
+
+    #[test]
+    fn unknown_socket_uses_other_bucket_without_fake_endpoints() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        write_empty_net_tables(root);
+        fs::create_dir_all(root.join("321/fd")).unwrap();
+        std::os::unix::fs::symlink("socket:[9999]", root.join("321/fd/3")).unwrap();
+        std::env::set_var("PROCLENS_PROC_DIR", root.to_str().unwrap());
+
+        let (sockets, brief) = collect("321");
+
+        std::env::remove_var("PROCLENS_PROC_DIR");
+        assert_eq!(sockets.len(), 1);
+        assert_eq!(sockets[0].family, "UNKNOWN");
+        assert_eq!(sockets[0].proto, "OTHER");
+        assert_eq!(sockets[0].local, "unknown");
+        assert_eq!(sockets[0].remote, "unknown");
+        assert!(!sockets[0].local.contains("0.0.0.0"));
+        assert_eq!(brief.sockets_total, 1);
+        assert_eq!(brief.tcp_count, 0);
+        assert_eq!(brief.udp_count, 0);
+        assert_eq!(brief.unix_count, 0);
+        assert_eq!(brief.other_count, 1);
+        assert!(brief.inventory_complete);
+        assert!(brief.inventory_stable);
+    }
+
+    #[test]
+    fn changing_fd_inventory_is_retried_until_stable() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        write_empty_net_tables(root);
+        fs::create_dir_all(root.join("321/fd")).unwrap();
+        std::env::set_var("PROCLENS_PROC_DIR", root.to_str().unwrap());
+
+        let (_, brief) = collect_with_probe("321", |attempt| {
+            if attempt == 0 {
+                std::os::unix::fs::symlink("socket:[9999]", root.join("321/fd/9")).unwrap();
+            }
+        });
+
+        std::env::remove_var("PROCLENS_PROC_DIR");
+        assert!(brief.inventory_stable);
+        assert!(brief.inventory_complete);
+        assert_eq!(brief.socket_fds, 1);
+        assert_eq!(brief.other_count, 1);
+    }
+
+    #[test]
+    fn persistently_changing_fd_inventory_is_not_complete() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        write_empty_net_tables(root);
+        fs::create_dir_all(root.join("321/fd")).unwrap();
+        std::env::set_var("PROCLENS_PROC_DIR", root.to_str().unwrap());
+
+        let (_, brief) = collect_with_probe("321", |attempt| {
+            let fd = 10 + attempt as u32;
+            std::os::unix::fs::symlink(
+                format!("socket:[{}]", 9000 + attempt),
+                root.join(format!("321/fd/{fd}")),
+            )
+            .unwrap();
+        });
+
+        std::env::remove_var("PROCLENS_PROC_DIR");
+        assert!(!brief.inventory_stable);
+        assert!(!brief.inventory_complete);
+        assert!(!brief.tcp_counters_complete);
+        assert!(!brief.drops_complete);
+        assert_eq!(brief.socket_fds, MAX_INVENTORY_ATTEMPTS);
+        assert_eq!(brief.other_count, MAX_INVENTORY_ATTEMPTS);
+    }
+
+    #[test]
+    fn missing_ipv6_tables_do_not_invalidate_ipv4_socket_metrics() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        write_empty_net_tables(root);
+        write(
+            &root.join("321/net/tcp"),
+            "  sl local_address rem_address st tx_queue:rx_queue tr tm->when retrnsmt uid timeout inode\n   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 4242 1 0000000000000000 0 0 0 0 0\n",
+        );
+        write(
+            &root.join("321/net/udp"),
+            "  sl local_address rem_address st tx_queue:rx_queue tr tm->when retrnsmt uid timeout inode ref pointer drops\n   0: 00000000:14E9 00000000:0000 07 00000010:00000020 00:00000000 00000000 1000 0 5252 2 0000000000000000 19989\n",
+        );
+        fs::remove_file(root.join("321/net/tcp6")).unwrap();
+        fs::remove_file(root.join("321/net/udp6")).unwrap();
+        fs::create_dir_all(root.join("321/fd")).unwrap();
+        std::os::unix::fs::symlink("socket:[4242]", root.join("321/fd/3")).unwrap();
+        std::os::unix::fs::symlink("socket:[5252]", root.join("321/fd/4")).unwrap();
+        std::env::set_var("PROCLENS_PROC_DIR", root.to_str().unwrap());
+
+        let (_, brief) = collect("321");
+
+        std::env::remove_var("PROCLENS_PROC_DIR");
+        assert!(brief.tcp_ipv4_required);
+        assert!(!brief.tcp_ipv6_required);
+        assert!(brief.udp_ipv4_required);
+        assert!(!brief.udp_ipv6_required);
+        assert!(brief.tcp_counts_complete());
+        assert!(brief.udp_counts_complete());
+        assert!(brief.drops_complete);
+        assert_eq!(brief.table_errors.len(), 2);
+        assert!(!brief.inventory_complete);
     }
 
     fn proc_ipv4(ip: &str) -> String {
