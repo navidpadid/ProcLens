@@ -31,7 +31,7 @@ PROCLENS_PROC_DIR=/tmp/fake_proc ./target/release/proclens 123
 ## E2E Tests (Docker)
 
 ```bash
-./e2e.sh
+./tests/e2e.sh
 ```
 
 Builds a Linux image and runs 14 assertions covering one-shot sections, the
@@ -39,7 +39,7 @@ multi-threaded helper, missing-PID errors, and help/version. If your network
 intercepts TLS, provide a CA bundle:
 
 ```bash
-PROCLENS_CA_BUNDLE=/path/to/ca-bundle.crt ./e2e.sh
+PROCLENS_CA_BUNDLE=/path/to/ca-bundle.crt ./tests/e2e.sh
 ```
 
 ## Multi-threaded Test
@@ -143,7 +143,7 @@ behavior, and `status: unavailable` handling.
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 cargo test --all-targets
-bash -n e2e.sh .github/scripts/release/*.sh
+bash -n tests/e2e.sh .github/scripts/release/*.sh
 cargo test --release --all-targets
 cargo +1.75.0 test --all-targets
 

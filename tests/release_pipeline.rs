@@ -146,13 +146,13 @@ fn release_bundle_has_verified_archive_and_installer_validation() {
 
 #[test]
 fn e2e_uses_explicit_ca_bundle_build_branches() {
-    let script = fs::read_to_string(repo_root().join("e2e.sh")).unwrap();
+    let script = fs::read_to_string(repo_root().join("tests/e2e.sh")).unwrap();
     assert!(!script.contains("BUILD_ARGS"));
     assert!(script.contains(
         "docker build --build-arg CA_CERT=.ca-bundle.crt -f Dockerfile.e2e -t proclens-e2e ."
     ));
     assert!(script.contains("docker build -f Dockerfile.e2e -t proclens-e2e ."));
-    run(Command::new("bash").arg("-n").arg(repo_root().join("e2e.sh")));
+    run(Command::new("bash").arg("-n").arg(repo_root().join("tests/e2e.sh")));
 }
 
 #[test]

@@ -145,10 +145,10 @@ jobs:
         run: cargo test --all-targets
 
       - name: Check shell syntax
-        run: bash -n e2e.sh .github/scripts/release/*.sh
+        run: bash -n tests/e2e.sh .github/scripts/release/*.sh
 
       - name: Run E2E assertions
-        run: ./e2e.sh
+        run: ./tests/e2e.sh
 
   build_binaries:
     needs:

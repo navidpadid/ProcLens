@@ -1,7 +1,7 @@
 #!/bin/bash
 # E2E tests via Docker — no kernel module needed
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 
 PASS=0
 FAIL=0

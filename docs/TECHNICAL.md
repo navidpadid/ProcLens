@@ -249,7 +249,7 @@ Cargo defaults, `git describe` values, Makefile builds, and `vX.Y.Z` release
 tags all report the same semantic version form. `make unit` runs all targets;
 `make check` runs the formatting check, CI-equivalent clippy with warnings
 denied, and all-target tests. `make test` and `make run-multithread` propagate
-the command exit status instead of masking failures. `e2e.sh` uses explicit
+the command exit status instead of masking failures. `tests/e2e.sh` uses explicit
 CA/non-CA Docker build branches and is compatible with Bash 3.2.
 
 The release workflow is serialized with a repository-wide concurrency group

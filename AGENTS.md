@@ -50,7 +50,7 @@ devbox run -- cargo fmt --all
 devbox run -- cargo fmt --all -- --check
 devbox run -- cargo clippy --all-targets -- -D warnings
 devbox run -- cargo audit
-./e2e.sh
+./tests/e2e.sh
 ```
 
 `make all`, `make unit`, `make format`, `make format-check`, and `make check`
