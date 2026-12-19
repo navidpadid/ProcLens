@@ -392,11 +392,11 @@ Unit tests for all pure helpers and procfs parsing.
 
 - [TESTING.md](docs/TESTING.md) - Unit tests and troubleshooting
 - [TECHNICAL.md](docs/TECHNICAL.md) - Userspace data sources, memory layout, limitations
-- [KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md) - Tracked accuracy gaps and technical issues
+- [KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md) - Current limitations and issue-tracking status
 - [CODE_QUALITY.md](docs/CODE_QUALITY.md) - Static analysis, code formatting, best practices
 - [SCRIPTS.md](docs/SCRIPTS.md) - Devbox and automation scripts
 - [RELEASE.md](docs/RELEASE.md) - Version release process and guidelines
-- [AGENTIC_WORKFLOW.md](docs/AGENTIC_WORKFLOW.md) - High-level guide for the docs agent workflow
+- [AGENTS.md](AGENTS.md) - Repository guidance for contributors and coding agents
 
 ## Contributing
 
