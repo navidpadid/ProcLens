@@ -2,12 +2,11 @@
 
 CARGO ?= cargo
 BUILD_DIR := build
-SRC_DIR := src
 PROCLENS_VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
 
-.PHONY: all clean build install uninstall test help unit e2e check format format-check clippy build-multithread run-multithread
-
-all: build
+.PHONY: clean build install uninstall run test help e2e check format \
+        format-check lint audit bench test-release test-msrv test-integration \
+        test-pty build-multithread run-multithread
 
 build:
 	@echo "Building proclens (Rust)..."
@@ -26,13 +25,29 @@ uninstall:
 	sudo rm -f /usr/local/bin/proclens
 	@echo "Uninstalled."
 
-test: build
+run: build
 	@echo "Running proclens (one-shot, current shell PID $$$$)..."
 	$(BUILD_DIR)/proclens $$$$
 
-unit:
-	@echo "Running Rust unit tests..."
+test:
+	@echo "Running Rust tests..."
 	$(CARGO) test --all-targets
+
+test-release:
+	@echo "Running Rust tests in release mode..."
+	$(CARGO) test --release --all-targets
+
+test-msrv:
+	@echo "Running Rust tests with MSRV 1.75..."
+	$(CARGO) +1.75.0 test --all-targets
+
+test-integration:
+	@echo "Running integration tests..."
+	$(CARGO) test --test integration
+
+test-pty:
+	@echo "Running PTY tests..."
+	$(CARGO) test --test pty_live
 
 e2e:
 	@echo "Running Docker E2E tests..."
@@ -64,43 +79,56 @@ clean:
 	rm -rf $(BUILD_DIR)
 	@echo "Clean complete!"
 
-check: format-check clippy unit
+check: format-check lint test
 
-clippy:
+lint:
 	@echo "Running clippy..."
 	$(CARGO) clippy --all-targets -- -D warnings
 
 format:
 	@echo "Formatting with cargo fmt..."
-	$(CARGO) fmt
+	$(CARGO) fmt --all
 
 format-check:
 	@echo "Checking formatting..."
 	$(CARGO) fmt --all -- --check
 
+audit:
+	@echo "Running cargo audit..."
+	$(CARGO) audit
+
+bench:
+	@echo "Running snapshot benchmark..."
+	$(CARGO) bench --bench snapshot
+
 help:
 	@echo "ProcLens - Build Targets (Rust):"
 	@echo ""
 	@echo "Build Targets:"
-	@echo "  make all               - Build Rust binary (default)"
-	@echo "  make build             - Build Rust binary"
+	@echo "  make build             - Build Rust binary (default)"
 	@echo "  make build-multithread - Build multi-threaded test program"
 	@echo ""
 	@echo "Run Targets:"
+	@echo "  make run               - Build and run one-shot with current PID"
 	@echo "  make install           - Install binary to /usr/local/bin"
 	@echo "  make uninstall         - Remove binary"
-	@echo "  make test              - Build and run with current PID"
 	@echo ""
 	@echo "Test Targets:"
-	@echo "  make unit              - Run all Rust tests (cargo test --all-targets)"
+	@echo "  make test              - Run all Rust tests"
+	@echo "  make test-release      - Run all Rust tests in release mode"
+	@echo "  make test-msrv         - Run all Rust tests with Rust 1.75"
+	@echo "  make test-integration  - Run integration tests"
+	@echo "  make test-pty          - Run PTY tests"
 	@echo "  make e2e               - Run Docker end-to-end tests"
 	@echo "  make run-multithread   - Test with multi-thread program"
 	@echo ""
 	@echo "Code Quality Targets:"
 	@echo "  make check             - Run format check, clippy -D warnings, and tests"
-	@echo "  make clippy            - Run clippy"
+	@echo "  make lint              - Run clippy"
 	@echo "  make format            - Format with cargo fmt"
 	@echo "  make format-check      - Check formatting"
+	@echo "  make audit             - Run cargo audit"
+	@echo "  make bench             - Run the snapshot benchmark"
 	@echo ""
 	@echo "Cleanup Targets:"
 	@echo "  make clean             - Remove build artifacts"

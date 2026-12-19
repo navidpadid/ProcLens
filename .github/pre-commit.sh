@@ -8,11 +8,11 @@ echo ""
 
 FAILED=0
 
-# Check formatting
-if command -v cargo &>/dev/null; then
+# Check formatting and lint through the standard Make targets
+if command -v make &>/dev/null && command -v cargo &>/dev/null; then
     echo "Checking formatting..."
-    if ! cargo fmt -- --check 2>/dev/null; then
-        echo "[x] Formatting check failed! Run 'cargo fmt' to fix."
+    if ! make format-check 2>/dev/null; then
+        echo "[x] Formatting check failed! Run 'make format' to fix."
         FAILED=1
     else
         echo "[✓] Formatting check passed"
@@ -20,15 +20,14 @@ if command -v cargo &>/dev/null; then
 
     echo ""
     echo "Running clippy..."
-    if ! cargo clippy 2>&1 | grep -q "error:"; then
-        echo "[✓] Clippy passed"
-    else
+    if ! make lint; then
         echo "[x] Clippy found issues"
-        cargo clippy 2>&1 | grep "error:"
         FAILED=1
+    else
+        echo "[✓] Clippy passed"
     fi
 else
-    echo "Skipping checks (cargo not found, use devbox shell)"
+    echo "Skipping checks (make/cargo not found, use devbox shell)"
 fi
 
 echo ""

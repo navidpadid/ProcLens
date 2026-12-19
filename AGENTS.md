@@ -33,7 +33,8 @@ first userspace release.
 
 - Use Devbox (`devbox.json`) for the canonical toolchain; `devbox shell`
   provides Rust, gcc, make, and pkg-config.
-- Prefix Cargo commands with `devbox run --` when running outside the shell.
+- Make is the single task interface. Run `make <target>` inside `devbox shell`,
+  or prefix it with `devbox run --` outside the shell.
 - Rust 2021 edition, MSRV 1.75, 100-column formatting (`rustfmt.toml`).
 - The locked test/bench dependency versions must remain Rust 1.75 compatible:
   `tempfile 3.14.0`, `assert_cmd 2.0.16`, `half 2.4.1`, `rayon 1.10.0`,
@@ -44,18 +45,20 @@ first userspace release.
 ## Build, Test, and Quality Commands
 
 ```bash
-devbox run -- cargo build --release
-devbox run -- cargo test --all-targets
-devbox run -- cargo fmt --all
-devbox run -- cargo fmt --all -- --check
-devbox run -- cargo clippy --all-targets -- -D warnings
-devbox run -- cargo audit
+make build
+make test
+make test-release
+make test-msrv
+make check
+make format
+make lint
 make e2e
+make audit
+make bench
 ```
 
-`make all`, `make unit`, `make e2e`, `make format`, `make format-check`, and
-`make check` wrap the equivalent build/test/quality operations.
-`cargo audit` may report the accepted `paste` unmaintained warning
+`make help` lists all targets, including focused integration and PTY tests.
+`make audit` may report the accepted `paste` unmaintained warning
 (`RUSTSEC-2024-0436`); other findings should be addressed.
 
 ## Testing Requirements

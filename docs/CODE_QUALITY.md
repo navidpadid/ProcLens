@@ -2,41 +2,30 @@
 
 ## Tools
 
-### cargo fmt
+### Formatting
 
-Code formatter — 100-column limit, Rust 2021 edition.
+`make format` runs `cargo fmt --all`; `make format-check` verifies formatting
+without changing files. The configuration in `rustfmt.toml` uses Rust 2021 and
+a 100-column limit.
 
-```bash
-cargo fmt
-cargo fmt -- --check  # CI check
-```
+### Linting
 
-Configuration: `rustfmt.toml`
+`make lint` runs `cargo clippy --all-targets -- -D warnings`, so warnings fail
+the check.
 
-### cargo clippy
+### Tests
 
-Linter for common mistakes and style issues.
-
-```bash
-cargo clippy --all-targets -- -D warnings
-```
-
-### cargo test
-
-Unit, integration, PTY, and release-pipeline tests.
-
-```bash
-cargo test --all-targets
-```
+`make test` runs `cargo test --all-targets`, covering unit, integration, PTY,
+and release-pipeline tests.
 
 ## Quick Reference
 
 ```bash
 make format        # cargo fmt --all
 make format-check  # cargo fmt --all -- --check
-make check         # fmt check + clippy -D warnings + all-target tests
-make clippy        # cargo clippy --all-targets -- -D warnings
-make unit          # cargo test --all-targets
+make lint          # cargo clippy --all-targets -- -D warnings
+make test          # cargo test --all-targets
+make check         # format check + lint + tests
 make e2e           # Docker end-to-end tests
 ```
 
@@ -49,15 +38,15 @@ cp .github/pre-commit.sh .git/hooks/pre-commit
 chmod +x .git/hooks/pre-commit
 ```
 
-The hook runs `cargo fmt --check` and `cargo clippy`.
+The hook runs `make format-check` and `make lint`.
 
 ## CI
 
-GitHub Actions runs on every push/PR:
+GitHub Actions uses the same Make targets:
 
-- `cargo build --release` — build verification
-- `cargo fmt -- --check` — formatting
-- `cargo clippy --all-targets -- -D warnings` — linting (warnings are errors)
-- `cargo test` — unit and integration tests
-- `cargo audit` — RustSec advisory scan
-- Docker E2E — release-binary checks on Linux through `make e2e`
+- `make build` — release build verification
+- `make format-check` — formatting
+- `make lint` — clippy with warnings denied
+- `make test` — unit, integration, PTY, and release-pipeline tests
+- `make audit` — RustSec advisory scan
+- `make e2e` — Docker release-binary checks on Linux

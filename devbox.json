@@ -10,18 +10,10 @@
       "export PATH=\"$HOME/.cargo/bin:$PATH\"",
       "rustup default stable 2>/dev/null || true",
       "echo \"ProcLens dev environment ready\"",
-      "echo \"  cargo build --release  # build\"",
-      "echo \"  cargo test             # test\"",
-      "echo \"  cargo fmt              # format\"",
-      "echo \"  cargo clippy           # lint\""
-    ],
-    "scripts": {
-      "build": "cargo build --release && mkdir -p build && cp target/release/proclens build/",
-      "test": "cargo test --all-targets",
-      "fmt": "cargo fmt --all",
-      "lint": "cargo clippy --all-targets -- -D warnings",
-      "check": "cargo fmt --all -- --check && cargo clippy --all-targets -- -D warnings && cargo test --all-targets"
-    }
+      "echo \"  make build  # build\"",
+      "echo \"  make test   # test\"",
+      "echo \"  make check  # format + lint + tests\""
+    ]
   },
   "env": {
     "RUST_BACKTRACE": "1"

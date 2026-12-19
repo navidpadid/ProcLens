@@ -197,7 +197,7 @@ git push origin main
 git push origin v1.4.0
 
 # Build a local binary
-make clean && make all
+make clean && make build
 
 # To reproduce packaging, place both architecture binaries at
 # dist/artifacts/binaries-amd64/proclens and dist/artifacts/binaries-arm64/proclens,

@@ -3,9 +3,7 @@
 ## Unit Tests
 
 ```bash
-cargo test
-# or
-make unit
+make test
 ```
 
 Tests pure helpers and procfs parsing with fake `/proc` fixtures via `PROCLENS_PROC_DIR`.
@@ -84,7 +82,7 @@ without task I/O accounting, the file is normally absent or empty.
 ## Integration Tests
 
 ```bash
-cargo test --test integration
+make test-integration
 ```
 
 Runs the binary against fake `/proc` fixtures and asserts output anchors, missing-PID
@@ -140,16 +138,16 @@ behavior, and `status: unavailable` handling.
 ## Repeated and Real-Kernel Checks
 
 ```bash
-cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
-cargo test --all-targets
+make format-check
+make lint
+make test
 bash -n tests/e2e.sh .github/scripts/release/*.sh
-cargo test --release --all-targets
-cargo +1.75.0 test --all-targets
+make test-release
+make test-msrv
 
 for run in $(seq 1 20); do
-    cargo test --test integration --quiet || exit 1
-    cargo test --test pty_live --quiet || exit 1
+    make test-integration || exit 1
+    make test-pty || exit 1
 done
 ```
 

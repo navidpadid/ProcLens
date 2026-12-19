@@ -183,13 +183,13 @@ fn version_normalization_strips_one_leading_v() {
 #[test]
 fn makefile_targets_are_unmasked_and_ci_equivalent() {
     let makefile = fs::read_to_string(repo_root().join("Makefile")).unwrap();
-    assert!(makefile.contains("check: format-check clippy unit"));
+    assert!(makefile.contains("check: format-check lint test"));
     assert!(makefile.contains("$(CARGO) fmt --all -- --check"));
     assert!(makefile.contains("$(CARGO) clippy --all-targets -- -D warnings"));
     assert!(makefile.contains("$(CARGO) test --all-targets"));
 
-    let test_target = makefile.split("test: build").nth(1).unwrap().split("unit:").next().unwrap();
-    assert!(!test_target.contains("|| true"));
+    let run_target = makefile.split("run: build").nth(1).unwrap().split("\ntest:").next().unwrap();
+    assert!(!run_target.contains("|| true"));
     let multithread_target = makefile
         .split("run-multithread: build build-multithread")
         .nth(1)

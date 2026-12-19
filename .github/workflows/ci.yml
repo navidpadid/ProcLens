@@ -22,7 +22,7 @@ jobs:
       uses: dtolnay/rust-toolchain@stable
 
     - name: Build
-      run: cargo build --release
+      run: make build
 
     - name: Verify build artifacts
       run: |
@@ -53,10 +53,10 @@ jobs:
         components: clippy, rustfmt
 
     - name: Check code formatting
-      run: cargo fmt -- --check
+      run: make format-check
 
     - name: Run clippy
-      run: cargo clippy --all-targets -- -D warnings
+      run: make lint
 
   unit-tests:
     name: Unit Tests
@@ -70,7 +70,7 @@ jobs:
       uses: dtolnay/rust-toolchain@stable
 
     - name: Run unit tests
-      run: cargo test
+      run: make test
 
   security-audit:
     name: Security Audit
@@ -86,8 +86,8 @@ jobs:
     - name: Install cargo-audit
       run: cargo install cargo-audit --locked
 
-    - name: Run cargo audit
-      run: cargo audit
+    - name: Run security audit
+      run: make audit
 
   e2e-tests:
     name: Docker E2E Tests

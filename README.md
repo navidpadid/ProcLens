@@ -44,7 +44,7 @@
 - **Live Dashboard Mode**: No-arg mode samples on a monotonic 1s timer with per-second network/I/O rates, recent trend plots, and switchable Memory, Network, Threads, and I/O sections. Alternate-screen synchronized rendering avoids full-screen flicker, and oversized views scroll with `PgUp`/`PgDn`.
 - **Interactive Process Picker**: No-argument startup offers a chooser for a live, sortable/filterable process list or direct PID entry; CPU rates appear after two samples and PID reuse is guarded by process start time.
 - **Comprehensive Testing**: Unit tests with Devbox
-- **Code Quality**: `cargo fmt` + `cargo clippy` with CI enforcement
+- **Code Quality**: `make check` runs formatting, clippy, and tests with CI enforcement
 
 ## Quick Start
 
@@ -67,15 +67,15 @@ curl -fsSL https://get.jetpack.io/devbox | bash
 devbox shell
 
 # Build
-cargo build --release          # or: make all / devbox run build
+make build
 
 # Full test suite (works on macOS — uses fake /proc fixtures)
-cargo test --all-targets       # or: make unit / devbox run test
+make test
 
 # Code quality
-cargo fmt --all                # or: make format / devbox run fmt
-cargo clippy --all-targets -- -D warnings
-make check                     # fmt check + CI clippy + all-target tests
+make format
+make lint
+make check                     # format check + CI clippy + all-target tests
 ```
 
 For E2E testing with real processes on macOS, use Docker:
@@ -100,21 +100,15 @@ On Linux, all features work natively including live process inspection:
 ```bash
 # Option 1: Devbox (recommended — reproducible environment)
 devbox shell
-cargo build --release
+make build
 ./target/release/proclens $$        # one-shot with current shell
 ./target/release/proclens           # live dashboard
 
-# Option 2: Direct Rust install
+# Option 2: Direct Rust install (requires make)
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-cargo build --release
-cargo test
+make build
+make test
 sudo make install                   # install to /usr/local/bin
-
-# Option 3: Make shims
-make all                            # build
-make unit                           # all-target tests
-make run-multithread                # multi-threaded test
-make format-check && make check     # formatting, CI clippy, and all tests
 ```
 
 #### WSL (Windows Subsystem for Linux)
@@ -123,8 +117,8 @@ WSL2 provides a full Linux kernel with `/proc`, so ProcLens works natively:
 
 ```bash
 # Inside WSL2 Ubuntu/Debian
-devbox shell                        # or install Rust directly
-cargo build --release
+devbox shell                        # or install Rust/make directly
+make build
 ./target/release/proclens $$        # works — WSL has /proc
 ./target/release/proclens           # live dashboard works
 
@@ -238,25 +232,30 @@ See `proclens --help` for usage.
 
 ```bash
 Build Targets:
-  make all               - Build Rust binary (default)
   make build             - Build Rust binary
   make build-multithread - Build multi-threaded test program (Rust)
 
 Run Targets:
+  make run               - Build and run one-shot with current PID
   make install           - Install binary to /usr/local/bin
   make uninstall         - Remove binary
-  make test              - Build and run with current PID
 
 Test Targets:
-  make unit              - Run all Rust tests (cargo test --all-targets)
+  make test              - Run all Rust tests
+  make test-release      - Run all Rust tests in release mode
+  make test-msrv         - Run all Rust tests with Rust 1.75
+  make test-integration  - Run integration tests
+  make test-pty          - Run PTY tests
   make e2e               - Run Docker end-to-end tests
   make run-multithread   - Test with multi-thread program
 
 Code Quality Targets:
-  make check             - Run fmt check, clippy -D warnings, and all tests
-  make clippy            - Run clippy --all-targets -- -D warnings
+  make check             - Run format check, clippy -D warnings, and all tests
+  make lint              - Run clippy --all-targets -- -D warnings
   make format            - Format with cargo fmt
-  make format-check      - Check formatting (cargo fmt --all -- --check)
+  make format-check      - Check formatting
+  make audit             - Run cargo audit
+  make bench             - Run the snapshot benchmark
 
 Cleanup Targets:
   make clean             - Remove build artifacts
@@ -269,7 +268,7 @@ Cleanup Targets:
 Works on all platforms (macOS, Linux, WSL) — no `/proc` needed:
 
 ```bash
-cargo test --all-targets  # or: make unit / devbox run test
+make test
 ```
 
 Tests pure helpers and procfs parsing with fake `/proc` fixtures via `PROCLENS_PROC_DIR`.
@@ -347,14 +346,13 @@ flowchart TB
 ```
 ProcLens/
 ├── .github/            # CI/CD workflows (GitHub Actions)
-├── design/             # Design docs (Rust migration plan)
 ├── docs/               # Detailed documentation
 ├── src/                # Rust source (main, collector, procfs, render, live, util, config)
 │   └── bin/test_multithread.rs  # Rust helper for multi-thread testing
 ├── Cargo.toml          # Rust manifest
-├── devbox.json         # Devbox environment
+├── devbox.json         # Devbox toolchain environment
 ├── build/              # Build artifacts
-└── Makefile            # Build shim (cargo build/test/fmt/clippy)
+└── Makefile            # Task interface (build/test/lint/e2e)
 ```
 
 ## Output Notes
@@ -380,14 +378,15 @@ ProcLens/
 
 ### Static Analysis Tools
 
-#### cargo fmt
-Code formatter — 100-column limit, Rust 2021 edition.
+#### make format
+Runs `cargo fmt --all` with the repository's 100-column, Rust 2021 configuration.
 
-#### cargo clippy
-Linter for common mistakes, style issues, and performance hints.
+#### make lint
+Runs `cargo clippy --all-targets -- -D warnings` for style, correctness, and
+performance checks.
 
-#### cargo test
-Unit tests for all pure helpers and procfs parsing.
+#### make test
+Runs all unit, integration, PTY, and release-pipeline tests.
 
 ## Documentation
 
@@ -403,8 +402,8 @@ Unit tests for all pure helpers and procfs parsing.
 
 Contributions welcome! The project includes:
 - Devbox for reproducible dev environments (`devbox shell`)
-- Automated testing (`cargo test`)
-- `cargo fmt` + `cargo clippy` with CI enforcement
+- Make targets for build, test, lint, and Docker E2E workflows
+- `make check` with CI enforcement
 - GitHub Actions CI/CD
 
 ## License
