@@ -49,7 +49,7 @@ impl ChooserState {
 }
 
 fn fit_width(text: &str, width: usize) -> String {
-    text.chars().take(width).collect()
+    crate::util::truncate_display_width(text, width)
 }
 
 fn full_welcome_lines() -> Vec<String> {
@@ -206,8 +206,11 @@ mod tests {
         assert!(body.contains("> 1. Live process list"));
         assert!(body.contains("  2. Enter a PID"));
         assert!(body.contains("  3. Quit"));
-        assert!(header.lines().all(|line| line.chars().count() <= 24));
-        assert!(body.lines().all(|line| line.chars().count() <= 24));
+        assert!(header.lines().all(|line| crate::util::display_width(line) <= 24));
+        assert!(body.lines().all(|line| crate::util::display_width(line) <= 24));
+        assert_eq!(crate::util::display_width(&fit_width("界界", 3)), 2);
+        assert_eq!(fit_width("界界", 3), "界");
+        assert_eq!(fit_width("e\u{301}x", 1), "e\u{301}");
     }
 
     #[test]

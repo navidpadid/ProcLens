@@ -35,8 +35,13 @@ behavior unchanged.
   5-second refresh constant.
 - Added the numeric UID column with optional parsing, wide-only rendering, and
   `N/A` fallback. Clarified that resize redraws/re-clips existing rows without
-  forcing a process rescan. Current inventory: 104 unit, 19 integration, and
-  15 PTY tests.
+  forcing a process rescan.
+- Post-UID correctness follow-up: returning from the `0` picker resets sampling
+  baselines without clearing visible history, process captures reject
+  mixed-generation stat data, a failed initial scan keeps the requested
+  preselection armed for the next successful scan, and chooser/picker clipping
+  uses terminal display cells for wide and combining text. Current inventory:
+  118 unit, 21 integration, and 15 PTY tests.
 
 The picker must use the existing no-flicker terminal infrastructure, preserve
 selection across refreshes, and never turn unreadable or disappearing processes

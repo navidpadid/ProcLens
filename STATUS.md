@@ -36,8 +36,9 @@ bars. No open High, Medium, or unaddressed Low issues remain.
 - [x] NETLINK_SOCK_DIAG (`src/netlink.rs`): lifetime TCP bytes/packets/
       retransmits with explicit timeout/error handling, same-netns validation,
       per-family partial coverage, and interface indices
-- [x] ELF parser (`src/elf.rs`): code/data/load bias from `PT_LOAD` headers and
-      exact `.bss` bounds via `goblin`
+- [x] ELF parser (`src/elf.rs`): `.text`/`.data` section bounds with
+      executable/writable `PT_LOAD` fallback, load bias from `PT_LOAD` headers,
+      and exact `.bss` bounds via `goblin`
 - [x] Memory pressure, memory layout + visualization, I/O stats, threads
 - [x] Live dashboard: raw mode, 120-entry ring, 1s refresh, views 1-5,
       PID switch, history browse, follow, 32-sample sparklines, overview
@@ -101,12 +102,16 @@ bars. No open High, Medium, or unaddressed Low issues remain.
       sockets are counted without fake endpoints, table completeness is scoped
       to observed address families, and status access errors are distinct from
       missing processes
+- [x] Post-UID correctness Phase 3: picker preselection survives a failed
+      initial scan, chooser/picker clipping uses terminal display cells for
+      wide/combining text, and network, ELF, state, and thread-order
+      documentation matches the implementation
 - [x] Version plumbing: `build.rs` injects `PROCLENS_VERSION`
 - [x] Release pipeline: binary-only `proclens-vX.Y.Z-linux.tar.gz` with
       userspace install/uninstall scripts
 - [x] Devbox, Makefile shim, Docker E2E with optional corporate CA bundle
 - [x] CI: build, fmt, clippy `-D warnings`, test, cargo-audit, Docker E2E
-- [x] Tests: 115 unit + 21 integration + 15 PTY + 14 Docker E2E assertions
+- [x] Tests: 118 unit + 21 integration + 15 PTY + 14 Docker E2E assertions
 - [x] Benchmark: `capture_snapshot` ~0.08ms (target <20ms)
 - [x] Docs: README, TECHNICAL, TESTING, CODE_QUALITY, SCRIPTS, RELEASE,
       copilot-instructions, update-docs-agent
@@ -143,7 +148,12 @@ bars. No open High, Medium, or unaddressed Low issues remain.
    with startup chooser and 5-second refresh coverage, 20 integration/PTY
    repeats, real-kernel PTY checks, and 14 Docker E2E assertions. Details
    are in `docs/PROCESS_PICKER_PLAN.md`.
-7. **Cut the first userspace release** — apply a `release:minor` label (or
+7. **Post-UID correctness remediation — complete (2026-12-19)** — picker pause
+   baselines and process identity (`PL-048`/`PL-049`), split VMA/network
+   coherence/CLI access errors (`PL-050`–`PL-052`, `PL-054`), and picker retry,
+   terminal display-cell width, and documentation (`PL-053`, `PL-055`–`PL-060`)
+   are fixed. Current inventory: 118 unit + 21 integration + 15 PTY tests.
+8. **Cut the first userspace release** — apply a `release:minor` label (or
    manual dispatch) to produce `proclens-vX.Y.Z-linux.tar.gz` after the
    remediation phases are complete.
 

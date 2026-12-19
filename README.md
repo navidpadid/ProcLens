@@ -35,7 +35,7 @@
 - **Memory Pressure Monitoring**: RSS, VSZ, swap usage, page faults (major/minor), and OOM score adjustment
 - **Visual Memory Map**: Proportional bar chart visualization of memory regions
 - **Open Sockets**: List all open sockets with family, type, state, protocol, addresses, and per-socket traffic stats
-- **Network Stats (Brief)**: Per-process lifetime TCP counters, separate TCP/UDP queue occupancy, socket counts, net devices, and top talkers
+- **Network Stats (Brief)**: Per-process lifetime TCP counters, separate TCP queue occupancy and UDP kernel socket-memory accounting, socket counts, net devices, and top talkers
 - **I/O Stats**: Per-process I/O accounting (`rchar`, `wchar`, `syscr`, `syscw`, storage bytes) with averages and intensity
 - **Thread Information**: List all threads with TID, state, CPU usage, priority, and CPU affinity
 - **CPU Usage Tracking**: Live CPU percentage per process and thread from tick deltas; one-shot output is labelled as a lifetime average
@@ -358,18 +358,19 @@ ProcLens/
 
 - **Memory Region Sizes**: Each region's bar is normalized to the sum of available region sizes, with exact bytes and percentage. This is a relative-size chart, not an address map; unmapped gaps and regions without exact bounds are omitted.
 - Sizes are automatically displayed in appropriate units (B, KB, MB, or GB), and tiny nonzero regions retain a one-cell visibility marker.
-- Code, data, and ELF load bias come from ELF `PT_LOAD` headers; BSS bounds come from `.bss` via `goblin`. Static ELF data is cached by executable identity, while load bias is recomputed from current maps. Regions that cannot be established are shown as `unavailable`.
+- Code and data prefer the ELF `.text`/`.data` sections, with executable/writable `PT_LOAD` ranges as fallbacks; BSS bounds come from the `.bss` section via `goblin`. ELF load bias comes from `PT_LOAD` headers. Static ELF data is cached by executable identity, while load bias is recomputed from current maps. Regions that cannot be established are shown as `unavailable`.
 - **Open Sockets**: Shows file descriptor, socket family, type, state, protocol, addresses, traffic stats, and rate availability for TCP/UDP sockets.
 - Socket families: AF_INET (IPv4), AF_INET6 (IPv6), AF_UNIX (Unix domain); other socket FDs are reported as unknown.
 - `sockets_total` counts unique socket inodes; `socket_fds` counts socket FD entries, so a duplicated FD does not double socket counters. Non-TCP/UDP/Unix sockets are included as `other` with `unknown` endpoints. FD/table read failures or a concurrently changing inventory produce `unavailable` or `partial` coverage instead of a false empty inventory.
-- UDP traffic values are current queue occupancy. TCP traffic uses lifetime counters from `NETLINK_SOCK_DIAG` when available, with queue occupancy reported separately; socket counters are deduplicated by inode and labelled with their source.
+- UDP `sk_rmem_alloc`/`sk_wmem_alloc` values are kernel socket-memory accounting, not queue occupancy or payload throughput. TCP traffic uses lifetime counters from `NETLINK_SOCK_DIAG` when available, with TCP queue occupancy reported separately; socket counters are deduplicated by inode and labelled with their source.
+- TCP byte/packet totals and top-talker rankings cover only currently open sockets owned by the target process, deduplicated by socket inode. They are not totals for every socket the process has ever owned.
 - Live aggregate and per-socket rates are TCP-scoped and require two compatible samples. One-shot per-socket rates are explicitly `N/A`; invalid rates include a reason such as first sample, socket-set change, counter reset, or incomplete coverage. UDP socket memory is never presented as throughput.
 - **Top Talkers**: The `[network]` section includes up to three TCP sockets ranked by lifetime `RX + TX` bytes. `net_devices` uses the socket interface index when available, then destination-based route lookup for connected sockets and local-route lookup for listeners/unconnected sockets, otherwise `unknown`.
 - **I/O Stats**: The `[io]` section includes syscall bytes/counters, storage bytes, derived average bytes per syscall, and `io_intensity` (`read_bytes + write_bytes`). All byte-count fields are displayed with human-readable units (B, KB, MB, GB).
 - If `/proc/<pid>/io` cannot be read, the I/O section prints `status: unavailable` with the specific reason (unsupported accounting, permissions, missing file, or invalid data) instead of guessing.
-- Thread STATE: R=Running, S=Sleeping, D=Uninterruptible, T=Stopped, t=Traced, Z=Zombie, X=Dead, I=Idle, K=Wakekill, W=Waking, P=Parked, N=Nice
+- Thread STATE: R=Running, S=Sleeping, D=Uninterruptible, T=Stopped, t=Traced, Z=Zombie, X=Dead, I=Idle, K=Wakekill, W=Waking, P=Parked. Nice is reported separately in `NICE`, not as a process state.
 - KPRIO: Raw kernel priority from `stat`; normal threads commonly show `nice + 20` (nice 0 appears as 20). NICE is the separate nice value (-20 to 19).
-- CPU_AFFINITY: Shows which CPUs the thread can run on. Thread/hotspot CPU bars share a zero-based 100% scale; per-thread samples cap at one CPU, tiny nonzero bars keep a one-cell marker, and invalid samples sort last and show `N/A` without a bar. Live frames use synchronized alternate-screen updates and `PgUp`/`PgDn` scrolling when content exceeds the terminal height.
+- CPU_AFFINITY: Shows which CPUs the thread can run on. The full thread table remains TID-ordered; only the live hotspot list sorts valid CPU samples first and invalid samples last. Thread/hotspot CPU bars share a zero-based 100% scale; per-thread samples cap at one CPU, tiny nonzero bars keep a one-cell marker, and invalid samples show `N/A` without a bar. Live frames use synchronized alternate-screen updates and `PgUp`/`PgDn` scrolling when content exceeds the terminal height.
 - Overview sparklines are zero-based, with explicit scale labels and `·` gaps for invalid samples. Their ceilings use the full retained history, so constant nonzero data is not rendered as unlabeled full scale.
 
 ## Code Quality

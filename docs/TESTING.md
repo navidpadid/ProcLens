@@ -9,6 +9,8 @@ make unit
 ```
 
 Tests pure helpers and procfs parsing with fake `/proc` fixtures via `PROCLENS_PROC_DIR`.
+Current suite inventory: 118 unit + 21 integration + 15 PTY tests, plus 14 Docker
+E2E assertions.
 
 ## Manual Testing
 
@@ -91,7 +93,8 @@ behavior, and `status: unavailable` handling.
 ## Test Coverage
 
 - `util.rs` — CPU/scale ceilings, zero-based sparklines with explicit ceilings,
-  saturating region visualization, exact bytes/percentages, formatting helpers
+  saturating region visualization, exact bytes/percentages, formatting helpers,
+  and display-cell width/truncation for wide and combining Unicode
 - `procfs.rs` — status/stat/io/maps parsing, strict truncation rejection,
   numeric process enumeration, process summaries with real-UID parsing, and
   `clk_tck` fallback normalization
@@ -108,9 +111,10 @@ behavior, and `status: unavailable` handling.
   resets, process-generation validation, and ELF cache lifecycle
 - `process_picker.rs` — filter/sort/selection reconciliation, start-time
   identity, CPU refresh/pruning, numeric UID rendering and `N/A` fallback,
-  narrow rendering, input handling, and a 2,000-process stress fixture
-- `chooser.rs` — startup chooser navigation, shortcuts, narrow rendering, and
-  process-list/manual-PID/quit outcomes
+  display-cell-safe narrow rendering, preselection retry after a failed initial
+  scan, input handling, and a 2,000-process stress fixture
+- `chooser.rs` — startup chooser navigation, shortcuts, display-cell-safe narrow
+  rendering, and process-list/manual-PID/quit outcomes
 - `live.rs` — hotspot ordering, common-scale bars, full-history scale selection
 - `tests/integration.rs` — end-to-end output anchors via `assert_cmd`, including
   unavailable/unstable inventory, unknown-socket accounting, status-access

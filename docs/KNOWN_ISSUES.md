@@ -1,6 +1,6 @@
 # Known Issues and Accuracy Gaps
 
-Last reviewed: 2026-12-15
+Last reviewed: 2026-12-19
 
 This file tracks technical issues found during the post-migration implementation
 review and the subsequent independent technical audit. Fixed items have numeric
@@ -58,6 +58,19 @@ Status values: `Open`, `In progress`, `Fixed`, `Accepted limitation`.
 | PL-045 | Low | Visualization | Memory bars imply an address map and exaggerate tiny regions | Fixed |
 | PL-046 | Low | Visualization | Network view lacks per-socket rates and explicit `N/A` reasons | Fixed |
 | PL-047 | Low | Visualization | Thread CPU bars/hotspots need a common scale and clear invalid placement | Fixed |
+| PL-048 | Medium | Live sampling | Time in the `0` picker contaminates the first post-picker rates | Fixed |
+| PL-049 | Medium | Process identity | PID reuse during capture can mix files from two process generations | Fixed |
+| PL-050 | Medium | Memory layout | Only the last split `[heap]` or `[stack]` VMA is retained | Fixed |
+| PL-051 | Medium | Network inventory | FD/table reads are non-atomic; unknown sockets get fake endpoints and are omitted from protocol counts | Fixed |
+| PL-052 | Medium | Network completeness | A missing IPv6 table suppresses valid IPv4-only TCP/UDP metrics | Fixed |
+| PL-053 | Low | Process picker | A transient initial scan failure loses the requested preselection | Fixed |
+| PL-054 | Low | CLI errors | `Path::exists()` reports inaccessible status files as nonexistent processes | Fixed |
+| PL-055 | Low | Terminal UI | Width clipping counts characters instead of terminal display cells | Fixed |
+| PL-056 | Low | Documentation | UDP socket-memory accounting is described as queue occupancy | Fixed |
+| PL-057 | Low | Documentation | TCP totals are not scoped to currently open, inode-deduplicated sockets | Fixed |
+| PL-058 | Low | Documentation | ELF section-preferred/`PT_LOAD`-fallback behavior and BSS source are unclear | Fixed |
+| PL-059 | Low | Documentation | `N=Nice` is incorrectly listed as a Linux `stat` state | Fixed |
+| PL-060 | Low | Documentation | Invalid-sample sorting is described for the full thread list | Fixed |
 
 ## PL-001 — CPU metrics are lifetime averages
 
@@ -1104,3 +1117,135 @@ hotspots use valid-first ordering.
 
 **Verification:** renderer tests check one common ceiling and invalid rows;
 integration and PTY checks assert the scale label and hotspot behavior.
+
+## PL-048 — Picker pause contaminates live sampling baselines
+
+**Phase:** Post-UID 1 · **Status:** Fixed
+
+**Files:** `src/collector.rs`, `src/live.rs`, `src/process_picker.rs`
+
+**Implementation:** `Sampler::reset_samples` clears process/CPU/thread/network/I/O
+baselines while retaining the static executable cache. Returning from the `0`
+picker by cancellation or same-process selection resets dynamic baselines and
+forces a fresh capture without discarding visible history. A different process
+keeps its newly created sampler without an extra reset.
+
+**Verification:** deterministic sampler reset, picker-return, and first-capture
+state tests prove no rate spans the picker pause.
+
+## PL-049 — A capture can mix process generations
+
+**Phase:** Post-UID 1 · **Status:** Fixed
+
+**Files:** `src/collector.rs`, `src/procfs.rs`
+
+**Implementation:** snapshot assembly records the initial `stat.starttime` and
+re-reads `stat` after all component reads. A missing final stat or changed start
+time rejects the capture. `read_process_summary` applies the same validation so
+the picker cannot combine new and old stat/status/cmdline data.
+
+**Verification:** fake-proc hooks change identity between reads and assert both
+capture and summary fail closed; unchanged identities still succeed.
+
+## PL-050 — Split heap/stack VMAs are truncated
+
+**Phase:** Post-UID 2 · **Status:** Fixed
+
+**File:** `src/collector.rs`
+
+**Implementation:** heap bounds use the minimum start and maximum end across all
+matching VMAs. Stack keeps its high-start/low-end convention while enclosing all
+matching stack VMAs. Code/data/BSS behavior is unchanged.
+
+**Verification:** adjacent and non-adjacent split heap/stack fixtures assert the
+enclosing bounds include every matching VMA.
+
+## PL-051 — Socket inventory is incoherent and incomplete
+
+**Phase:** Post-UID 2 · **Status:** Fixed
+
+**Files:** `src/net.rs`, `src/collector.rs`, `src/render.rs`
+
+**Implementation:** unknown sockets use explicit `UNKNOWN`/`OTHER` identity with
+`unknown` endpoints and an `other` count, never fabricated `0.0.0.0:0` addresses.
+FD/table observations are fingerprinted and retried up to three times; persistent
+changes report `inventory_stable=false`, suppress complete/rate claims, and
+retain the safest result. Unique inode counts and FD counts remain distinct.
+
+**Verification:** unit and integration fixtures cover stable/changing FD sets,
+`AF_NETLINK`-style unknown sockets, duplicate descriptors, complete protocol
+breakdowns, and absence of fabricated endpoints.
+
+## PL-052 — Unused-family table failures suppress valid metrics
+
+**Phase:** Post-UID 2 · **Status:** Fixed
+
+**Files:** `src/net.rs`, `src/collector.rs`
+
+**Implementation:** TCP/UDP count, UDP kernel-memory/drop, and aggregate TCP
+counter completeness require only tables for address families actually used by
+the target. IPv4-only and IPv6-only metrics survive unused-family failures;
+used-family failures, unknown FD coverage, and unstable inventories remain
+incomplete.
+
+**Verification:** missing IPv4/IPv6 table fixtures prove unused-family coverage
+while used-family and unknown-family failures stay incomplete.
+
+## PL-053 — Failed initial scan loses picker preselection
+
+**Phase:** Post-UID 3 · **Status:** Fixed
+
+**File:** `src/process_picker.rs`
+
+**Implementation:** `first_refresh` clears only after a successful scan. A failed
+scan still clears stale rows and reports the error, but the requested
+`ProcessIdentity` is applied by the next successful identity-aware scan.
+
+**Verification:** `initial_selection_retries_after_scan_failure` performs a failed
+scan followed by a successful fixture scan and asserts the requested row is
+selected.
+
+## PL-054 — Inaccessible status files look like missing processes
+
+**Phase:** Post-UID 2 · **Status:** Fixed
+
+**File:** `src/main.rs`
+
+**Implementation:** process status lookup uses `fs::metadata` error categories.
+`NotFound` keeps the no-such-process message; other errors report failure to
+access the process and preserve the underlying OS reason without implying the
+PID is nonexistent.
+
+**Verification:** `inaccessible_process_status_is_not_reported_as_missing` uses
+an `ENOTDIR` fixture and checks the underlying error is visible.
+
+## PL-055 — Terminal clipping counts characters, not display cells
+
+**Phase:** Post-UID 3 · **Status:** Fixed
+
+**Files:** `src/util.rs`, `src/process_picker.rs`, `src/chooser.rs`
+
+**Implementation:** shared display-width and truncation helpers account for
+zero-width combining/format marks, wide CJK/fullwidth/emoji scalar ranges, and
+ordinary text. Picker/chooser `fit_width` uses these helpers after terminal-safe
+escaping, so rendered lines do not exceed the requested cell width.
+
+**Verification:** utility and rendering tests cover CJK, combining sequences,
+control escaping, narrow widths, and exact display-cell bounds.
+
+## PL-056 through PL-060 — Documentation accuracy corrections
+
+**Phase:** Post-UID 3 · **Status:** Fixed
+
+**Files:** `README.md`, `docs/TECHNICAL.md`, `STATUS.md`, `docs/TESTING.md`
+
+**Implementation:** README and technical documentation now distinguish UDP
+`sk_rmem_alloc`/`sk_wmem_alloc` kernel socket memory from TCP queue occupancy
+(`PL-056`), scope TCP totals to currently open target-owned inode-deduplicated
+sockets (`PL-057`), describe `.text`/`.data` preference with `PT_LOAD` fallback
+and `.bss` via `goblin` (`PL-058`), remove nonexistent `N=Nice` stat state while
+keeping nice separate (`PL-059`), and limit valid-first/invalid-last ordering to
+live hotspots while the full thread table remains TID-ordered (`PL-060`).
+
+**Verification:** documentation statements were checked against the fake-proc
+fixtures and the final test suite.

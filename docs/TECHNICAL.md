@@ -13,7 +13,7 @@ ProcLens is a pure userspace Rust application. It reads directly from standard L
 - `/proc/<pid>/fd/` — open file descriptors / sockets
 - `/proc/<pid>/net/{tcp,tcp6,udp,udp6,unix}` — socket family, state, addresses, queues
 - `NETLINK_SOCK_DIAG` — lifetime TCP bytes/packets/retransmits and interface indices
-- `/proc/<pid>/exe` — ELF program headers and `.bss` bounds via `goblin`
+- `/proc/<pid>/exe` — ELF `.text`/`.data`/`.bss` sections, `PT_LOAD` fallback ranges and load bias, with `.bss` bounds read via `goblin`
 
 No kernel module is required. No `insmod`/`rmmod`. No kernel headers at build time.
 
@@ -146,7 +146,7 @@ overflow.
 | **socket_fds** | Socket directory entries, including duplicate FDs for one socket | `fd/` scan |
 | **tcp/udp/unix/other** | Unique sockets by protocol, or `?` when that family is incomplete; `other` contains non-TCP/UDP/Unix sockets | `/proc/net/*` inode join |
 | **socket_inventory** | Stable FD scan and per-table coverage; failures are `unavailable`/`partial`, not zero sockets | repeated `fd/` and `/proc/net/*` observations |
-| **rx/tx bytes/packets** | TCP lifetime counters only; `N/A` when the scoped counters are unavailable | `NETLINK_SOCK_DIAG` |
+| **rx/tx bytes/packets** | Lifetime counters for currently open, target-owned, inode-deduplicated TCP sockets; `N/A` when scoped counters are unavailable | `NETLINK_SOCK_DIAG` |
 | **tcp_queue_bytes** | Established TCP queue occupancy | `/proc/net/*` |
 | **tcp_listen_backlog** | Pending TCP listener connections | `/proc/net/tcp{,6}` receive queue |
 | **udp_kernel_memory** | UDP `sk_wmem_alloc`/`sk_rmem_alloc` accounting, not payload bytes | `/proc/net/udp{,6}` |
@@ -154,7 +154,7 @@ overflow.
 | **drops** | UDP/UDP6 `sk_drops`; `drops_complete` reports field/table coverage | `/proc/net/udp{,6}` |
 | **rate_scope** | Protocol scope for live rates (`TCP socket counters only` or `unavailable`) | `NETLINK_SOCK_DIAG` TCP coverage |
 | **rate_reason** | Why a live rate is `N/A` (first sample, inventory/counter coverage, membership change, reset) | Sampler validity state |
-| **top_talkers** | Top TCP sockets by lifetime bytes | Socket counters |
+| **top_talkers** | Currently open target-owned TCP sockets ranked by lifetime bytes | Socket counters |
 | **net_devices** | Socket interface index, route lookup, or `unknown`; all observed devices retained | `inet_diag_msg.idiag_if`, `/proc/<pid>/net/*_route` |
 
 FD and table reads carry typed errors. An FD that disappears between `readdir`
@@ -177,7 +177,9 @@ metrics, while a used-family failure remains incomplete. Netlink
 `NLM_F_DUMP_INTR` rejects the affected dump instead of accepting interrupted
 results. Aggregate and per-socket rates require two samples of the same TCP
 socket set. One-shot per-socket rates are `N/A (needs two live samples)`;
-lifetime counters stay separate from queue occupancy and UDP socket memory.
+lifetime counters cover only currently open, target-owned, inode-deduplicated
+sockets, not every socket the process has ever owned. They stay separate from
+queue occupancy and UDP socket memory.
 
 ## Thread Information
 
@@ -215,7 +217,7 @@ one-shot output.
 
 - ELF-derived regions show `unavailable` when `/proc/<pid>/exe` is unreadable, not ELF, or lacks matching program headers
 - Heap only shows the `[heap]` region, not mmap-based allocations
-- Lifetime TCP counters require a complete same-network-namespace `NETLINK_SOCK_DIAG` dump; otherwise queue occupancy is shown separately
+- TCP lifetime counters cover only currently open, target-owned, inode-deduplicated sockets; they require a complete same-network-namespace `NETLINK_SOCK_DIAG` dump, otherwise they are `N/A` while queue occupancy remains separate
 - TCP listener receive queues are reported as pending connection counts, never added to queue-byte totals
 - UDP receive/transmit values are kernel socket-memory allocation counters, not payload throughput; live rates are explicitly TCP-scoped or unavailable
 - UDP/UDP6 `drops` are summed only for sockets owned by the target process; missing drop fields or UDP table/FD coverage make `drops_complete` false

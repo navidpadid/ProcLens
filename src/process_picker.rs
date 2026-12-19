@@ -358,7 +358,7 @@ fn format_cpu(cpu_permyriad: u32) -> String {
 }
 
 fn fit_width(text: &str, width: usize) -> String {
-    text.chars().take(width).collect()
+    crate::util::truncate_display_width(text, width)
 }
 
 fn display_command(summary: &ProcessSummary) -> String {
@@ -611,7 +611,6 @@ fn refresh_processes(
         Err(error) => {
             state.set_rows(Vec::new());
             state.set_skipped_processes(0);
-            *first_refresh = false;
             Some(error)
         }
     }
@@ -956,6 +955,54 @@ mod tests {
     }
 
     #[test]
+    fn initial_selection_retries_after_scan_failure() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = TempDir::new().unwrap();
+        let missing = dir.path().join("missing");
+        std::env::set_var("PROCLENS_PROC_DIR", &missing);
+        let mut state = PickerState::new();
+        let mut tracker = CpuTracker::default();
+        let mut first_refresh = true;
+        let identity = (123, 12345);
+        assert!(refresh_processes(
+            &mut state,
+            Some(identity),
+            &mut first_refresh,
+            &mut tracker,
+            100
+        )
+        .is_some());
+        assert!(first_refresh);
+
+        let root = dir.path().join("proc");
+        fs::create_dir_all(root.join("123")).unwrap();
+        fs::write(
+            root.join("123/stat"),
+            "123 (my proc) S 1 123 123 0 -1 4194304 100 0 5 0 10 20 0 0 20 0 1 0 12345",
+        )
+        .unwrap();
+        fs::write(
+            root.join("123/status"),
+            "Name:\tmy proc\nUid:\t1000\t1000\t1000\t1000\nVmRSS:\t1024 kB\n",
+        )
+        .unwrap();
+        fs::write(root.join("123/cmdline"), "/usr/bin/foo\0").unwrap();
+        std::env::set_var("PROCLENS_PROC_DIR", &root);
+
+        assert!(refresh_processes(
+            &mut state,
+            Some(identity),
+            &mut first_refresh,
+            &mut tracker,
+            100
+        )
+        .is_none());
+        std::env::remove_var("PROCLENS_PROC_DIR");
+        assert!(!first_refresh);
+        assert_eq!(state.selected(), Some(identity));
+    }
+
+    #[test]
     fn rendered_picker_shows_uid_only_when_wide() {
         let mut state = PickerState::new();
         state.set_rows(vec![summary(7, 1, "named", "/bin/tool", 1024)]);
@@ -974,6 +1021,17 @@ mod tests {
     }
 
     #[test]
+    fn rendered_picker_clips_wide_unicode_by_display_cells() {
+        let mut state = PickerState::new();
+        state.set_rows(vec![summary(7, 1, "界界界", "", 1024)]);
+        let (_, body) = render_picker(&state, false, 12, None);
+        for line in body.lines() {
+            assert!(util::display_width(line) <= 12, "line too wide: {line:?}");
+        }
+        assert!(body.contains('界'));
+    }
+
+    #[test]
     fn rendered_picker_is_narrow_safe_and_escapes_process_text() {
         let mut state = PickerState::new();
         state.set_rows(vec![
@@ -982,7 +1040,7 @@ mod tests {
         ]);
         let (header, body) = render_picker(&state, false, 32, Some("scan \u{1b}failed"));
         for line in header.lines().chain(body.lines()) {
-            assert!(line.chars().count() <= 32, "line too wide: {line:?}");
+            assert!(util::display_width(line) <= 32, "line too wide: {line:?}");
         }
         assert!(header.contains("error:"));
         assert!(!body.contains('\u{1b}'));
