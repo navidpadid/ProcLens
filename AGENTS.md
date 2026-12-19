@@ -50,13 +50,13 @@ devbox run -- cargo fmt --all
 devbox run -- cargo fmt --all -- --check
 devbox run -- cargo clippy --all-targets -- -D warnings
 devbox run -- cargo audit
-./tests/e2e.sh
+make e2e
 ```
 
-`make all`, `make unit`, `make format`, `make format-check`, and `make check`
-wrap the equivalent build/test/quality operations. `cargo audit` may report the
-accepted `paste` unmaintained warning (`RUSTSEC-2024-0436`); other findings
-should be addressed.
+`make all`, `make unit`, `make e2e`, `make format`, `make format-check`, and
+`make check` wrap the equivalent build/test/quality operations.
+`cargo audit` may report the accepted `paste` unmaintained warning
+(`RUSTSEC-2024-0436`); other findings should be addressed.
 
 ## Testing Requirements
 

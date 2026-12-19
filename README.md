@@ -81,7 +81,7 @@ make check                     # fmt check + CI clippy + all-target tests
 For E2E testing with real processes on macOS, use Docker:
 
 ```bash
-./tests/e2e.sh                                              # all E2E tests in Docker
+make e2e                                              # all E2E tests in Docker
 docker build -f Dockerfile.e2e -t proclens-e2e .      # manual build
 docker run --rm proclens-e2e ./build/proclens 1       # one-shot with PID 1
 docker run --rm -it proclens-e2e ./build/proclens     # live dashboard (interactive)
@@ -129,7 +129,7 @@ cargo build --release
 ./target/release/proclens           # live dashboard works
 
 # Docker also works inside WSL if Docker Desktop is configured
-./tests/e2e.sh
+make e2e
 ```
 
 > **Note:** No kernel module needed on any platform. The binary reads directly from `/proc` — works on any Linux distro/WSL without headers or `insmod`.
@@ -249,6 +249,7 @@ Run Targets:
 
 Test Targets:
   make unit              - Run all Rust tests (cargo test --all-targets)
+  make e2e               - Run Docker end-to-end tests
   make run-multithread   - Test with multi-thread program
 
 Code Quality Targets:
@@ -290,15 +291,15 @@ PROCLENS_PROC_DIR=/tmp/fake_proc ./target/release/proclens 123  # with fake proc
 
 ```bash
 make run-multithread                # Linux/WSL native
-./tests/e2e.sh                            # Docker (works on macOS too)
+make e2e                            # Docker (works on macOS too)
 ```
 
 ### E2E Testing (Docker — All Platforms)
 
 ```bash
-./tests/e2e.sh                            # build + run all E2E tests in Docker (Bash 3.2 compatible)
+make e2e                            # build + run all E2E tests in Docker (Bash 3.2 compatible)
 # Behind a TLS-intercepting proxy, pass your corporate CA bundle:
-PROCLENS_CA_BUNDLE=/path/to/ca-bundle.crt ./tests/e2e.sh
+PROCLENS_CA_BUNDLE=/path/to/ca-bundle.crt make e2e
 # or manually:
 docker build -f Dockerfile.e2e -t proclens-e2e .
 docker run --rm proclens-e2e ./build/proclens 1

@@ -148,7 +148,7 @@ jobs:
         run: bash -n tests/e2e.sh .github/scripts/release/*.sh
 
       - name: Run E2E assertions
-        run: ./tests/e2e.sh
+        run: make e2e
 
   build_binaries:
     needs:

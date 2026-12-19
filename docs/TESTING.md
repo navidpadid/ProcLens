@@ -31,7 +31,7 @@ PROCLENS_PROC_DIR=/tmp/fake_proc ./target/release/proclens 123
 ## E2E Tests (Docker)
 
 ```bash
-./tests/e2e.sh
+make e2e
 ```
 
 Builds a Linux image and runs 14 assertions covering one-shot sections, the
@@ -39,7 +39,7 @@ multi-threaded helper, missing-PID errors, and help/version. If your network
 intercepts TLS, provide a CA bundle:
 
 ```bash
-PROCLENS_CA_BUNDLE=/path/to/ca-bundle.crt ./tests/e2e.sh
+PROCLENS_CA_BUNDLE=/path/to/ca-bundle.crt make e2e
 ```
 
 ## Multi-threaded Test

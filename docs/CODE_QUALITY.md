@@ -37,6 +37,7 @@ make format-check  # cargo fmt --all -- --check
 make check         # fmt check + clippy -D warnings + all-target tests
 make clippy        # cargo clippy --all-targets -- -D warnings
 make unit          # cargo test --all-targets
+make e2e           # Docker end-to-end tests
 ```
 
 ## Pre-commit
@@ -59,4 +60,4 @@ GitHub Actions runs on every push/PR:
 - `cargo clippy --all-targets -- -D warnings` — linting (warnings are errors)
 - `cargo test` — unit and integration tests
 - `cargo audit` — RustSec advisory scan
-- Docker E2E — release-binary checks on Linux through `Dockerfile.e2e`/`tests/e2e.sh`
+- Docker E2E — release-binary checks on Linux through `make e2e`

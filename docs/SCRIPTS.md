@@ -27,11 +27,11 @@ Runs `cargo fmt --check` and `cargo clippy` before each commit.
 ## Docker E2E
 
 ```bash
-./tests/e2e.sh
+make e2e
 ```
 
 Builds a Linux image and runs 14 assertions. Behind a TLS-intercepting proxy:
 
 ```bash
-PROCLENS_CA_BUNDLE=/path/to/ca-bundle.crt ./tests/e2e.sh
+PROCLENS_CA_BUNDLE=/path/to/ca-bundle.crt make e2e
 ```

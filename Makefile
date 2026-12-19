@@ -5,7 +5,7 @@ BUILD_DIR := build
 SRC_DIR := src
 PROCLENS_VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
 
-.PHONY: all clean build install uninstall test help unit check format format-check clippy build-multithread run-multithread
+.PHONY: all clean build install uninstall test help unit e2e check format format-check clippy build-multithread run-multithread
 
 all: build
 
@@ -33,6 +33,10 @@ test: build
 unit:
 	@echo "Running Rust unit tests..."
 	$(CARGO) test --all-targets
+
+e2e:
+	@echo "Running Docker E2E tests..."
+	./tests/e2e.sh
 
 build-multithread:
 	@echo "Building multi-threaded test program (Rust)..."
@@ -89,6 +93,7 @@ help:
 	@echo ""
 	@echo "Test Targets:"
 	@echo "  make unit              - Run all Rust tests (cargo test --all-targets)"
+	@echo "  make e2e               - Run Docker end-to-end tests"
 	@echo "  make run-multithread   - Test with multi-thread program"
 	@echo ""
 	@echo "Code Quality Targets:"
