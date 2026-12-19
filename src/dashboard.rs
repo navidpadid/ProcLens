@@ -1,0 +1,1688 @@
+use crate::collector::{NetworkBrief, Snapshot, SocketInfo, ThreadInfo, View};
+use crate::config::OVERVIEW_PLOT_WIDTH;
+use crate::render;
+use crate::ui::{self, Line, Style, Tone};
+use crate::util;
+
+fn safe(text: &str) -> String {
+    util::terminal_safe(text)
+}
+
+fn percent(permyriad: u64) -> String {
+    format!("{}.{:02}%", permyriad / 100, permyriad % 100)
+}
+
+fn rate(value: u64) -> String {
+    util::format_compact_size(value, Some("/s"))
+}
+
+fn kb(value: u64) -> String {
+    util::format_compact_size(value.saturating_mul(1024), None)
+}
+
+fn section_tone(view: View) -> Tone {
+    match view {
+        View::Memory => Tone::Info,
+        View::Network => Tone::Success,
+        View::Threads => Tone::Danger,
+        View::Io => Tone::Warning,
+        View::Overview => Tone::Accent,
+    }
+}
+
+fn cpu_tone(permyriad: u64) -> Tone {
+    match permyriad {
+        value if value >= 8_000 => Tone::Danger,
+        value if value >= 5_000 => Tone::Warning,
+        _ => Tone::Success,
+    }
+}
+
+fn state_tone(state: char) -> Tone {
+    match state {
+        'R' => Tone::Success,
+        'D' => Tone::Warning,
+        'Z' | 'X' => Tone::Danger,
+        'T' | 't' => Tone::Peach,
+        _ => Tone::Muted,
+    }
+}
+
+fn history_series(
+    history: &[&Snapshot],
+    limit: usize,
+    value: impl Fn(&Snapshot) -> Option<u64>,
+) -> Vec<Option<u64>> {
+    let start = history.len().saturating_sub(limit);
+    history[start..].iter().map(|snapshot| value(snapshot)).collect()
+}
+
+fn history_max(history: &[&Snapshot], value: impl Fn(&Snapshot) -> Option<u64>) -> u64 {
+    history.iter().filter_map(|snapshot| value(snapshot)).max().unwrap_or(0)
+}
+
+fn cpu_ceiling(history: &[&Snapshot]) -> u64 {
+    util::cpu_scale_ceiling(history_max(history, |snapshot| {
+        snapshot.basic.cpu_valid.then_some(snapshot.basic.cpu_permyriad)
+    }))
+}
+
+fn rss_ceiling(history: &[&Snapshot]) -> u64 {
+    util::byte_scale_ceiling(history_max(history, |snapshot| Some(snapshot.memory_pressure.rss_kb)))
+}
+
+fn rate_ceiling(history: &[&Snapshot], value: impl Fn(&Snapshot) -> Option<u64>) -> u64 {
+    util::byte_scale_ceiling(history_max(history, value))
+}
+
+fn tail(values: &[Option<u64>], width: usize) -> &[Option<u64>] {
+    let start = values.len().saturating_sub(width.max(1));
+    &values[start..]
+}
+
+fn sparkline(values: &[Option<u64>], ceiling: u64, width: usize, tone: Tone) -> Line {
+    let plot = util::render_optional_sparkline_scaled(tail(values, width), ceiling.max(1));
+    if plot.is_empty() {
+        Line::new().styled("collecting samples...", Style::new().tone(Tone::Muted))
+    } else {
+        Line::new().styled(plot, Style::new().tone(tone))
+    }
+}
+
+fn primary_value(value: String, ratio: Option<(u64, u64)>, tone: Tone, width: usize) -> Line {
+    let value = Line::new().styled(value, Style::new().tone(tone).bold());
+    match ratio {
+        Some((current, ceiling)) if width >= 18 => {
+            let gauge_width = (width / 3).clamp(4, 12);
+            let gauge = ui::gauge(current, ceiling, gauge_width, tone);
+            ui::split(value, gauge, width)
+        }
+        _ => value,
+    }
+}
+
+fn labeled(label: &str, value: String, tone: Tone) -> Line {
+    Line::new()
+        .styled(label.to_string(), Style::new().tone(Tone::Muted))
+        .styled(value, Style::new().tone(tone).bold())
+}
+
+fn split_line(left: Line, right: Line, width: usize) -> Line {
+    ui::split(left, right, width.max(1))
+}
+
+fn card_grid(cards: Vec<Vec<Line>>, columns: usize, gap: usize) -> Vec<Line> {
+    let columns = columns.max(1);
+    let mut lines = Vec::new();
+    let chunks: Vec<Vec<Vec<Line>>> = cards.chunks(columns).map(|chunk| chunk.to_vec()).collect();
+    for (index, chunk) in chunks.iter().enumerate() {
+        if index > 0 {
+            lines.push(Line::new());
+        }
+        lines.extend(ui::join_horizontal(chunk, gap));
+    }
+    lines
+}
+
+fn columns_for(width: usize, preferred: usize) -> usize {
+    match width {
+        140.. => preferred.min(4),
+        72..=139 => preferred.min(2),
+        _ => 1,
+    }
+}
+
+fn grid_card_width(width: usize, columns: usize, gap: usize) -> usize {
+    width.saturating_sub(gap.saturating_mul(columns.saturating_sub(1))) / columns.max(1)
+}
+
+fn process_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
+    let inner = width.saturating_sub(4).max(1);
+    let name =
+        if snapshot.basic.comm.is_empty() { "N/A".to_string() } else { safe(&snapshot.basic.comm) };
+    let cpu = if !snapshot.basic.cpu_valid {
+        "CPU Usage:       N/A".to_string()
+    } else if snapshot.basic.cpu_lifetime_average {
+        format!("CPU Usage (lifetime avg): {}", percent(snapshot.basic.cpu_permyriad))
+    } else {
+        format!("CPU Usage:       {}", percent(snapshot.basic.cpu_permyriad))
+    };
+    let command = if snapshot.basic.cmdline.is_empty() {
+        "N/A".to_string()
+    } else {
+        safe(&snapshot.basic.cmdline)
+    };
+    let content = vec![
+        ui::key_value("Name", &name, inner, Tone::Plain),
+        Line::new().styled(cpu, Style::new().tone(Tone::Subtext)),
+        ui::key_value("Total threads", &snapshot.thread_count.to_string(), inner, Tone::Info),
+        labeled("Command line:   ", command, Tone::Plain),
+    ];
+    ui::panel_with_right("Process", &snapshot.pid, &content, width)
+}
+
+fn sorted_hotspots(threads: &[ThreadInfo]) -> Vec<&ThreadInfo> {
+    let mut threads: Vec<&ThreadInfo> = threads.iter().collect();
+    threads.sort_by(|left, right| match (left.cpu_valid, right.cpu_valid) {
+        (true, true) => {
+            right.cpu_permyriad.cmp(&left.cpu_permyriad).then_with(|| left.tid.cmp(&right.tid))
+        }
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        (false, false) => left.tid.cmp(&right.tid),
+    });
+    threads
+}
+
+fn thread_hotspots_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
+    let inner = width.saturating_sub(4).max(1);
+    let threads = sorted_hotspots(&snapshot.threads);
+    let displayed = &threads[..threads.len().min(3)];
+    let mut content = Vec::new();
+    if displayed.is_empty() {
+        content.push(
+            Line::new().styled("Top threads by CPU: unavailable", Style::new().tone(Tone::Muted)),
+        );
+    } else {
+        for thread in displayed {
+            let name = safe(&thread.name.chars().take(18).collect::<String>());
+            content.push(
+                Line::new()
+                    .styled(format!("{:<7}", thread.tid), Style::new().tone(Tone::Info).bold())
+                    .styled(format!("  {:<18}", name), Style::new().tone(Tone::Plain))
+                    .styled(
+                        format!(
+                            "  {:>8}",
+                            if thread.cpu_valid {
+                                percent(thread.cpu_permyriad)
+                            } else {
+                                "N/A".to_string()
+                            }
+                        ),
+                        Style::new().tone(if thread.cpu_valid {
+                            cpu_tone(thread.cpu_permyriad)
+                        } else {
+                            Tone::Muted
+                        }),
+                    )
+                    .styled(
+                        format!("  {}", thread.state),
+                        Style::new().tone(state_tone(thread.state)).bold(),
+                    ),
+            );
+        }
+    }
+    let ceiling = util::cpu_scale_ceiling(
+        displayed
+            .iter()
+            .filter(|thread| thread.cpu_valid)
+            .map(|thread| thread.cpu_permyriad)
+            .max()
+            .unwrap_or(0),
+    );
+    content.push(
+        Line::new()
+            .styled(
+                format!("Total threads: {}  ", snapshot.thread_count),
+                Style::new().tone(Tone::Muted),
+            )
+            .styled(
+                format!("CPU bar scale: 0..{}", percent(ceiling)),
+                Style::new().tone(Tone::Subtext),
+            )
+            .truncate(inner),
+    );
+    while content.len() < 4 {
+        content.push(Line::new());
+    }
+    ui::panel_with_right("Thread hotspots", "top 3", &content, width)
+}
+
+fn memory_pressure_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
+    let memory = &snapshot.memory_pressure;
+    let inner = width.saturating_sub(4).max(1);
+    let total_faults = util::calculate_total_faults(memory.major_faults, memory.minor_faults);
+    let oom = memory
+        .oom_score_adj
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| "unavailable".to_string());
+    let content = vec![
+        ui::key_value("RSS (Resident):", &format!("{} KB", memory.rss_kb), inner, Tone::Info),
+        ui::key_value("  Anonymous:", &format!("{} KB", memory.anon_kb), inner, Tone::Plain),
+        ui::key_value("  File-backed:", &format!("{} KB", memory.file_kb), inner, Tone::Plain),
+        ui::key_value("  Shared Mem:", &format!("{} KB", memory.shmem_kb), inner, Tone::Plain),
+        ui::key_value("VSZ (Virtual):", &format!("{} KB", memory.vsz_kb), inner, Tone::Plain),
+        ui::key_value("Swap Usage:", &format!("{} KB", memory.swap_kb), inner, Tone::Plain),
+        ui::key_value("Major faults:", &memory.major_faults.to_string(), inner, Tone::Warning),
+        ui::key_value("Minor faults:", &memory.minor_faults.to_string(), inner, Tone::Subtext),
+        ui::key_value("Total faults:", &total_faults.to_string(), inner, Tone::Subtext),
+        ui::key_value("OOM Score Adj:", &oom, inner, Tone::Peach),
+    ];
+    ui::panel_with_right("Memory pressure", "procfs", &content, width)
+}
+
+fn format_range(start: u64, end: u64) -> String {
+    if end > start {
+        format!("0x{start:016x} - 0x{end:016x}")
+    } else {
+        "unavailable".to_string()
+    }
+}
+
+fn memory_layout_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
+    let layout = &snapshot.memory_layout;
+    let inner = width.saturating_sub(4).max(1);
+    let elf = if layout.elf_base != 0 {
+        format!("0x{:016x}", layout.elf_base)
+    } else {
+        "unavailable".to_string()
+    };
+    let content = vec![
+        ui::key_value(
+            "Code Section:",
+            &format_range(layout.code_start, layout.code_end),
+            inner,
+            Tone::Info,
+        ),
+        ui::key_value(
+            "Data Section:",
+            &format_range(layout.data_start, layout.data_end),
+            inner,
+            Tone::Info,
+        ),
+        ui::key_value(
+            "BSS Section:",
+            &format_range(layout.bss_start, layout.bss_end),
+            inner,
+            Tone::Info,
+        ),
+        ui::key_value(
+            "Heap:",
+            &format_range(layout.heap_start, layout.heap_end),
+            inner,
+            Tone::Info,
+        ),
+        ui::key_value(
+            "Stack:",
+            &format_range(layout.stack_end, layout.stack_start),
+            inner,
+            Tone::Info,
+        ),
+        ui::key_value("ELF Base:", &elf, inner, Tone::Emphasis),
+    ];
+    ui::panel_with_right("Memory layout", "address space", &content, width)
+}
+
+fn memory_regions_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
+    let layout = &snapshot.memory_layout;
+    let regions = [
+        (
+            "CODE",
+            layout.code_end.saturating_sub(layout.code_start),
+            layout.code_end > layout.code_start,
+            Tone::Info,
+        ),
+        (
+            "DATA",
+            layout.data_end.saturating_sub(layout.data_start),
+            layout.data_end > layout.data_start,
+            Tone::Success,
+        ),
+        (
+            "BSS",
+            layout.bss_end.saturating_sub(layout.bss_start),
+            layout.bss_end > layout.bss_start,
+            Tone::Warning,
+        ),
+        (
+            "HEAP",
+            layout.heap_end.saturating_sub(layout.heap_start),
+            layout.heap_end > layout.heap_start,
+            Tone::Peach,
+        ),
+        (
+            "STACK",
+            layout.stack_start.saturating_sub(layout.stack_end),
+            layout.stack_start > layout.stack_end,
+            Tone::Danger,
+        ),
+    ];
+    let total = util::saturating_sum(
+        regions
+            .iter()
+            .filter(|(_, size, exists, _)| *exists && *size > 0)
+            .map(|(_, size, _, _)| *size),
+    );
+    let inner = width.saturating_sub(4).max(1);
+    let mut content = vec![
+        Line::new()
+            .styled(
+                format!(
+                    "Bars use the sum of available region sizes ({total} bytes); unmapped gaps are omitted."
+                ),
+                Style::new().tone(Tone::Muted),
+            )
+            .truncate(inner),
+    ];
+    if total == 0 {
+        content.push(Line::new().styled(
+            "Memory Region Sizes (relative; not an address map): unavailable",
+            Style::new().tone(Tone::Muted),
+        ));
+    } else {
+        for (name, size, exists, tone) in regions {
+            if !exists || size == 0 {
+                continue;
+            }
+            let percent_scaled =
+                ((size as u128).saturating_mul(1_000_000) / total as u128).min(1_000_000) as u64;
+            let percentage = if percent_scaled == 0 {
+                "<0.0001%".to_string()
+            } else {
+                format!("{}.{:04}%", percent_scaled / 10_000, percent_scaled % 10_000)
+            };
+            let label = format!(
+                "{name:<5} {} ({size} bytes; {percentage}) ",
+                util::format_size_with_unit(size)
+            );
+            let label_width = util::display_width(&label);
+            let bar_width = inner.saturating_sub(label_width).clamp(4, 28);
+            content.push(
+                Line::new()
+                    .styled(label, Style::new().tone(Tone::Subtext))
+                    .append(ui::gauge(size, total, bar_width, tone)),
+            );
+        }
+    }
+    ui::panel_with_right("Memory regions", "relative; not an address map", &content, width)
+}
+
+fn network_inventory_panel(network: &NetworkBrief, width: usize) -> Vec<Line> {
+    let inner = width.saturating_sub(4).max(1);
+    let other = if network.other_count > 0 {
+        format!("  other: {}", network.other_count)
+    } else {
+        String::new()
+    };
+    let content = vec![
+        Line::new()
+            .styled(
+                format!(
+                    "TCP: {}  UDP: {}  Unix: {}{}",
+                    network.tcp_count, network.udp_count, network.unix_count, other
+                ),
+                Style::new().tone(Tone::Plain),
+            )
+            .truncate(inner),
+        Line::new()
+            .styled(
+                format!(
+                    "Unique sockets: {}  Socket FDs: {}",
+                    network.sockets_total, network.socket_fds
+                ),
+                Style::new().tone(Tone::Subtext),
+            )
+            .truncate(inner),
+        Line::new()
+            .styled(
+                format!(
+                    "Inventory: {}{}{}",
+                    if network.inventory_complete { "complete" } else { "partial" },
+                    if network.inventory_stable { ", stable" } else { ", unstable" },
+                    if network.fd_scan_available { "" } else { ", fd scan unavailable" },
+                ),
+                Style::new().tone(if network.inventory_complete {
+                    Tone::Success
+                } else {
+                    Tone::Warning
+                }),
+            )
+            .truncate(inner),
+    ];
+    ui::panel_with_right("Socket inventory", "live", &content, width)
+}
+
+fn network_counters_panel(network: &NetworkBrief, width: usize) -> Vec<Line> {
+    let inner = width.saturating_sub(4).max(1);
+    let lifetime = network.rate_scope == crate::collector::NetworkRateScope::TcpLifetime
+        && network.tcp_counters_complete;
+    let reason = network.rate_reason.label();
+    let mut content = Vec::new();
+    if lifetime {
+        content.push(Line::new().styled(
+            format!("rx_packets: {} (TCP lifetime segments)", network.rx_packets),
+            Style::new().tone(Tone::Plain),
+        ));
+        content.push(Line::new().styled(
+            format!("tx_packets: {} (TCP lifetime segments)", network.tx_packets),
+            Style::new().tone(Tone::Plain),
+        ));
+        content.push(Line::new().styled(
+            format!("rx_bytes: {} (TCP lifetime)", network.rx_bytes),
+            Style::new().tone(Tone::Plain),
+        ));
+        content.push(Line::new().styled(
+            format!("tx_bytes: {} (TCP lifetime)", network.tx_bytes),
+            Style::new().tone(Tone::Plain),
+        ));
+        content.push(Line::new().styled(
+            format!("tcp_retransmits: {}", network.tcp_retransmits),
+            Style::new().tone(Tone::Warning),
+        ));
+    } else {
+        for label in ["rx_packets", "tx_packets", "rx_bytes", "tx_bytes", "tcp_retransmits"] {
+            content.push(
+                Line::new()
+                    .styled(format!("{label}: N/A ({reason})"), Style::new().tone(Tone::Muted))
+                    .truncate(inner),
+            );
+        }
+    }
+    if network.tcp_counts_complete() {
+        content.push(
+            Line::new()
+                .styled(
+                    format!(
+                        "tcp_queue_bytes: rx={} tx={} (queued)",
+                        network.tcp_queue_rx_bytes, network.tcp_queue_tx_bytes
+                    ),
+                    Style::new().tone(Tone::Subtext),
+                )
+                .truncate(inner),
+        );
+        content.push(
+            Line::new()
+                .styled(
+                    format!(
+                        "tcp_listen_backlog: {} (pending connections)",
+                        network.tcp_listen_backlog
+                    ),
+                    Style::new().tone(Tone::Subtext),
+                )
+                .truncate(inner),
+        );
+    } else {
+        content.push(
+            Line::new().styled(
+                "tcp_queue_bytes: N/A (TCP table incomplete)",
+                Style::new().tone(Tone::Muted),
+            ),
+        );
+        content.push(Line::new().styled(
+            "tcp_listen_backlog: N/A (TCP table incomplete)",
+            Style::new().tone(Tone::Muted),
+        ));
+    }
+    content.push(
+        Line::new()
+            .styled(
+                format!("tcp_counters_complete: {}", network.tcp_counters_complete),
+                Style::new().tone(Tone::Subtext),
+            )
+            .truncate(inner),
+    );
+    content.push(
+        Line::new()
+            .styled(
+                format!("rate_scope: {}", network.rate_scope.label()),
+                Style::new().tone(Tone::Subtext),
+            )
+            .truncate(inner),
+    );
+    if network.udp_counts_complete() {
+        content.push(
+            Line::new()
+                .styled(
+                    format!(
+                        "udp_kernel_memory: rx_alloc={} tx_alloc={} (bytes)",
+                        network.udp_rx_alloc_bytes, network.udp_tx_alloc_bytes
+                    ),
+                    Style::new().tone(Tone::Subtext),
+                )
+                .truncate(inner),
+        );
+    } else {
+        content.push(
+            Line::new()
+                .styled(
+                    "udp_kernel_memory: N/A (UDP table or socket inventory incomplete)",
+                    Style::new().tone(Tone::Muted),
+                )
+                .truncate(inner),
+        );
+    }
+    if network.drops_complete {
+        content.push(
+            Line::new()
+                .styled(format!("drops: {}", network.drops), Style::new().tone(Tone::Plain))
+                .truncate(inner),
+        );
+    } else {
+        content.push(
+            Line::new()
+                .styled("drops: N/A (UDP drop counters incomplete)", Style::new().tone(Tone::Muted))
+                .truncate(inner),
+        );
+    }
+    content.push(
+        Line::new()
+            .styled(
+                format!("drops_complete: {}", network.drops_complete),
+                Style::new().tone(Tone::Subtext),
+            )
+            .truncate(inner),
+    );
+    let devices = if network.net_devices.is_empty() {
+        "none".to_string()
+    } else {
+        network
+            .net_devices
+            .iter()
+            .map(|(name, count)| format!("{}={count}", safe(name)))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    content.push(
+        Line::new()
+            .styled(format!("net_devices: {devices}"), Style::new().tone(Tone::Subtext))
+            .truncate(inner),
+    );
+    ui::panel_with_right("Network counters", network.rate_scope.label(), &content, width)
+}
+
+fn top_talkers_panel(network: &NetworkBrief, width: usize) -> Vec<Line> {
+    let inner = width.saturating_sub(4).max(1);
+    let lifetime = network.rate_scope == crate::collector::NetworkRateScope::TcpLifetime
+        && network.tcp_counters_complete;
+    let mut content = Vec::new();
+    if !lifetime {
+        content.push(
+            Line::new()
+                .styled(
+                    format!("N/A ({})", network.rate_reason.label()),
+                    Style::new().tone(Tone::Muted),
+                )
+                .truncate(inner),
+        );
+    } else if network.top_talkers.is_empty() {
+        content.push(Line::new().styled("none", Style::new().tone(Tone::Muted)));
+    } else {
+        content.push(
+            Line::new()
+                .styled(
+                    "RANK  FD   PROTO   FAMILY      RX_BYTES   TX_BYTES   TOTAL_BYTES",
+                    Style::new().tone(Tone::Warning).bold(),
+                )
+                .truncate(inner),
+        );
+        for talker in &network.top_talkers {
+            content.push(
+                Line::new()
+                    .styled(
+                        format!(
+                            "#{:<3}  {:<3}  {:<6}  {:<10}  {:<9}  {:<9}  {:<9}",
+                            talker.rank,
+                            talker.fd,
+                            safe(&talker.proto),
+                            safe(&talker.family),
+                            talker.rx_bytes,
+                            talker.tx_bytes,
+                            talker.total_bytes
+                        ),
+                        Style::new().tone(Tone::Plain),
+                    )
+                    .truncate(inner),
+            );
+        }
+    }
+    ui::panel_with_right("Top talkers", "TCP lifetime", &content, width)
+}
+
+fn socket_lines(socket: &SocketInfo, width: usize) -> Vec<Line> {
+    let family = safe(&socket.family);
+    let sock_type = safe(&socket.sock_type);
+    let state = safe(&socket.state);
+    let proto = safe(&socket.proto);
+    let local = safe(&socket.local);
+    let remote = safe(&socket.remote);
+    let mut lines = vec![Line::new()
+        .styled(format!("[FD {}] ", socket.fd), Style::new().tone(Tone::Accent).bold())
+        .styled(
+            format!(
+                "Family: {family:<10} Type: {sock_type:<8} State: {state:<12} Proto: {proto:<5}"
+            ),
+            Style::new().tone(Tone::Plain),
+        )
+        .truncate(width)];
+    let traffic = match socket.traffic_source {
+        crate::collector::TrafficSource::TcpLifetime => {
+            if socket.state == "LISTEN" {
+                format!("Backlog: {} pending connections", socket.tcp_listen_backlog)
+            } else {
+                format!(
+                    "Traffic: RX segments={} bytes={}  TX segments={} bytes={} (lifetime)",
+                    socket.rx_packets, socket.rx_bytes, socket.tx_packets, socket.tx_bytes
+                )
+            }
+        }
+        crate::collector::TrafficSource::Queue => {
+            if socket.state == "LISTEN" {
+                format!("Backlog: {} pending connections", socket.tcp_listen_backlog)
+            } else {
+                format!(
+                    "Traffic: RX queue={} bytes  TX queue={} bytes (queued)",
+                    socket.queued_rx_bytes, socket.queued_tx_bytes
+                )
+            }
+        }
+        crate::collector::TrafficSource::UdpSocketMemory => format!(
+            "Traffic: RX alloc={} B  TX alloc={} B (UDP kernel socket memory)",
+            socket.udp_rx_alloc_bytes, socket.udp_tx_alloc_bytes
+        ),
+        crate::collector::TrafficSource::Unavailable => {
+            if socket.proto != "OTHER" {
+                "Traffic: unavailable".to_string()
+            } else {
+                "Traffic: N/A (other socket family)".to_string()
+            }
+        }
+    };
+    lines.push(
+        Line::new()
+            .styled(format!("          {traffic}"), Style::new().tone(Tone::Subtext))
+            .truncate(width),
+    );
+    let rates = if socket.traffic_source == crate::collector::TrafficSource::TcpLifetime
+        && socket.rates_valid
+    {
+        format!(
+            "Rates: RX={}/s TX={}/s retransmits={}/s",
+            util::format_compact_size(socket.rx_bps, None),
+            util::format_compact_size(socket.tx_bps, None),
+            socket.retransmits_per_second
+        )
+    } else {
+        format!("Rates: N/A ({})", socket.rate_reason.label())
+    };
+    lines.push(
+        Line::new()
+            .styled(format!("          {rates}"), Style::new().tone(Tone::Muted))
+            .truncate(width),
+    );
+    lines.push(
+        Line::new()
+            .styled(
+                format!("          Local:  {local}  Remote: {remote}"),
+                Style::new().tone(Tone::Muted),
+            )
+            .truncate(width),
+    );
+    lines
+}
+
+fn sockets_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
+    let inner = width.saturating_sub(4).max(1);
+    let network = &snapshot.network_brief;
+    let mut content = Vec::new();
+    if !network.fd_scan_complete {
+        let reason = network
+            .inventory_error
+            .map(|error| error.reason())
+            .unwrap_or_else(|| "unknown error".to_string());
+        let status = if network.fd_scan_available { "partial" } else { "unavailable" };
+        content.push(
+            Line::new()
+                .styled(
+                    format!("Socket inventory {status} ({reason})"),
+                    Style::new().tone(Tone::Warning),
+                )
+                .truncate(inner),
+        );
+    }
+    if snapshot.sockets.is_empty() {
+        if network.inventory_complete {
+            content.push(Line::new().styled("No open sockets", Style::new().tone(Tone::Muted)));
+        }
+    } else {
+        for (index, socket) in snapshot.sockets.iter().enumerate() {
+            if index > 0 {
+                content.push(ui::rule(inner, Tone::Surface2));
+            }
+            content.extend(socket_lines(socket, inner));
+        }
+    }
+    ui::panel_with_right(
+        "Open sockets",
+        &format!("{} sockets / {} fds", network.sockets_total, network.socket_fds),
+        &content,
+        width,
+    )
+}
+
+fn io_reason(snapshot: &Snapshot) -> String {
+    if !snapshot.io_stats.available {
+        render::io_unavailable_reason(snapshot.io_stats.error.as_ref())
+    } else {
+        "needs two live samples or valid counters".to_string()
+    }
+}
+
+fn io_card_reason(snapshot: &Snapshot) -> &'static str {
+    if snapshot.io_stats.available {
+        "needs two live samples"
+    } else {
+        "unavailable"
+    }
+}
+
+fn io_details_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
+    let io = &snapshot.io_stats;
+    let inner = width.saturating_sub(4).max(1);
+    let mut content = Vec::new();
+    if !io.available {
+        content.push(
+            Line::new()
+                .styled(
+                    format!(
+                        "status: unavailable ({})",
+                        render::io_unavailable_reason(io.error.as_ref())
+                    ),
+                    Style::new().tone(Tone::Warning),
+                )
+                .truncate(inner),
+        );
+    } else {
+        content.extend(vec![
+            ui::key_value("rchar:", &util::format_size_with_unit(io.rchar), inner, Tone::Plain),
+            ui::key_value("wchar:", &util::format_size_with_unit(io.wchar), inner, Tone::Plain),
+            ui::key_value("syscr:", &io.syscr.to_string(), inner, Tone::Subtext),
+            ui::key_value("syscw:", &io.syscw.to_string(), inner, Tone::Subtext),
+            ui::key_value(
+                "read_bytes:",
+                &util::format_size_with_unit(io.read_bytes),
+                inner,
+                Tone::Info,
+            ),
+            ui::key_value(
+                "write_bytes:",
+                &util::format_size_with_unit(io.write_bytes),
+                inner,
+                Tone::Info,
+            ),
+            ui::key_value(
+                "cancelled_write_bytes:",
+                &util::format_size_with_unit(io.cancelled_write_bytes),
+                inner,
+                Tone::Subtext,
+            ),
+            ui::key_value(
+                "avg_read_bytes_per_syscall:",
+                &util::format_size_with_unit(io.avg_read_per_syscall),
+                inner,
+                Tone::Subtext,
+            ),
+            ui::key_value(
+                "avg_write_bytes_per_syscall:",
+                &util::format_size_with_unit(io.avg_write_per_syscall),
+                inner,
+                Tone::Subtext,
+            ),
+            ui::key_value(
+                "io_intensity:",
+                &util::format_size_with_unit(io.io_intensity),
+                inner,
+                Tone::Peach,
+            ),
+        ]);
+        if !io.rates_valid {
+            content.push(
+                Line::new()
+                    .styled(
+                        format!("rates: N/A ({})", io_reason(snapshot)),
+                        Style::new().tone(Tone::Muted),
+                    )
+                    .truncate(inner),
+            );
+        }
+    }
+    ui::panel_with_right("I/O accounting", "procfs", &content, width)
+}
+
+fn thread_table_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
+    let inner = width.saturating_sub(4).max(1);
+    let show_priority = inner >= 84;
+    let show_affinity = inner >= 108;
+    let mut fixed = 5 + 2 + 15 + 2 + 7 + 2 + 5;
+    if show_priority {
+        fixed += 2 + 5 + 2 + 4;
+    }
+    if show_affinity {
+        fixed += 2 + 16;
+    }
+    let bar_width = inner.saturating_sub(fixed + 2).clamp(6, 30);
+    let ceiling = util::cpu_scale_ceiling(
+        snapshot
+            .threads
+            .iter()
+            .filter(|thread| thread.cpu_valid)
+            .map(|thread| thread.cpu_permyriad)
+            .max()
+            .unwrap_or(0),
+    );
+    let mut header = Line::new().styled(
+        format!("{:<5}  {:<15}  {:>7}  {:<5}", "TID", "NAME", "CPU(%)", "STATE"),
+        Style::new().tone(Tone::Warning).bold(),
+    );
+    if show_priority {
+        header = header
+            .styled(format!("  {:>5}", "KPRIO"), Style::new().tone(Tone::Warning).bold())
+            .styled(format!("  {:>4}", "NICE"), Style::new().tone(Tone::Warning).bold());
+    }
+    if show_affinity {
+        header = header
+            .styled(format!("  {:<16}", "CPU_AFFINITY"), Style::new().tone(Tone::Warning).bold());
+    }
+    header = header
+        .styled(format!("  {:<bar_width$}", "CPU_BAR"), Style::new().tone(Tone::Warning).bold());
+    let mut content = vec![ui::surface(header, inner, Tone::Surface1)];
+    if snapshot.threads.is_empty() {
+        content
+            .push(Line::new().styled("Thread details unavailable", Style::new().tone(Tone::Muted)));
+    } else {
+        let mut threads: Vec<&ThreadInfo> = snapshot.threads.iter().collect();
+        threads.sort_by_key(|thread| thread.tid);
+        for (index, thread) in threads.iter().enumerate() {
+            let name = safe(&thread.name.chars().take(15).collect::<String>());
+            let mut row = Line::new()
+                .styled(format!("{:<5}", thread.tid), Style::new().tone(Tone::Info).bold())
+                .styled(format!("  {:<15}", name), Style::new().tone(Tone::Plain))
+                .styled(
+                    format!(
+                        "  {:>7}",
+                        if thread.cpu_valid {
+                            format!(
+                                "{:>4}.{:02}",
+                                thread.cpu_permyriad / 100,
+                                thread.cpu_permyriad % 100
+                            )
+                        } else {
+                            "N/A".to_string()
+                        }
+                    ),
+                    Style::new().tone(if thread.cpu_valid {
+                        cpu_tone(thread.cpu_permyriad)
+                    } else {
+                        Tone::Muted
+                    }),
+                )
+                .styled(
+                    format!("  {:<5}", thread.state),
+                    Style::new().tone(state_tone(thread.state)).bold(),
+                );
+            if show_priority {
+                let priority = if thread.priority_valid {
+                    thread.priority.to_string()
+                } else {
+                    "N/A".to_string()
+                };
+                let nice =
+                    if thread.nice_valid { thread.nice.to_string() } else { "N/A".to_string() };
+                row = row
+                    .styled(format!("  {:>5}", priority), Style::new().tone(Tone::Subtext))
+                    .styled(format!("  {:>4}", nice), Style::new().tone(Tone::Subtext));
+            }
+            if show_affinity {
+                let affinity =
+                    if thread.affinity_valid { safe(&thread.affinity) } else { "N/A".to_string() };
+                row = row.styled(format!("  {:<16}", affinity), Style::new().tone(Tone::Muted));
+            }
+            row = row.styled("  ", Style::new());
+            if thread.cpu_valid {
+                row = row.append(ui::gauge(
+                    thread.cpu_permyriad,
+                    ceiling,
+                    bar_width,
+                    cpu_tone(thread.cpu_permyriad),
+                ));
+            } else {
+                row = row.styled("N/A", Style::new().tone(Tone::Muted));
+            }
+            let background = if index % 2 == 0 { Tone::Mantle } else { Tone::Base };
+            row = row.background(background);
+            row = row.pad_to(inner, Style::new().background(background));
+            content.push(row);
+        }
+    }
+    content.push(
+        Line::new()
+            .styled(
+                format!("Total threads: {}  ", snapshot.thread_count),
+                Style::new().tone(Tone::Muted),
+            )
+            .styled(
+                format!("CPU bar scale: 0..{}", percent(ceiling)),
+                Style::new().tone(Tone::Subtext),
+            )
+            .truncate(inner),
+    );
+    if snapshot.threads.iter().any(|thread| thread.cpu_valid && thread.cpu_lifetime_average) {
+        content.push(
+            Line::new()
+                .styled("CPU values are lifetime averages.", Style::new().tone(Tone::Warning))
+                .truncate(inner),
+        );
+    }
+    ui::panel_with_right("Thread details", "TID order", &content, width)
+}
+
+fn footer(snapshot: &Snapshot, width: usize) -> Line {
+    let left = Line::new().styled(" ● ", Style::new().tone(Tone::Success)).styled(
+        format!("Snapshot end:   {}", snapshot.capture_finished_at),
+        Style::new().tone(Tone::Muted),
+    );
+    let right = Line::new().styled(
+        format!("{}  •  {}", snapshot.view.name(), snapshot.capture_finished_at),
+        Style::new().tone(Tone::Subtext),
+    );
+    let content = if width < 60 { left } else { ui::split(left, right, width) };
+    ui::surface(content, width.max(1), Tone::Crust)
+}
+
+fn overview(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec<Line> {
+    let cpu_values = history_series(history, OVERVIEW_PLOT_WIDTH, |item| {
+        item.basic.cpu_valid.then_some(item.basic.cpu_permyriad)
+    });
+    let rss_values =
+        history_series(history, OVERVIEW_PLOT_WIDTH, |item| Some(item.memory_pressure.rss_kb));
+    let rx_values = history_series(history, OVERVIEW_PLOT_WIDTH, |item| {
+        item.network_brief.rates_valid.then_some(item.network_brief.rx_bps)
+    });
+    let tx_values = history_series(history, OVERVIEW_PLOT_WIDTH, |item| {
+        item.network_brief.rates_valid.then_some(item.network_brief.tx_bps)
+    });
+    let read_values = history_series(history, OVERVIEW_PLOT_WIDTH, |item| {
+        item.io_stats.rates_valid.then_some(item.io_stats.read_bps)
+    });
+    let write_values = history_series(history, OVERVIEW_PLOT_WIDTH, |item| {
+        item.io_stats.rates_valid.then_some(item.io_stats.write_bps)
+    });
+    let cpu_scale = cpu_ceiling(history);
+    let rss_scale = rss_ceiling(history);
+    let rx_scale = rate_ceiling(history, |item| {
+        item.network_brief.rates_valid.then_some(item.network_brief.rx_bps)
+    });
+    let tx_scale = rate_ceiling(history, |item| {
+        item.network_brief.rates_valid.then_some(item.network_brief.tx_bps)
+    });
+    let read_scale =
+        rate_ceiling(history, |item| item.io_stats.rates_valid.then_some(item.io_stats.read_bps));
+    let write_scale =
+        rate_ceiling(history, |item| item.io_stats.rates_valid.then_some(item.io_stats.write_bps));
+
+    let columns = columns_for(width, 4);
+    let gap = 1;
+    let card_width = grid_card_width(width, columns, gap);
+    let inner = card_width.saturating_sub(4).max(1);
+
+    let cpu_value = if snapshot.basic.cpu_valid {
+        percent(snapshot.basic.cpu_permyriad)
+    } else {
+        "N/A".to_string()
+    };
+    let cpu_ratio = snapshot.basic.cpu_valid.then_some((snapshot.basic.cpu_permyriad, cpu_scale));
+    let cpu_mode = if !snapshot.basic.cpu_valid {
+        "unavailable"
+    } else if snapshot.basic.cpu_lifetime_average {
+        "lifetime average"
+    } else {
+        "live sample"
+    };
+    let cpu_card = ui::metric_card(
+        "CPU",
+        &format!("(scale 0..{})", percent(cpu_scale)),
+        primary_value(cpu_value, cpu_ratio, cpu_tone(snapshot.basic.cpu_permyriad), inner),
+        sparkline(&cpu_values, cpu_scale, inner, Tone::Accent),
+        split_line(
+            Line::new().styled(cpu_mode, Style::new().tone(Tone::Muted)),
+            Line::new()
+                .styled(format!("{} samples", cpu_values.len()), Style::new().tone(Tone::Subtext)),
+            inner,
+        ),
+        card_width,
+    );
+
+    let memory_primary = primary_value(
+        kb(snapshot.memory_pressure.rss_kb),
+        Some((snapshot.memory_pressure.rss_kb, rss_scale)),
+        Tone::Info,
+        inner,
+    );
+    let memory_card = ui::metric_card(
+        "Memory",
+        &format!("(RSS scale 0..{})", kb(rss_scale)),
+        memory_primary,
+        sparkline(&rss_values, rss_scale, inner, Tone::Info),
+        split_line(
+            Line::new().styled(
+                format!("VSZ {}", kb(snapshot.memory_pressure.vsz_kb)),
+                Style::new().tone(Tone::Muted),
+            ),
+            Line::new().styled(
+                format!("Swap {}", kb(snapshot.memory_pressure.swap_kb)),
+                Style::new().tone(Tone::Subtext),
+            ),
+            inner,
+        ),
+        card_width,
+    );
+
+    let network_reason = snapshot.network_brief.rate_reason.label();
+    let rx_label = if snapshot.network_brief.rates_valid {
+        rate(snapshot.network_brief.rx_bps)
+    } else {
+        format!("N/A ({network_reason})")
+    };
+    let tx_label = if snapshot.network_brief.rates_valid {
+        rate(snapshot.network_brief.tx_bps)
+    } else {
+        format!("N/A ({network_reason})")
+    };
+    let plot_width = (inner.saturating_sub(10) / 2).clamp(3, 16);
+    let rx_plot =
+        util::render_optional_sparkline_scaled(tail(&rx_values, plot_width), rx_scale.max(1));
+    let tx_plot =
+        util::render_optional_sparkline_scaled(tail(&tx_values, plot_width), tx_scale.max(1));
+    let network_card = ui::metric_card(
+        "Network",
+        "TCP RX/s",
+        labeled("↓ RX ", rx_label, Tone::Success),
+        labeled("↑ TX ", tx_label, Tone::Sapphire),
+        Line::new()
+            .styled("rx ", Style::new().tone(Tone::Muted))
+            .styled(rx_plot, Style::new().tone(Tone::Success))
+            .styled("  tx ", Style::new().tone(Tone::Muted))
+            .styled(tx_plot, Style::new().tone(Tone::Sapphire))
+            .truncate(inner),
+        card_width,
+    );
+
+    let read_label = if snapshot.io_stats.rates_valid {
+        rate(snapshot.io_stats.read_bps)
+    } else {
+        "N/A".to_string()
+    };
+    let write_label = if snapshot.io_stats.rates_valid {
+        rate(snapshot.io_stats.write_bps)
+    } else {
+        "N/A".to_string()
+    };
+    let read_plot =
+        util::render_optional_sparkline_scaled(tail(&read_values, plot_width), read_scale.max(1));
+    let write_plot =
+        util::render_optional_sparkline_scaled(tail(&write_values, plot_width), write_scale.max(1));
+    let io_footer = if !snapshot.io_stats.available {
+        Line::new()
+            .styled(format!("N/A ({})", io_reason(snapshot)), Style::new().tone(Tone::Muted))
+            .truncate(inner)
+    } else {
+        Line::new()
+            .styled("r ", Style::new().tone(Tone::Muted))
+            .styled(read_plot, Style::new().tone(Tone::Warning))
+            .styled("  w ", Style::new().tone(Tone::Muted))
+            .styled(write_plot, Style::new().tone(Tone::Peach))
+            .truncate(inner)
+    };
+    let io_card = ui::metric_card(
+        "I/O",
+        "block device",
+        labeled("Read   ", read_label, Tone::Warning),
+        labeled("Write  ", write_label, Tone::Peach),
+        io_footer,
+        card_width,
+    );
+
+    let cards = vec![cpu_card, memory_card, network_card, io_card];
+    let mut lines = card_grid(cards, columns, gap);
+
+    let process = process_panel(snapshot, width);
+    let threads = thread_hotspots_panel(snapshot, width);
+    if width >= 100 {
+        let panel_width = grid_card_width(width, 2, gap);
+        let left = process_panel(snapshot, panel_width);
+        let right = thread_hotspots_panel(snapshot, panel_width);
+        lines.push(Line::new());
+        lines.extend(ui::join_horizontal(&[left, right], gap));
+    } else {
+        lines.push(Line::new());
+        lines.extend(process);
+        lines.push(Line::new());
+        lines.extend(threads);
+    }
+    lines
+}
+
+fn memory_view(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec<Line> {
+    let rss_scale = rss_ceiling(history);
+    let rss_values =
+        history_series(history, OVERVIEW_PLOT_WIDTH, |item| Some(item.memory_pressure.rss_kb));
+    let columns = columns_for(width, 4);
+    let gap = 1;
+    let card_width = grid_card_width(width, columns, gap);
+    let inner = card_width.saturating_sub(4).max(1);
+    let memory = &snapshot.memory_pressure;
+    let rss_card = ui::metric_card(
+        "Resident",
+        "RSS",
+        primary_value(kb(memory.rss_kb), Some((memory.rss_kb, rss_scale)), Tone::Info, inner),
+        sparkline(&rss_values, rss_scale, inner, Tone::Info),
+        split_line(
+            Line::new()
+                .styled(format!("Anon {}", kb(memory.anon_kb)), Style::new().tone(Tone::Muted)),
+            Line::new()
+                .styled(format!("File {}", kb(memory.file_kb)), Style::new().tone(Tone::Subtext)),
+            inner,
+        ),
+        card_width,
+    );
+    let vsz_card = ui::metric_card(
+        "Virtual",
+        "VSZ",
+        primary_value(kb(memory.vsz_kb), None, Tone::Sky, inner),
+        labeled("Swap ", kb(memory.swap_kb), Tone::Peach),
+        Line::new()
+            .styled(format!("Shared {}", kb(memory.shmem_kb)), Style::new().tone(Tone::Muted)),
+        card_width,
+    );
+    let swap_card = ui::metric_card(
+        "Swap",
+        "used",
+        primary_value(kb(memory.swap_kb), None, Tone::Peach, inner),
+        labeled(
+            "OOM score adj ",
+            memory
+                .oom_score_adj
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "unavailable".to_string()),
+            Tone::Warning,
+        ),
+        Line::new().styled(format!("RSS {}", kb(memory.rss_kb)), Style::new().tone(Tone::Muted)),
+        card_width,
+    );
+    let total_faults = util::calculate_total_faults(memory.major_faults, memory.minor_faults);
+    let fault_card = ui::metric_card(
+        "Page faults",
+        "counters",
+        primary_value(total_faults.to_string(), None, Tone::Warning, inner),
+        labeled("Major ", memory.major_faults.to_string(), Tone::Warning),
+        labeled("Minor ", memory.minor_faults.to_string(), Tone::Subtext),
+        card_width,
+    );
+    let mut lines = card_grid(vec![rss_card, vsz_card, swap_card, fault_card], columns, gap);
+    lines.push(Line::new());
+    if width >= 100 {
+        let panel_width = grid_card_width(width, 2, gap);
+        let left = memory_pressure_panel(snapshot, panel_width);
+        let right = memory_layout_panel(snapshot, panel_width);
+        lines.extend(ui::join_horizontal(&[left, right], gap));
+    } else {
+        lines.extend(memory_pressure_panel(snapshot, width));
+        lines.push(Line::new());
+        lines.extend(memory_layout_panel(snapshot, width));
+    }
+    lines.push(Line::new());
+    lines.extend(memory_regions_panel(snapshot, width));
+    lines
+}
+
+fn network_view(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec<Line> {
+    let network = &snapshot.network_brief;
+    let rx_values = history_series(history, OVERVIEW_PLOT_WIDTH, |item| {
+        item.network_brief.rates_valid.then_some(item.network_brief.rx_bps)
+    });
+    let tx_values = history_series(history, OVERVIEW_PLOT_WIDTH, |item| {
+        item.network_brief.rates_valid.then_some(item.network_brief.tx_bps)
+    });
+    let rx_scale = rate_ceiling(history, |item| {
+        item.network_brief.rates_valid.then_some(item.network_brief.rx_bps)
+    });
+    let tx_scale = rate_ceiling(history, |item| {
+        item.network_brief.rates_valid.then_some(item.network_brief.tx_bps)
+    });
+    let columns = columns_for(width, 4);
+    let gap = 1;
+    let card_width = grid_card_width(width, columns, gap);
+    let inner = card_width.saturating_sub(4).max(1);
+    let rx_label = if network.rates_valid { rate(network.rx_bps) } else { "N/A".to_string() };
+    let tx_label = if network.rates_valid { rate(network.tx_bps) } else { "N/A".to_string() };
+    let sockets_card = ui::metric_card(
+        "Sockets",
+        "inventory",
+        primary_value(network.sockets_total.to_string(), None, Tone::Accent, inner),
+        labeled("TCP ", format!("{}  UDP {}", network.tcp_count, network.udp_count), Tone::Success),
+        labeled(
+            "Unix ",
+            format!("{}  Other {}", network.unix_count, network.other_count),
+            Tone::Subtext,
+        ),
+        card_width,
+    );
+    let rx_card = ui::metric_card(
+        "Receive",
+        "TCP RX/s",
+        primary_value(rx_label, None, Tone::Success, inner),
+        sparkline(&rx_values, rx_scale, inner, Tone::Success),
+        Line::new().styled(
+            if network.rates_valid {
+                format!("scale 0..{}", rate(rx_scale))
+            } else {
+                format!("N/A ({})", network.rate_reason.label())
+            },
+            Style::new().tone(Tone::Muted),
+        ),
+        card_width,
+    );
+    let tx_card = ui::metric_card(
+        "Transmit",
+        "TCP TX/s",
+        primary_value(tx_label, None, Tone::Sapphire, inner),
+        sparkline(&tx_values, tx_scale, inner, Tone::Sapphire),
+        Line::new().styled(
+            if network.rates_valid {
+                format!("scale 0..{}", rate(tx_scale))
+            } else {
+                format!("N/A ({})", network.rate_reason.label())
+            },
+            Style::new().tone(Tone::Muted),
+        ),
+        card_width,
+    );
+    let drops_card = ui::metric_card(
+        "Drops",
+        "UDP",
+        primary_value(
+            if network.drops_complete { network.drops.to_string() } else { "N/A".to_string() },
+            None,
+            if network.drops_complete { Tone::Warning } else { Tone::Muted },
+            inner,
+        ),
+        labeled("Queue RX ", network.tcp_queue_rx_bytes.to_string(), Tone::Subtext),
+        labeled("Queue TX ", network.tcp_queue_tx_bytes.to_string(), Tone::Subtext),
+        card_width,
+    );
+    let mut lines = card_grid(vec![sockets_card, rx_card, tx_card, drops_card], columns, gap);
+    lines.push(Line::new());
+    if width >= 110 {
+        let panel_width = grid_card_width(width, 2, gap);
+        let left = network_inventory_panel(network, panel_width);
+        let right = network_counters_panel(network, panel_width);
+        lines.extend(ui::join_horizontal(&[left, right], gap));
+    } else {
+        lines.extend(network_inventory_panel(network, width));
+        lines.push(Line::new());
+        lines.extend(network_counters_panel(network, width));
+    }
+    lines.push(Line::new());
+    lines.extend(top_talkers_panel(network, width));
+    lines.push(Line::new());
+    lines.extend(sockets_panel(snapshot, width));
+    lines
+}
+
+fn io_view(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec<Line> {
+    let io = &snapshot.io_stats;
+    if !io.available {
+        return ui::notice(
+            "I/O accounting",
+            &format!("status: unavailable ({})", render::io_unavailable_reason(io.error.as_ref())),
+            width,
+            Tone::Warning,
+        );
+    }
+    let read_values = history_series(history, OVERVIEW_PLOT_WIDTH, |item| {
+        item.io_stats.rates_valid.then_some(item.io_stats.read_bps)
+    });
+    let write_values = history_series(history, OVERVIEW_PLOT_WIDTH, |item| {
+        item.io_stats.rates_valid.then_some(item.io_stats.write_bps)
+    });
+    let read_scale =
+        rate_ceiling(history, |item| item.io_stats.rates_valid.then_some(item.io_stats.read_bps));
+    let write_scale =
+        rate_ceiling(history, |item| item.io_stats.rates_valid.then_some(item.io_stats.write_bps));
+    let columns = columns_for(width, 4);
+    let gap = 1;
+    let card_width = grid_card_width(width, columns, gap);
+    let inner = card_width.saturating_sub(4).max(1);
+    let read_label = if io.rates_valid { rate(io.read_bps) } else { "N/A".to_string() };
+    let write_label = if io.rates_valid { rate(io.write_bps) } else { "N/A".to_string() };
+    let read_card = ui::metric_card(
+        "Read rate",
+        "block device",
+        primary_value(read_label, None, Tone::Warning, inner),
+        sparkline(&read_values, read_scale, inner, Tone::Warning),
+        Line::new().styled(
+            if io.rates_valid {
+                format!("scale 0..{}", rate(read_scale))
+            } else {
+                format!("N/A ({})", io_card_reason(snapshot))
+            },
+            Style::new().tone(Tone::Muted),
+        ),
+        card_width,
+    );
+    let write_card = ui::metric_card(
+        "Write rate",
+        "block device",
+        primary_value(write_label, None, Tone::Peach, inner),
+        sparkline(&write_values, write_scale, inner, Tone::Peach),
+        Line::new().styled(
+            if io.rates_valid {
+                format!("scale 0..{}", rate(write_scale))
+            } else {
+                format!("N/A ({})", io_card_reason(snapshot))
+            },
+            Style::new().tone(Tone::Muted),
+        ),
+        card_width,
+    );
+    let read_total = ui::metric_card(
+        "Read total",
+        "read_bytes",
+        primary_value(util::format_size_with_unit(io.read_bytes), None, Tone::Info, inner),
+        labeled("rchar ", util::format_size_with_unit(io.rchar), Tone::Subtext),
+        labeled("syscr ", io.syscr.to_string(), Tone::Muted),
+        card_width,
+    );
+    let write_total = ui::metric_card(
+        "Write total",
+        "write_bytes",
+        primary_value(util::format_size_with_unit(io.write_bytes), None, Tone::Sapphire, inner),
+        labeled("wchar ", util::format_size_with_unit(io.wchar), Tone::Subtext),
+        labeled("syscw ", io.syscw.to_string(), Tone::Muted),
+        card_width,
+    );
+    let mut lines = card_grid(vec![read_card, write_card, read_total, write_total], columns, gap);
+    lines.push(Line::new());
+    lines.extend(io_details_panel(snapshot, width));
+    lines
+}
+
+fn threads_view(snapshot: &Snapshot, width: usize) -> Vec<Line> {
+    let total = snapshot.thread_count;
+    let valid = snapshot.threads.iter().filter(|thread| thread.cpu_valid).count();
+    let hottest = sorted_hotspots(&snapshot.threads).into_iter().find(|thread| thread.cpu_valid);
+    let ceiling = util::cpu_scale_ceiling(
+        snapshot
+            .threads
+            .iter()
+            .filter(|thread| thread.cpu_valid)
+            .map(|thread| thread.cpu_permyriad)
+            .max()
+            .unwrap_or(0),
+    );
+    let columns = columns_for(width, 4);
+    let gap = 1;
+    let card_width = grid_card_width(width, columns, gap);
+    let inner = card_width.saturating_sub(4).max(1);
+    let total_card = ui::metric_card(
+        "Threads",
+        "process",
+        primary_value(total.to_string(), None, Tone::Accent, inner),
+        labeled("Visible ", snapshot.threads.len().to_string(), Tone::Subtext),
+        Line::new().styled("kernel task entries", Style::new().tone(Tone::Muted)),
+        card_width,
+    );
+    let active_card = ui::metric_card(
+        "Sampled",
+        "CPU valid",
+        primary_value(valid.to_string(), None, Tone::Success, inner),
+        labeled("Invalid ", snapshot.threads.len().saturating_sub(valid).to_string(), Tone::Muted),
+        Line::new().styled("current refresh", Style::new().tone(Tone::Muted)),
+        card_width,
+    );
+    let hottest_card = ui::metric_card(
+        "Hottest thread",
+        "by CPU",
+        primary_value(
+            hottest
+                .map(|thread| format!("{}  {}", thread.tid, percent(thread.cpu_permyriad)))
+                .unwrap_or_else(|| "N/A".to_string()),
+            None,
+            Tone::Danger,
+            inner,
+        ),
+        Line::new().styled(
+            hottest
+                .map(|thread| safe(&thread.name))
+                .unwrap_or_else(|| "no valid CPU samples".to_string()),
+            Style::new().tone(Tone::Subtext),
+        ),
+        Line::new()
+            .styled(format!("scale 0..{}", percent(ceiling)), Style::new().tone(Tone::Muted)),
+        card_width,
+    );
+    let states = snapshot.threads.iter().fold((0usize, 0usize, 0usize), |mut counts, thread| {
+        match thread.state {
+            'R' => counts.0 += 1,
+            'S' | 'I' => counts.1 += 1,
+            'D' => counts.2 += 1,
+            _ => {}
+        }
+        counts
+    });
+    let state_card = ui::metric_card(
+        "States",
+        "R / S / D",
+        primary_value(format!("{} running", states.0), None, Tone::Success, inner),
+        labeled("Sleeping ", states.1.to_string(), Tone::Muted),
+        labeled("Disk wait ", states.2.to_string(), Tone::Warning),
+        card_width,
+    );
+    let mut lines =
+        card_grid(vec![total_card, active_card, hottest_card, state_card], columns, gap);
+    lines.push(Line::new());
+    lines.extend(thread_table_panel(snapshot, width));
+    lines
+}
+
+pub(crate) fn render(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> String {
+    let width = width.max(1);
+    let mut lines = match snapshot.view {
+        View::Overview => overview(snapshot, history, width),
+        View::Memory => memory_view(snapshot, history, width),
+        View::Network => network_view(snapshot, history, width),
+        View::Io => io_view(snapshot, history, width),
+        View::Threads => threads_view(snapshot, width),
+    };
+    lines.push(Line::new());
+    lines.push(footer(snapshot, width));
+    lines
+        .iter()
+        .map(|line| {
+            let mut line = line.clone().truncate(width);
+            if line.width() < width {
+                line = line.pad_to(width, Style::new());
+            }
+            line.render()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub(crate) fn render_error_banner(error: &str, width: usize) -> String {
+    ui::notice("Capture error", error, width, Tone::Danger)
+        .iter()
+        .map(|line| line.clone().truncate(width.max(1)).render())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub(crate) fn section_title(view: View) -> (&'static str, Tone) {
+    (view.name(), section_tone(view))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collector::{BasicInfo, IoStats, MemoryLayout, MemoryPressure, NetworkBrief};
+
+    fn snapshot(view: View) -> Snapshot {
+        Snapshot {
+            pid: "123".to_string(),
+            view,
+            captured_at: "12:00:00".to_string(),
+            capture_finished_at: "12:00:01".to_string(),
+            basic: BasicInfo {
+                pid: 123,
+                comm: "demo".to_string(),
+                cmdline: "/bin/demo --serve".to_string(),
+                cpu_permyriad: 4_567,
+                cpu_valid: true,
+                cpu_lifetime_average: true,
+                ..Default::default()
+            },
+            memory_pressure: MemoryPressure {
+                rss_kb: 2_048,
+                anon_kb: 1_024,
+                file_kb: 512,
+                shmem_kb: 512,
+                vsz_kb: 8_192,
+                swap_kb: 128,
+                major_faults: 2,
+                minor_faults: 30,
+                oom_score_adj: Some(-100),
+            },
+            memory_layout: MemoryLayout {
+                code_start: 0x1000,
+                code_end: 0x3000,
+                data_start: 0x4000,
+                data_end: 0x5000,
+                bss_start: 0x5000,
+                bss_end: 0x6000,
+                heap_start: 0x7000,
+                heap_end: 0x9000,
+                stack_end: 0x10000,
+                stack_start: 0x12000,
+                elf_base: 0x1000,
+            },
+            network_brief: NetworkBrief {
+                sockets_total: 4,
+                socket_fds: 5,
+                tcp_count: 2,
+                udp_count: 1,
+                unix_count: 1,
+                inventory_complete: true,
+                inventory_stable: true,
+                fd_scan_available: true,
+                fd_scan_complete: true,
+                drops_complete: true,
+                ..Default::default()
+            },
+            sockets: Vec::new(),
+            io_stats: IoStats {
+                available: true,
+                rchar: 4096,
+                wchar: 8192,
+                syscr: 3,
+                syscw: 4,
+                read_bytes: 4096,
+                write_bytes: 8192,
+                ..Default::default()
+            },
+            threads: vec![
+                ThreadInfo {
+                    tid: 123,
+                    name: "main".to_string(),
+                    cpu_permyriad: 4_567,
+                    cpu_valid: true,
+                    state: 'R',
+                    priority_valid: true,
+                    priority: 20,
+                    nice_valid: true,
+                    nice: 0,
+                    affinity_valid: true,
+                    affinity: "0-7".to_string(),
+                    ..Default::default()
+                },
+                ThreadInfo {
+                    tid: 124,
+                    name: "worker".to_string(),
+                    cpu_permyriad: 500,
+                    cpu_valid: true,
+                    state: 'S',
+                    priority_valid: true,
+                    priority: 20,
+                    nice_valid: true,
+                    nice: 0,
+                    affinity_valid: true,
+                    affinity: "0-7".to_string(),
+                    ..Default::default()
+                },
+            ],
+            thread_count: 2,
+        }
+    }
+
+    #[test]
+    fn every_view_renders_bounded_cards_and_content() {
+        for view in [View::Overview, View::Memory, View::Network, View::Io, View::Threads] {
+            let snapshot = snapshot(view);
+            for width in [24, 48, 80, 132] {
+                let rendered = render(&snapshot, &[&snapshot], width);
+                for line in rendered.lines() {
+                    let plain = ui::strip_ansi(line);
+                    assert!(
+                        util::display_width(&plain) <= width,
+                        "{view:?} width {width} overflowed: {plain}"
+                    );
+                }
+                assert!(
+                    ui::strip_ansi(&rendered).contains("Snapshot end:"),
+                    "missing footer for {view:?} at width {width}:\n{rendered}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn overview_retains_cpu_network_and_process_context() {
+        let snapshot = snapshot(View::Overview);
+        let rendered = ui::strip_ansi(&render(&snapshot, &[&snapshot], 100));
+        assert!(rendered.contains("45.67%"));
+        assert!(rendered.contains("CPU bar scale: 0..100.00%"));
+        assert!(rendered.contains("CPU Usage (lifetime avg): 45.67%"));
+        assert!(rendered.contains("N/A (needs two live samples)"));
+        assert!(rendered.contains("/bin/demo --serve"));
+        assert!(rendered.contains("Total threads: 2"));
+    }
+
+    #[test]
+    fn unavailable_io_stays_explicit() {
+        let mut snapshot = snapshot(View::Io);
+        snapshot.io_stats = IoStats::default();
+        let rendered = ui::strip_ansi(&render(&snapshot, &[&snapshot], 90));
+        assert!(rendered.contains("status: unavailable"));
+        assert!(!rendered.contains("read_bytes: 0 B"));
+    }
+
+    #[test]
+    fn thread_table_has_semantic_states_and_bars() {
+        let snapshot = snapshot(View::Threads);
+        let rendered = ui::strip_ansi(&render(&snapshot, &[&snapshot], 130));
+        assert!(rendered.contains("main"));
+        assert!(rendered.contains("worker"));
+        assert!(rendered.contains("CPU_AFFINITY"));
+        assert!(rendered.contains("0-7"));
+        assert!(rendered.contains("▰") || rendered.contains("▱"));
+    }
+
+    #[test]
+    fn network_inventory_reports_partial_state() {
+        let mut snapshot = snapshot(View::Network);
+        snapshot.network_brief.inventory_complete = false;
+        snapshot.network_brief.fd_scan_complete = false;
+        snapshot.network_brief.fd_scan_available = false;
+        let rendered = ui::strip_ansi(&render(&snapshot, &[&snapshot], 120));
+        assert!(rendered.contains("Inventory: partial"));
+        assert!(rendered.contains("Socket inventory unavailable"));
+    }
+}

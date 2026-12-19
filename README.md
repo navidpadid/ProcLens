@@ -146,12 +146,13 @@ chooser. `procprism <PID>` remains the one-shot interface, and redirected/non-TT
 no-argument use keeps the original manual PID prompt.
 
 ```text
-PROC PRISM - CHOOSE TARGET
-Select a process list or enter a PID.
+╭─ PROC PRISM - CHOOSE TARGET ──────── userspace procfs inspector ─╮
+│ Select a process list or enter a PID.                           │
+╰─────────────────────────────────────────────────────────────────╯
 Up/Down move  Enter select  p list  i PID  q/Esc cancel
-> 1. Live process list
-  2. Enter a PID
-  3. Quit
+> 1. Live process list  Browse, filter, and sort running processes
+  2. Enter a PID        Open a known process ID directly
+  3. Quit               Leave ProcPrism
 ```
 
 The chooser accepts `Up`/`Down` (or `j`/`k`) and `Enter`; `1`/`p`/`l` opens the
@@ -161,12 +162,11 @@ star info appear above the selection; smaller terminals use a compact version
 header. Choosing the process list opens the picker:
 
 ```text
-PROC PRISM - SELECT PROCESS                              ● AUTO 5s
-12 of 12 processes   sort: CPU   refreshed every 5s
-╭─ View ──────────────────────────────────────── process inventory ─╮
-│ Filter: [________________________]   Sort CPU                     │
-╰──────────────────────────────────────────────────────────────────╯
-     PID        UID    CPU%        RSS  THREADS  COMMAND
+PROC PRISM - SELECT PROCESS                                  ● AUTO 5s
+╭─ PROCESS EXPLORER ────────────── 12 of 12 processes  •  5s refresh ─╮
+│ Filter: [________________________]                         Sort: CPU │
+│      PID        UID    CPU%        RSS  THREADS  COMMAND           │
+╰────────────────────────────────────────────────────────────────────╯
 >   1234      1000   12.34       1 MB        8  /usr/bin/example --flag
 
 Up/Down move  / filter  s sort  r refresh  m PID  Enter select  q/Esc cancel
@@ -352,7 +352,7 @@ flowchart TB
 ProcPrism/
 ├── .github/            # CI/CD workflows (GitHub Actions)
 ├── docs/               # Detailed documentation
-├── src/                # Rust source (main, collector, procfs, render, live, util, config)
+├── src/                # Rust source (main, collector, procfs, dashboard, live, ui, util, config)
 │   └── bin/test_multithread.rs  # Rust helper for multi-thread testing
 ├── Cargo.toml          # Rust manifest
 ├── devbox.json         # Devbox toolchain environment

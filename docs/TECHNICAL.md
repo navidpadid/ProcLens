@@ -30,10 +30,11 @@ No kernel module is required. No `insmod`/`rmmod`. No kernel headers at build ti
 | `netlink.rs` | Linux `NETLINK_SOCK_DIAG` TCP counters and trusted Unix socket diagnostics |
 | `elf.rs` | ELF section/program-header layout and exact `.bss` bounds via `goblin` |
 | `render.rs` | Output formatting and section filtering |
-| `live.rs` | Live dashboard, picker handoff, terminal-sized viewport, and synchronized frame output |
+| `live.rs` | Live dashboard event loop, history navigation, picker handoff, terminal-sized viewport, and synchronized frame output |
+| `dashboard.rs` | Responsive live-view composition: metric cards, trends, gauges, process/thread summaries, socket tables, and detail panels |
 | `process_picker.rs` | Interactive process list, filtering/sorting/selection state, CPU refresh, and handoff |
 | `tui.rs` | Shared alternate-screen terminal ownership and fixed-header/body frame rendering |
-| `ui.rs` | Semantic colors, styled spans, top bars, tabs, panels, key hints, and legacy live-output section polishing |
+| `ui.rs` | Semantic colors, styled spans, top bars, tabs, badges, panels, cards, gauges, key hints, and legacy live-output section polishing |
 | `frame.rs` | Buffered frame capture so each live refresh is written atomically |
 | `config.rs` | Proc root and color configuration |
 | `util.rs` | Pure helpers (formatting, calculations) |
@@ -228,7 +229,9 @@ Interactive live output uses the alternate screen, hidden cursor, disabled
 line wrapping, and buffered frames. The shared `ui.rs` presentation layer applies
 semantic truecolor colors with an ANSI-256 fallback, section tabs, framed panels,
 key hints, selected-row highlighting, and width-safe legacy section headings
-without changing one-shot report text or layout. Redraws happen only after a
+without changing one-shot report text or layout. `dashboard.rs` composes those
+primitives into responsive metric-card grids for Overview, Memory, Network, I/O,
+and Threads, with compact and narrow-terminal fallbacks. Redraws happen only after a
 capture, input, or resize. Each redraw is wrapped in a synchronized terminal
 update
 (`CSI ?2026`), replaces line contents with `EL`/`ED` instead of clearing the

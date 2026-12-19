@@ -6,6 +6,7 @@ use crate::config::{
     color_code, C_BLUE, C_CYAN, C_GREEN, C_MAGENTA, C_RESET, C_YELLOW, MAX_SNAPSHOTS,
     OVERVIEW_PLOT_WIDTH,
 };
+use crate::dashboard;
 use crate::process_picker::{self, PickerOutcome, ProcessIdentity};
 use crate::render;
 use crate::tui::{self, TerminalGuard};
@@ -209,27 +210,34 @@ fn print_live_header(snap: &Snapshot, ring: &RingBuffer) {
     let compact = height <= 14;
     let label = Style::new().tone(Tone::Muted);
     let value = Style::new().tone(Tone::Accent).bold();
+    let (section_name, section_tone) = dashboard::section_title(snap.view);
     let mode_style = if ring.browse_offset > 0 {
         Style::new().tone(Tone::Warning).bold()
     } else {
         Style::new().tone(Tone::Success).bold()
     };
+    let process_name = if snap.basic.comm.is_empty() {
+        "N/A".to_string()
+    } else {
+        util::terminal_safe(&snap.basic.comm)
+    };
 
     let metadata = Line::new()
         .styled("PID: ", label)
         .styled(snap.pid.to_string(), value)
+        .styled("   Name: ", label)
+        .styled(process_name, Style::new().tone(Tone::Rosewater))
         .styled("   Current section: ", label)
-        .styled(snap.view.name(), value)
+        .styled(section_name, Style::new().tone(section_tone).bold())
         .styled("   Snapshot index: ", label)
         .styled(format!("{}/{}", ring.len() - ring.browse_offset, ring.len()), value);
 
-    let tab_labels: &[(&str, &str)] = if compact {
+    let tab_labels: &[(&str, &str)] = if compact || width < 70 {
         &[("1", "Mem"), ("2", "Net"), ("3", "Threads"), ("4", "I/O"), ("5", "Overview")]
     } else {
         &[("1", "Memory"), ("2", "Network"), ("3", "Threads"), ("4", "I/O"), ("5", "Overview")]
     };
-    let mut tabs_line = ui::tabs("Sections: ", tab_labels, view_tab_index(snap.view), width);
-
+    let tabs_line = ui::tabs("Sections: ", tab_labels, view_tab_index(snap.view), width);
     let mode = if ring.browse_offset > 0 {
         "Mode: browsing history (auto-refresh paused)"
     } else {
@@ -237,30 +245,30 @@ fn print_live_header(snap: &Snapshot, ring: &RingBuffer) {
     };
     let title = "PROC PRISM - LIVE VIEW (refresh: 1s)";
     let content = if compact {
-        tabs_line = tabs_line.styled("  [0] PID  [q] quit", Style::new().tone(Tone::Muted));
-        let compact_meta = metadata
-            .styled("   ", label)
-            .styled(mode, mode_style)
-            .styled("  •  ", label)
-            .styled(format!("{}/{} snapshots", ring.len() - ring.browse_offset, ring.len()), label);
-        vec![compact_meta, tabs_line]
+        let compact_hints = live_key_hints(
+            &[("0", "PID"), ("q", "quit")],
+            width.saturating_sub(tabs_line.width() + 1),
+        );
+        vec![
+            metadata.styled("   ", label).styled(mode, mode_style).truncate(width),
+            ui::split(tabs_line, compact_hints, width),
+        ]
     } else {
+        let hints = live_key_hints(
+            &[
+                ("Up/k", "older"),
+                ("Down/j", "newer"),
+                ("f", "follow live"),
+                ("PgUp/PgDn", "scroll"),
+                ("0", "change PID"),
+                ("q", "quit"),
+            ],
+            width,
+        );
         vec![
             metadata,
             tabs_line,
-            live_key_hints(
-                &[
-                    ("Up/k", "older"),
-                    ("Down/j", "newer"),
-                    ("f", "follow live"),
-                    ("PgUp/PgDn", "scroll"),
-                ],
-                width,
-            ),
-            live_key_hints(
-                &[("1/2/3/4/5", "switch view"), ("0", "change PID"), ("q", "quit")],
-                width,
-            ),
+            hints,
             Line::new()
                 .styled("Snapshot start: ", label)
                 .styled(snap.captured_at.clone(), Style::new().tone(Tone::Subtext))
@@ -309,13 +317,13 @@ fn print_live_error(pid: &str, view: View, error: &str) {
             .truncate(width)
             .render()
     );
-    emitln!(
-        "{}",
-        Line::new()
-            .styled(capture_error_line(error), Style::new().tone(Tone::Danger).bold())
-            .truncate(width)
-            .render()
-    );
+    for line in ui::panel(
+        "CAPTURE ERROR",
+        &[Line::new().styled(capture_error_line(error), Style::new().tone(Tone::Danger).bold())],
+        width,
+    ) {
+        emitln!("{}", line.render());
+    }
     emitln!(
         "{}",
         live_key_hints(
@@ -334,16 +342,15 @@ fn render_live_frame(
     page_lines: &mut usize,
 ) {
     let header = crate::frame::capture(|| print_live_header(snap, ring));
-    let body = crate::frame::capture(|| {
-        if let Some(error) = capture_error {
-            emitln!("{}", capture_error_line(error));
-        }
-        print_live_snapshot(snap, ring);
-    });
     let width = tui::terminal_size().map(|(_, width)| width).unwrap_or(80);
-    let inner_width = if width < 8 { width.max(1) } else { width - 4 };
-    let body = ui::polish_legacy_content(&body, inner_width);
-    let body = ui::panel_raw(snap.view.name(), &snap.capture_finished_at, &body, width);
+    let history_end = ring.len().saturating_sub(ring.browse_offset);
+    let history: Vec<&Snapshot> = ring.buf.iter().take(history_end).collect();
+    let mut body = String::new();
+    if let Some(error) = capture_error {
+        body.push_str(&dashboard::render_error_banner(&util::terminal_safe(error), width));
+        body.push('\n');
+    }
+    body.push_str(&dashboard::render(snap, &history, width));
     let content = format!("{header}{body}");
     tui::draw_frame(&content, scroll, page_lines);
 }

@@ -19,14 +19,15 @@ first userspace release.
 | `src/main.rs` | CLI entry and argument parsing via `clap` |
 | `src/collector.rs` | Snapshot assembly from all data sources |
 | `src/procfs.rs` | Procfs readers and parsers |
-| `src/live.rs` | Interactive live dashboard |
+| `src/live.rs` | Interactive live event loop, history navigation, and picker handoff |
+| `src/dashboard.rs` | Responsive live-view metric cards, trends, tables, and detail panels |
 | `src/chooser.rs`, `src/process_picker.rs` | Startup chooser and process selection |
 | `src/render.rs` | One-shot output formatting and section filtering |
 | `src/net.rs` | Socket inode mapping and `/proc/net` parsing |
 | `src/netlink.rs` | `NETLINK_SOCK_DIAG` lifetime TCP counters |
 | `src/elf.rs` | ELF parsing for section and `.bss` bounds |
 | `src/tui.rs`, `src/frame.rs` | Shared terminal UI and frame rendering |
-| `src/ui.rs` | Semantic theme, panels, tabs, and width-safe TUI primitives |
+| `src/ui.rs` | Semantic theme, panels, cards, gauges, badges, tabs, and width-safe TUI primitives |
 | `src/config.rs`, `src/util.rs` | Configuration and deterministic helpers |
 | `src/bin/test_multithread.rs` | Multi-thread test helper |
 

@@ -12,9 +12,17 @@ pub(crate) enum Tone {
     Info,
     Danger,
     Emphasis,
+    Rosewater,
+    Peach,
+    Sky,
+    Sapphire,
     Border,
     Surface0,
+    Surface1,
+    Surface2,
     Base,
+    Mantle,
+    Crust,
 }
 
 impl Tone {
@@ -29,9 +37,17 @@ impl Tone {
             Self::Info => (137, 180, 250),
             Self::Danger => (243, 139, 168),
             Self::Emphasis => (180, 190, 254),
+            Self::Rosewater => (245, 224, 220),
+            Self::Peach => (250, 179, 135),
+            Self::Sky => (136, 192, 208),
+            Self::Sapphire => (116, 199, 236),
             Self::Border => (203, 166, 247),
             Self::Surface0 => (49, 50, 68),
+            Self::Surface1 => (69, 71, 90),
+            Self::Surface2 => (88, 91, 112),
             Self::Base => (30, 30, 46),
+            Self::Mantle => (24, 24, 37),
+            Self::Crust => (17, 17, 27),
         }
     }
 
@@ -46,9 +62,17 @@ impl Tone {
             Self::Info => 111,
             Self::Danger => 211,
             Self::Emphasis => 147,
+            Self::Rosewater => 224,
+            Self::Peach => 216,
+            Self::Sky => 117,
+            Self::Sapphire => 80,
             Self::Border => 183,
             Self::Surface0 => 236,
+            Self::Surface1 => 238,
+            Self::Surface2 => 240,
             Self::Base => 235,
+            Self::Mantle => 234,
+            Self::Crust => 233,
         }
     }
 
@@ -154,6 +178,13 @@ impl Line {
         self
     }
 
+    pub(crate) fn background(mut self, tone: Tone) -> Self {
+        for (_, style) in &mut self.spans {
+            style.background = Some(tone);
+        }
+        self
+    }
+
     pub(crate) fn width(&self) -> usize {
         self.spans.iter().map(|(text, _)| util::display_width(text)).sum()
     }
@@ -220,16 +251,17 @@ pub(crate) fn top_bar_with_status(
     let title = util::truncate_display_width(title, width.saturating_sub(2));
     let chip = format!(" {title} ");
     let chip_width = util::display_width(&chip);
-    let status = util::truncate_display_width(status, width.saturating_sub(chip_width + 1));
-    let status_width = util::display_width(&status);
+    let status = util::truncate_display_width(status, width.saturating_sub(chip_width + 2));
+    let status_badge = if status.is_empty() { None } else { Some(badge(&status, status_tone)) };
+    let status_width = status_badge.as_ref().map_or(0, Line::width);
     let mut line =
         Line::new().styled(chip, Style::new().tone(Tone::Base).background(Tone::Accent).bold());
     let used = chip_width + status_width;
     if used < width {
         line = line.push(" ".repeat(width - used), Style::new());
     }
-    if !status.is_empty() {
-        line = line.styled(status, Style::new().tone(status_tone).bold());
+    if let Some(status_badge) = status_badge {
+        line = line.append(status_badge);
     }
     line.truncate(width)
 }
@@ -352,6 +384,94 @@ pub(crate) fn selected_row(text: impl Into<String>, width: usize) -> Line {
     )
 }
 
+pub(crate) fn badge(text: &str, tone: Tone) -> Line {
+    Line::new().styled(format!(" {text} "), Style::new().tone(Tone::Base).background(tone).bold())
+}
+
+pub(crate) fn split(left: Line, right: Line, width: usize) -> Line {
+    let width = width.max(1);
+    let right_width = right.width();
+    if right_width >= width {
+        return right.truncate(width);
+    }
+    let left_width = width.saturating_sub(right_width + 1);
+    let left = left.truncate(left_width);
+    let padding = width.saturating_sub(left.width() + right_width);
+    Line::new().append(left).styled(" ".repeat(padding), Style::new()).append(right)
+}
+
+pub(crate) fn key_value(label: &str, value: &str, width: usize, tone: Tone) -> Line {
+    split(
+        Line::new().styled(label.to_string(), Style::new().tone(Tone::Muted)),
+        Line::new().styled(value.to_string(), Style::new().tone(tone).bold()),
+        width,
+    )
+}
+
+pub(crate) fn gauge(value: u64, ceiling: u64, width: usize, tone: Tone) -> Line {
+    let width = width.max(1);
+    let ceiling = ceiling.max(1) as u128;
+    let value = (value as u128).min(ceiling);
+    let mut filled = (value * width as u128 / ceiling) as usize;
+    if value > 0 && filled == 0 {
+        filled = 1;
+    }
+    Line::new()
+        .styled("▰".repeat(filled), Style::new().tone(tone))
+        .styled("▱".repeat(width.saturating_sub(filled)), Style::new().tone(Tone::Surface2))
+}
+
+pub(crate) fn metric_card(
+    title: &str,
+    right: &str,
+    primary: Line,
+    secondary: Line,
+    footer: Line,
+    width: usize,
+) -> Vec<Line> {
+    panel_with_right(title, right, &[primary, secondary, footer], width)
+}
+
+pub(crate) fn join_horizontal(blocks: &[Vec<Line>], gap: usize) -> Vec<Line> {
+    let Some(height) = blocks.iter().map(Vec::len).max() else {
+        return Vec::new();
+    };
+    let widths: Vec<usize> =
+        blocks.iter().map(|block| block.iter().map(Line::width).max().unwrap_or(0)).collect();
+    let mut rows = Vec::with_capacity(height);
+    for row in 0..height {
+        let mut line = Line::new();
+        for (index, block) in blocks.iter().enumerate() {
+            if index > 0 {
+                line = line.styled(" ".repeat(gap), Style::new());
+            }
+            if let Some(content) = block.get(row) {
+                line = line.append(content.clone());
+                let padding = widths[index].saturating_sub(content.width());
+                if padding > 0 {
+                    line = line.styled(" ".repeat(padding), Style::new());
+                }
+            } else {
+                line = line.styled(" ".repeat(widths[index]), Style::new());
+            }
+        }
+        rows.push(line);
+    }
+    rows
+}
+
+pub(crate) fn surface(mut line: Line, width: usize, tone: Tone) -> Line {
+    for (_, style) in &mut line.spans {
+        style.background = Some(tone);
+    }
+    line.pad_to(width.max(1), Style::new().background(tone))
+}
+
+pub(crate) fn notice(title: &str, message: &str, width: usize, tone: Tone) -> Vec<Line> {
+    let content = vec![Line::new().styled(message.to_string(), Style::new().tone(tone))];
+    panel_with_right(title, "", &content, width)
+}
+
 pub(crate) fn strip_ansi(text: &str) -> String {
     let mut stripped = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -443,31 +563,6 @@ fn truncate_ansi(text: &str, width: usize) -> String {
     }
     if saw_escape && config::use_color() {
         result.push_str(color_code(C_RESET));
-    }
-    result
-}
-
-pub(crate) fn panel_raw(title: &str, right: &str, content: &str, width: usize) -> String {
-    if width < 8 {
-        return content.to_string();
-    }
-    let inner_width = width - 4;
-    let border = Style::new().tone(Tone::Border);
-    let mut lines = vec![panel_top(title, right, width).render()];
-    let left = Line::new().styled("│ ", border).render();
-    let right = Line::new().styled(" │", border).render();
-    for line in content.lines() {
-        let line = truncate_ansi(line, inner_width);
-        let line_width = util::display_width(&strip_ansi(&line));
-        lines.push(format!(
-            "{left}{line}{}{right}",
-            " ".repeat(inner_width.saturating_sub(line_width))
-        ));
-    }
-    lines.push(panel_bottom(width).render());
-    let mut result = lines.join("\n");
-    if content.ends_with('\n') {
-        result.push('\n');
     }
     result
 }
@@ -582,13 +677,30 @@ mod tests {
     }
 
     #[test]
-    fn raw_panels_clip_ansi_without_leaking_width() {
-        let content = "\u{1b}[31mabcdef\u{1b}[0m\nshort\n";
-        let rendered = panel_raw("Data", "live", content, 12);
-        for line in rendered.lines() {
-            assert!(util::display_width(&strip_ansi(line)) <= 12);
-        }
-        assert!(strip_ansi(&rendered).contains("abc"));
+    fn metric_components_keep_width_and_status_text() {
+        let badge = badge("LIVE", Tone::Success);
+        assert_eq!(strip_ansi(&badge.render()), " LIVE ");
+        assert_eq!(gauge(1, 3, 12, Tone::Accent).width(), 12);
+        assert!(strip_ansi(&gauge(1, 3, 12, Tone::Accent).render()).contains('▰'));
+
+        let card = metric_card(
+            "CPU",
+            "live",
+            Line::new().text("12.50%"),
+            Line::new().text(" ▂▃"),
+            Line::new().text("scale 0..100.00%"),
+            28,
+        );
+        assert_eq!(card.len(), 5);
+        assert!(card.iter().all(|line| line.width() == 28));
+
+        let split = split(Line::new().text("a long label"), Line::new().text("value"), 18);
+        assert_eq!(split.width(), 18);
+        assert!(strip_ansi(&split.render()).ends_with("value"));
+
+        let notice = notice("I/O", "unavailable", 36, Tone::Warning);
+        assert!(notice.iter().all(|line| line.width() <= 36));
+        assert!(strip_ansi(&notice[1].render()).contains("unavailable"));
     }
 
     #[test]

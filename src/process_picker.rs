@@ -494,51 +494,37 @@ fn render_picker(
         width,
     )
     .render()];
-    let summary = Line::new()
-        .styled(state.filtered().len().to_string(), Style::new().tone(Tone::Accent).bold())
-        .styled(" of ", Style::new().tone(Tone::Muted))
-        .styled(state.rows().len().to_string(), Style::new().tone(Tone::Subtext).bold())
-        .styled(" processes", Style::new().tone(Tone::Muted))
-        .styled("   sort: ", Style::new().tone(Tone::Muted))
-        .styled(state.sort().label(), Style::new().tone(Tone::Warning).bold())
-        .styled("   refreshed every ", Style::new().tone(Tone::Muted))
-        .styled("5s", Style::new().tone(Tone::Info).bold());
-    header.push(summary.truncate(width).render());
 
     let filter = util::terminal_safe(state.filter());
     let filter = if editing_filter { format!("{filter}_") } else { filter };
-    let filter_line = Line::new()
-        .styled("Filter: ", Style::new().tone(Tone::Muted))
-        .styled(
+    let filter_line = ui::split(
+        Line::new().styled("Filter: ", Style::new().tone(Tone::Muted)).styled(
             format!("[{filter}]"),
             Style::new().tone(if editing_filter { Tone::Warning } else { Tone::Plain }),
-        )
-        .styled("   Sort ", Style::new().tone(Tone::Muted))
-        .styled(state.sort().label(), Style::new().tone(Tone::Accent).bold());
-    let panel_right = if editing_filter { "editing" } else { "process inventory" };
-    let filter_panel = ui::panel_with_right("View", panel_right, &[filter_line], width);
-    header.extend(filter_panel.iter().map(Line::render));
-
-    let layout = picker_layout(width);
-    header.push(
+        ),
         Line::new()
-            .styled(column_header(layout, state.sort()), Style::new().tone(Tone::Warning).bold())
-            .truncate(width)
-            .render(),
+            .styled("Sort: ", Style::new().tone(Tone::Muted))
+            .styled(state.sort().label(), Style::new().tone(Tone::Accent).bold()),
+        width.saturating_sub(4).max(1),
     );
-    header.push(ui::rule(width, Tone::Border).render());
+    let layout = picker_layout(width);
+    let column_line = Line::new()
+        .styled(column_header(layout, state.sort()), Style::new().tone(Tone::Warning).bold())
+        .truncate(width.saturating_sub(4).max(1));
+    let mut panel_content = vec![filter_line];
     if state.cpu_lifetime_average() {
-        header.push(
-            Line::new()
-                .styled("● ", Style::new().tone(Tone::Warning))
-                .styled(
-                    "CPU values are lifetime averages until the next refresh",
-                    Style::new().tone(Tone::Warning),
-                )
-                .truncate(width)
-                .render(),
-        );
+        panel_content.push(Line::new().styled("● ", Style::new().tone(Tone::Warning)).styled(
+            "CPU values are lifetime averages until the next refresh",
+            Style::new().tone(Tone::Warning),
+        ));
     }
+    panel_content.push(column_line);
+    let refresh = if editing_filter { "filter editing" } else { "5s refresh" };
+    let panel_right =
+        format!("{} of {} processes  •  {refresh}", state.filtered().len(), state.rows().len());
+    let filter_panel =
+        ui::panel_with_right("PROCESS EXPLORER", &panel_right, &panel_content, width);
+    header.extend(filter_panel.iter().map(Line::render));
     let help = if editing_filter {
         Line::new()
             .styled("Type to filter  ", Style::new().tone(Tone::Muted))

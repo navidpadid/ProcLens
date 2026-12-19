@@ -7,6 +7,11 @@ use std::io;
 use std::time::Duration;
 
 const OPTIONS: [&str; 3] = ["Live process list", "Enter a PID", "Quit"];
+const OPTION_DETAILS: [&str; 3] = [
+    "Browse, filter, and sort running processes",
+    "Open a known process ID directly",
+    "Leave ProcPrism",
+];
 const FULL_WELCOME_MIN_WIDTH: usize = 79;
 const FULL_WELCOME_MIN_HEIGHT: usize = 20;
 
@@ -67,7 +72,14 @@ fn render_chooser(state: &ChooserState, width: usize, height: usize) -> (String,
         .truncate(width);
     if width >= 40 {
         header.extend(
-            ui::panel("PROC PRISM - CHOOSE TARGET", &[subtitle], width).iter().map(Line::render),
+            ui::panel_with_right(
+                "PROC PRISM - CHOOSE TARGET",
+                "userspace procfs inspector",
+                &[subtitle],
+                width,
+            )
+            .iter()
+            .map(Line::render),
         );
     } else {
         header.push(ui::top_bar("PROC PRISM - CHOOSE TARGET", width).render());
@@ -88,12 +100,18 @@ fn render_chooser(state: &ChooserState, width: usize, height: usize) -> (String,
         .iter()
         .enumerate()
         .map(|(index, option)| {
-            let marker = if state.selected == index { ">" } else { " " };
-            let line = fit_width(&format!("{marker} {}. {option}", index + 1), width);
-            if state.selected == index {
-                ui::selected_row(line, width).render()
+            let selected = state.selected == index;
+            let marker = if selected { ">" } else { " " };
+            let label = format!("{marker} {}. {option}", index + 1);
+            let detail = OPTION_DETAILS[index];
+            if selected {
+                ui::selected_row(fit_width(&format!("{label}  {detail}"), width), width).render()
             } else {
-                Line::new().styled(line, Style::new().tone(Tone::Plain)).render()
+                Line::new()
+                    .styled(label, Style::new().tone(Tone::Plain))
+                    .styled(format!("  {detail}"), Style::new().tone(Tone::Muted))
+                    .truncate(width)
+                    .render()
             }
         })
         .collect::<Vec<_>>()

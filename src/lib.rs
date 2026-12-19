@@ -4,6 +4,7 @@ mod frame;
 mod chooser;
 pub mod collector;
 pub mod config;
+mod dashboard;
 pub mod elf;
 pub mod live;
 pub mod net;

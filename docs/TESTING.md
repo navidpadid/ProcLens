@@ -7,7 +7,7 @@ make test
 ```
 
 Tests pure helpers and procfs parsing with fake `/proc` fixtures via `PROCPRISM_PROC_DIR`.
-Current suite inventory: 140 unit + 21 integration + 16 PTY + 6 release-pipeline
+Current suite inventory: 145 unit + 21 integration + 16 PTY + 6 release-pipeline
 tests, plus 14 Docker E2E assertions.
 
 ## Manual Testing
@@ -113,16 +113,19 @@ behavior, and `status: unavailable` handling.
 - `process_picker.rs` — filter/sort/selection reconciliation, start-time
   identity, CPU refresh/pruning, preservation of last-good rows/selection/scroll
   across a failed scan, numeric UID rendering and `N/A` fallback,
-  display-cell-safe narrow rendering, preselection retry after a failed initial
-  scan, input handling, and a 2,000-process stress fixture
-- `chooser.rs` — startup chooser navigation, shortcuts, display-cell-safe narrow
-  rendering, small-height selection scrolling, and
-  process-list/manual-PID/quit outcomes
+  display-cell-safe narrow rendering of the process explorer, preselection retry
+  after a failed initial scan, input handling, and a 2,000-process stress fixture
+- `chooser.rs` — startup chooser navigation, shortcuts, descriptive target
+  choices, display-cell-safe narrow rendering, small-height selection scrolling,
+  and process-list/manual-PID/quit outcomes
 - `live.rs` — hotspot ordering, common-scale bars, full-history scale selection,
   event-kind/modifier-aware key classification, and escaped capture errors
+- `dashboard.rs` — bounded responsive rendering for every live view, overview
+  CPU/network/process context, explicit unavailable I/O states, semantic thread
+  tables, and partial network inventory reporting
 - `ui.rs` — display-cell-aware span truncation, responsive panel borders,
-  ANSI/OSC stripping and measurement, raw-panel ANSI clipping, legacy section
-  polishing, and filled title/selection bars
+  ANSI/OSC stripping and measurement, metric cards, gauges, badges, notices,
+  legacy section polishing, and filled title/selection bars
 - `tests/integration.rs` — end-to-end output anchors via `assert_cmd`, including
   unavailable/unstable inventory, unknown-socket accounting, status-access
   errors, `KPRIO`/`NICE`, relative memory sizes, and rate reasons
