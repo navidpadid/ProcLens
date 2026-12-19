@@ -9,7 +9,7 @@ make unit
 ```
 
 Tests pure helpers and procfs parsing with fake `/proc` fixtures via `PROCLENS_PROC_DIR`.
-Current suite inventory: 132 unit + 21 integration + 16 PTY tests, plus 14 Docker
+Current suite inventory: 132 unit + 27 integration + 16 PTY tests, plus 14 Docker
 E2E assertions.
 
 ## Manual Testing
@@ -131,6 +131,11 @@ behavior, and `status: unavailable` handling.
   type-ahead/history behavior, scaled overview lanes with middle-dot gaps,
   synchronized bounded frames with resize and `PgUp`/`PgDn` viewport support,
   and `NO_COLOR=1`
+- `tests/release_pipeline.rs` — local tag-collision failure, release archive
+  contents/checksum smoke tests, installer `--arch` validation, explicit
+  CA-bundle Docker build branches, serialized main-only release workflow
+  structure with source-SHA verification gates, one-leading-`v` version
+  normalization, and Makefile failure propagation
 
 ## Repeated and Real-Kernel Checks
 
@@ -138,6 +143,7 @@ behavior, and `status: unavailable` handling.
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 cargo test --all-targets
+bash -n e2e.sh .github/scripts/release/*.sh
 cargo test --release --all-targets
 cargo +1.75.0 test --all-targets
 

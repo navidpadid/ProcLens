@@ -26,12 +26,19 @@ To explicitly skip releasing on a merged PR, add:
 - `not-a-release` - Prevents release creation, even if a release label is present
 
 The workflow will automatically:
-1. Determine the new version number
-2. Generate release notes from PR metadata (or manual dispatch context)
-3. Build binaries for `amd64` and `arm64`
-4. Bundle artifacts and checksum into a release archive
-5. Create a git tag
-6. Create a GitHub release with release notes and packaged binaries
+1. Resolve one source commit and queue the run behind any in-progress release
+2. Verify formatting, clippy with warnings denied, all-target tests, shell syntax, and Docker E2E
+3. Determine the new version number
+4. Generate release notes from PR metadata (or manual dispatch context)
+5. Build binaries for `amd64` and `arm64` from the verified source commit
+6. Bundle artifacts and checksum into a release archive, then smoke-test its contents, checksum, native binary version, and installer validation
+7. Create and push a previously unused git tag
+8. Create a new GitHub release with release notes and packaged binaries
+
+Release runs use a repository-wide concurrency group and never cancel an
+in-progress release. Every job checks out the same source SHA. Existing local
+or remote tags and existing GitHub releases fail the workflow instead of being
+treated as success, and release assets are never overwritten.
 
 ### Method 2: Manual Workflow Dispatch
 
@@ -39,21 +46,27 @@ You can manually trigger a release from the GitHub Actions tab:
 
 1. Go to **Actions** → **Release** workflow
 2. Click **Run workflow**
-3. Select the branch (usually `main`)
+3. Select `main` (manual releases from any other branch are rejected)
 4. Choose the version bump type (major/minor/patch)
 5. Click **Run workflow**
 
 ## What Happens During a Release
 
-1. **Version Calculation**: The workflow reads the latest git tag and calculates the new version based on the bump type
-2. **Release Notes Generation**:
+1. **Source Resolution and Verification**: The workflow resolves one source SHA, checks out that exact SHA in every job, and runs formatting, clippy, all-target tests, shell syntax checks, and Docker E2E before building release binaries
+2. **Version Calculation**: The workflow reads the latest git tag and calculates the new version based on the bump type
+3. **Release Notes Generation**:
 	- For PR releases, notes include a `Changelog` section with PR title/body
 	- Notes include version/type metadata
 	- Notes include a `Binary package includes` section summarizing packaged contents and quick-start commands
-3. **Binary Builds**: Builds `proclens` binary for both `amd64` and `arm64`
-4. **Packaging**: Produces a bundled archive named `proclens-vX.Y.Z-linux.tar.gz` containing `amd64/proclens`, `arm64/proclens`, `install.sh`, `uninstall.sh`, `README-QUICKSTART.md`, and `LICENSE`, plus a `.sha256` checksum file
-5. **Git Tag Creation**: Creates an annotated git tag (e.g., `v1.4.0`) if it does not already exist
-6. **GitHub Release**: Creates a release on GitHub using the generated release notes and uploads the archive + checksum
+4. **Binary Builds**: Builds `proclens` binary for both `amd64` and `arm64` from the verified source SHA
+5. **Packaging**: Produces a bundled archive named `proclens-vX.Y.Z-linux.tar.gz` containing `amd64/proclens`, `arm64/proclens`, `install.sh`, `uninstall.sh`, `README-QUICKSTART.md`, and `LICENSE`, plus a `.sha256` checksum file. The package script verifies required archive entries, checksum, native binary `--version`, and installer argument handling before publication.
+6. **Release Guard**: An existing GitHub release fails the workflow. Assets are never overwritten.
+7. **Git Tag Creation**: Creates and pushes an annotated git tag (e.g., `v1.4.0`) only when that tag does not exist locally or on `origin`
+8. **GitHub Release**: Creates a new release on GitHub using the generated release notes and uploads the archive + checksum
+
+Build-time version normalization removes one leading `v` from
+`PROCLENS_VERSION`, so release tags remain `vX.Y.Z` while binaries report the
+semantic version `X.Y.Z`.
 
 > Note: The workflow does **not** update `README.md` and does **not** create a version commit.
 
@@ -146,6 +159,13 @@ git push origin refactor/new-output-format
 - PR was merged to `main` branch
 - PR has one of the release labels (`release:major`, `release:minor`, `release:patch`)
 - GitHub Actions are enabled in repository settings
+
+### Tag or release already exists
+
+The workflow intentionally fails if the target tag exists locally, exists on
+`origin`, or already has a GitHub release. It never treats a collision as
+success and never overwrites assets. Bump from the latest available version or
+remove the stale tag/release only after confirming it is safe to do so.
 
 ### Version number is wrong
 

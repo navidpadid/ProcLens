@@ -240,6 +240,25 @@ to C0/C1 controls, the escaping covers Unicode bidi overrides/isolates,
 zero-width/BOM formatting, and tag characters while preserving printable
 Unicode.
 
+## Build and Release Integrity
+
+`build.rs` accepts a `PROCLENS_VERSION` override and strips one leading `v`, so
+Cargo defaults, `git describe` values, Makefile builds, and `vX.Y.Z` release
+tags all report the same semantic version form. `make unit` runs all targets;
+`make check` runs the formatting check, CI-equivalent clippy with warnings
+denied, and all-target tests. `make test` and `make run-multithread` propagate
+the command exit status instead of masking failures. `e2e.sh` uses explicit
+CA/non-CA Docker build branches and is compatible with Bash 3.2.
+
+The release workflow is serialized with a repository-wide concurrency group
+that never cancels an in-progress release. Manual dispatches must run on
+`main`. A prepare job resolves one source SHA, and verification, both binary
+builds, and publication check out that exact SHA. Verification runs formatting,
+clippy, all-target tests, shell syntax checks, and Docker E2E before binary
+publication. Packaging verifies required archive entries, checksum, native
+binary `--version`, and installer `--arch` handling. Existing local/remote tags
+and existing GitHub releases fail the workflow, and assets are not overwritten.
+
 ## Limitations
 
 - ELF-derived regions show `unavailable` when `/proc/<pid>/exe` is unreadable, not ELF, or lacks matching program headers

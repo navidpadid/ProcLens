@@ -42,18 +42,15 @@ Behavior:
 USAGE
 }
 
-if [[ "${EUID}" -ne 0 ]]; then
-	echo "Please run as root: sudo ./install.sh"
-	exit 1
-fi
-
-script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-
 arch=""
-if [[ $# -gt 0 ]]; then
+while [[ $# -gt 0 ]]; do
 	case "$1" in
 		--arch)
-			arch="${2:-}"
+			if [[ $# -lt 2 || -z "${2:-}" ]]; then
+				echo "Error: --arch requires a value (amd64 or arm64)" >&2
+				exit 1
+			fi
+			arch="$2"
 			shift 2
 			;;
 		-h|--help)
@@ -61,12 +58,12 @@ if [[ $# -gt 0 ]]; then
 			exit 0
 			;;
 		*)
-			echo "Unknown option: $1"
+			echo "Unknown option: $1" >&2
 			usage
 			exit 1
 			;;
 	esac
-fi
+done
 
 if [[ -z "$arch" ]]; then
 	case "$(uname -m)" in
@@ -77,13 +74,19 @@ if [[ -z "$arch" ]]; then
 fi
 
 if [[ "$arch" != "amd64" && "$arch" != "arm64" ]]; then
-	echo "Invalid --arch value: $arch"
+	echo "Invalid --arch value: $arch" >&2
 	exit 1
 fi
 
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 src_bin="$script_dir/$arch/proclens"
 if [[ ! -f "$src_bin" ]]; then
-	echo "Missing release binary for arch '$arch'"
+	echo "Missing release binary for arch '$arch'" >&2
+	exit 1
+fi
+
+if [[ "${EUID}" -ne 0 ]]; then
+	echo "Please run as root: sudo ./install.sh"
 	exit 1
 fi
 
@@ -157,5 +160,52 @@ chmod +x "$pkg_dir/install.sh" "$pkg_dir/uninstall.sh"
 tar -czf "$archive_path" -C dist "$pkg_name"
 (cd dist && sha256sum "${pkg_name}.tar.gz") > "${archive_path}.sha256"
 
+required_entries=(
+	"$pkg_name/amd64/proclens"
+	"$pkg_name/arm64/proclens"
+	"$pkg_name/install.sh"
+	"$pkg_name/uninstall.sh"
+	"$pkg_name/README-QUICKSTART.md"
+	"$pkg_name/LICENSE"
+)
+archive_entries="$(tar -tzf "$archive_path")"
+for entry in "${required_entries[@]}"; do
+	if ! grep -Fxq "$entry" <<<"$archive_entries"; then
+		echo "Archive is missing required entry: $entry" >&2
+		exit 1
+	fi
+done
+(
+	cd dist
+	sha256sum -c "${pkg_name}.tar.gz.sha256"
+)
+
+smoke_dir="$(mktemp -d)"
+trap 'rm -rf "$smoke_dir"' EXIT
+tar -xzf "$archive_path" -C "$smoke_dir"
+
+case "$(uname -m)" in
+	x86_64) native_arch="amd64" ;;
+	aarch64|arm64) native_arch="arm64" ;;
+	*) echo "Unsupported native architecture: $(uname -m)" >&2; exit 1 ;;
+esac
+
+version_output="$("$smoke_dir/$pkg_name/$native_arch/proclens" --version)"
+if [[ "$version_output" != *"$release_version"* ]]; then
+	echo "Native binary version mismatch: $version_output" >&2
+	exit 1
+fi
+
+set +e
+missing_arch_output="$(bash "$smoke_dir/$pkg_name/install.sh" --arch 2>&1)"
+missing_arch_status=$?
+set -e
+if [[ $missing_arch_status -eq 0 ]] || [[ "$missing_arch_output" != *"--arch requires a value"* ]]; then
+	echo "Installer --arch validation failed: $missing_arch_output" >&2
+	exit 1
+fi
+bash "$smoke_dir/$pkg_name/install.sh" --arch "$native_arch" --help >/dev/null
+
+echo "Archive smoke test passed: contents, checksum, native binary, installer"
 echo "archive_path=$archive_path" >> "$GITHUB_OUTPUT"
 echo "checksum_path=${archive_path}.sha256" >> "$GITHUB_OUTPUT"

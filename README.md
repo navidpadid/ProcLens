@@ -69,13 +69,13 @@ devbox shell
 # Build
 cargo build --release          # or: make all / devbox run build
 
-# Unit tests (works on macOS — uses fake /proc fixtures)
-cargo test                     # or: make unit / devbox run test
+# Full test suite (works on macOS — uses fake /proc fixtures)
+cargo test --all-targets       # or: make unit / devbox run test
 
 # Code quality
-cargo fmt                      # or: make format / devbox run fmt
-cargo clippy                   # or: make check  / devbox run lint
-cargo fmt -- --check && cargo clippy && cargo test  # or: devbox run check
+cargo fmt --all                # or: make format / devbox run fmt
+cargo clippy --all-targets -- -D warnings
+make check                     # fmt check + CI clippy + all-target tests
 ```
 
 For E2E testing with real processes on macOS, use Docker:
@@ -112,9 +112,9 @@ sudo make install                   # install to /usr/local/bin
 
 # Option 3: Make shims
 make all                            # build
-make unit                           # test
+make unit                           # all-target tests
 make run-multithread                # multi-threaded test
-make format && make check           # fmt + clippy
+make format-check && make check     # formatting, CI clippy, and all tests
 ```
 
 #### WSL (Windows Subsystem for Linux)
@@ -246,14 +246,14 @@ Run Targets:
   make test              - Build and run with current PID
 
 Test Targets:
-  make unit              - Run Rust unit tests (cargo test)
+  make unit              - Run all Rust tests (cargo test --all-targets)
   make run-multithread   - Test with multi-thread program
 
 Code Quality Targets:
-  make check             - Run clippy
-  make clippy            - Run clippy
+  make check             - Run fmt check, clippy -D warnings, and all tests
+  make clippy            - Run clippy --all-targets -- -D warnings
   make format            - Format with cargo fmt
-  make format-check      - Check formatting (cargo fmt --check)
+  make format-check      - Check formatting (cargo fmt --all -- --check)
 
 Cleanup Targets:
   make clean             - Remove build artifacts
@@ -266,7 +266,7 @@ Cleanup Targets:
 Works on all platforms (macOS, Linux, WSL) — no `/proc` needed:
 
 ```bash
-cargo test             # or: make unit / devbox run test
+cargo test --all-targets  # or: make unit / devbox run test
 ```
 
 Tests pure helpers and procfs parsing with fake `/proc` fixtures via `PROCLENS_PROC_DIR`.
@@ -294,7 +294,7 @@ make run-multithread                # Linux/WSL native
 ### E2E Testing (Docker — All Platforms)
 
 ```bash
-./e2e.sh                            # build + run all E2E tests in Docker
+./e2e.sh                            # build + run all E2E tests in Docker (Bash 3.2 compatible)
 # Behind a TLS-intercepting proxy, pass your corporate CA bundle:
 PROCLENS_CA_BUNDLE=/path/to/ca-bundle.crt ./e2e.sh
 # or manually:

@@ -23,20 +23,20 @@ cargo clippy --all-targets -- -D warnings
 
 ### cargo test
 
-Unit tests for all pure helpers and procfs parsing.
+Unit, integration, PTY, and release-pipeline tests.
 
 ```bash
-cargo test
+cargo test --all-targets
 ```
 
 ## Quick Reference
 
 ```bash
-make format        # cargo fmt
-make format-check  # cargo fmt -- --check
-make check         # cargo clippy
-make clippy        # cargo clippy
-make unit          # cargo test
+make format        # cargo fmt --all
+make format-check  # cargo fmt --all -- --check
+make check         # fmt check + clippy -D warnings + all-target tests
+make clippy        # cargo clippy --all-targets -- -D warnings
+make unit          # cargo test --all-targets
 ```
 
 ## Pre-commit

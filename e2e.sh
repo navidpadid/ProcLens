@@ -18,13 +18,13 @@ check() {
 }
 
 echo "Building Docker image..."
-BUILD_ARGS=()
 if [[ -n "${PROCLENS_CA_BUNDLE:-}" ]]; then
   cp "$PROCLENS_CA_BUNDLE" .ca-bundle.crt
   trap 'rm -f .ca-bundle.crt' EXIT
-  BUILD_ARGS=(--build-arg CA_CERT=.ca-bundle.crt)
+  docker build --build-arg CA_CERT=.ca-bundle.crt -f Dockerfile.e2e -t proclens-e2e .
+else
+  docker build -f Dockerfile.e2e -t proclens-e2e .
 fi
-docker build "${BUILD_ARGS[@]}" -f Dockerfile.e2e -t proclens-e2e .
 
 echo ""
 echo "=== Test 1: One-shot with PID 1 ==="

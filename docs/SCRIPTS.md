@@ -7,10 +7,10 @@ This project uses [Devbox](https://www.jetpack.io/devbox) for reproducible dev e
 ```bash
 devbox shell          # enter dev environment
 devbox run build      # cargo build --release
-devbox run test       # cargo test
-devbox run fmt        # cargo fmt
-devbox run lint       # cargo clippy
-devbox run check      # fmt --check + clippy + test
+devbox run test       # cargo test --all-targets
+devbox run fmt        # cargo fmt --all
+devbox run lint       # cargo clippy --all-targets -- -D warnings
+devbox run check      # fmt --check + CI clippy + all-target tests
 ```
 
 `devbox.json` provides: `rustup`, `gcc`, `gnumake`, `pkg-config`.

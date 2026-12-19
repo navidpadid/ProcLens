@@ -16,11 +16,16 @@ on:
     branches:
       - main
 
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
+
 jobs:
   prepare_release:
     if: |
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.pull_request.merged == true &&
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.merged == true &&
        !contains(github.event.pull_request.labels.*.name, 'not-a-release') &&
        (contains(github.event.pull_request.labels.*.name, 'release:major') ||
         contains(github.event.pull_request.labels.*.name, 'release:minor') ||
@@ -32,11 +37,31 @@ jobs:
     outputs:
       release_tag: ${{ steps.new_version.outputs.tag }}
       release_version: ${{ steps.new_version.outputs.version }}
+      source_sha: ${{ steps.source.outputs.sha }}
 
     steps:
+      - name: Resolve source SHA
+        id: source
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_SHA: ${{ github.sha }}
+          PR_MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+        run: |
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            source_sha="$PR_MERGE_SHA"
+          else
+            source_sha="$DISPATCH_SHA"
+          fi
+          if [[ ! "$source_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Invalid release source SHA: $source_sha" >&2
+            exit 1
+          fi
+          echo "sha=$source_sha" >> "$GITHUB_OUTPUT"
+
       - name: Checkout code
         uses: actions/checkout@v4
         with:
+          ref: ${{ steps.source.outputs.sha }}
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -93,8 +118,42 @@ jobs:
           path: /tmp/release_notes.md
           if-no-files-found: error
 
-  build_binaries:
+  verify:
     needs: prepare_release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare_release.outputs.source_sha }}
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run tests
+        run: cargo test --all-targets
+
+      - name: Check shell syntax
+        run: bash -n e2e.sh .github/scripts/release/*.sh
+
+      - name: Run E2E assertions
+        run: ./e2e.sh
+
+  build_binaries:
+    needs:
+      - prepare_release
+      - verify
     strategy:
       fail-fast: false
       matrix:
@@ -110,6 +169,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare_release.outputs.source_sha }}
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -134,6 +195,7 @@ jobs:
   publish_release:
     needs:
       - prepare_release
+      - verify
       - build_binaries
     runs-on: ubuntu-latest
     permissions:
@@ -143,6 +205,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
+          ref: ${{ needs.prepare_release.outputs.source_sha }}
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -150,6 +213,16 @@ jobs:
         run: |
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Ensure GitHub release does not exist
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare_release.outputs.release_tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "GitHub release $TAG already exists" >&2
+            exit 1
+          fi
 
       - name: Download build artifacts
         uses: actions/download-artifact@v4
@@ -181,3 +254,5 @@ jobs:
             ${{ steps.package.outputs.checksum_path }}
           draft: false
           prerelease: false
+          overwrite_files: false
+          fail_on_unmatched_files: true

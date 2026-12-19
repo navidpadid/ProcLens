@@ -27,12 +27,12 @@ uninstall:
 	@echo "Uninstalled."
 
 test: build
-	@echo "Running proclens (one-shot, current shell PID $$)..."
-	$(BUILD_DIR)/proclens $$ || true
+	@echo "Running proclens (one-shot, current shell PID $$$$)..."
+	$(BUILD_DIR)/proclens $$$$
 
 unit:
 	@echo "Running Rust unit tests..."
-	$(CARGO) test
+	$(CARGO) test --all-targets
 
 build-multithread:
 	@echo "Building multi-threaded test program (Rust)..."
@@ -48,8 +48,10 @@ run-multithread: build build-multithread
 	TEST_PID=$$!; \
 	echo "Started test_multithread (PID: $$TEST_PID)"; \
 	sleep 1; \
-	$(BUILD_DIR)/proclens $$TEST_PID || true; \
+	status=0; \
+	$(BUILD_DIR)/proclens $$TEST_PID || status=$$?; \
 	wait $$TEST_PID; \
+	if [ $$status -ne 0 ]; then exit $$status; fi; \
 	echo "Multi-threaded test completed."
 
 clean:
@@ -58,11 +60,11 @@ clean:
 	rm -rf $(BUILD_DIR)
 	@echo "Clean complete!"
 
-check: clippy
+check: format-check clippy unit
 
 clippy:
 	@echo "Running clippy..."
-	$(CARGO) clippy
+	$(CARGO) clippy --all-targets -- -D warnings
 
 format:
 	@echo "Formatting with cargo fmt..."
@@ -70,7 +72,7 @@ format:
 
 format-check:
 	@echo "Checking formatting..."
-	$(CARGO) fmt -- --check
+	$(CARGO) fmt --all -- --check
 
 help:
 	@echo "ProcLens - Build Targets (Rust):"
@@ -86,11 +88,11 @@ help:
 	@echo "  make test              - Build and run with current PID"
 	@echo ""
 	@echo "Test Targets:"
-	@echo "  make unit              - Run Rust unit tests (cargo test)"
+	@echo "  make unit              - Run all Rust tests (cargo test --all-targets)"
 	@echo "  make run-multithread   - Test with multi-thread program"
 	@echo ""
 	@echo "Code Quality Targets:"
-	@echo "  make check             - Run clippy"
+	@echo "  make check             - Run format check, clippy -D warnings, and tests"
 	@echo "  make clippy            - Run clippy"
 	@echo "  make format            - Format with cargo fmt"
 	@echo "  make format-check      - Check formatting"

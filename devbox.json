@@ -17,10 +17,10 @@
     ],
     "scripts": {
       "build": "cargo build --release && mkdir -p build && cp target/release/proclens build/",
-      "test": "cargo test",
-      "fmt": "cargo fmt",
-      "lint": "cargo clippy",
-      "check": "cargo fmt -- --check && cargo clippy && cargo test"
+      "test": "cargo test --all-targets",
+      "fmt": "cargo fmt --all",
+      "lint": "cargo clippy --all-targets -- -D warnings",
+      "check": "cargo fmt --all -- --check && cargo clippy --all-targets -- -D warnings && cargo test --all-targets"
     }
   },
   "env": {

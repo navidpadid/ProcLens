@@ -107,11 +107,12 @@ bars. No open High, Medium, or unaddressed Low issues remain.
       wide/combining text, and network, ELF, state, and thread-order
       documentation matches the implementation
 - [x] Version plumbing: `build.rs` injects `PROCLENS_VERSION`
-- [x] Release pipeline: binary-only `proclens-vX.Y.Z-linux.tar.gz` with
-      userspace install/uninstall scripts
+- [x] Release pipeline: serialized main-only `proclens-vX.Y.Z-linux.tar.gz`
+      with verified source, non-overwriting tags/assets, smoke-tested
+      installers, and userspace install/uninstall scripts
 - [x] Devbox, Makefile shim, Docker E2E with optional corporate CA bundle
 - [x] CI: build, fmt, clippy `-D warnings`, test, cargo-audit, Docker E2E
-- [x] Tests: 132 unit + 21 integration + 16 PTY + 14 Docker E2E assertions
+- [x] Tests: 132 unit + 27 integration + 16 PTY + 14 Docker E2E assertions
 - [x] Benchmark: `capture_snapshot` ~0.08ms (target <20ms)
 - [x] Docs: README, TECHNICAL, TESTING, CODE_QUALITY, SCRIPTS, RELEASE,
       copilot-instructions, update-docs-agent
@@ -158,8 +159,12 @@ bars. No open High, Medium, or unaddressed Low issues remain.
    Follow-up Phase 2 now preserves picker data across transient scan failures,
    scrolls the startup chooser to its selection, dispatches live keys by
    kind/modifier, and escapes bidi/format controls in live/terminal output.
-   Current inventory after follow-up Phase 2: 132 unit + 21 integration + 16 PTY
-   tests.
+   Follow-up Phase 3 now serializes main-only releases, verifies one source SHA
+   before building, refuses tag/release collisions and asset overwrites, smokes
+   release archives, supports Bash 3.2 E2E, makes Make/devbox checks
+   CI-equivalent with unmasked failures, and normalizes one leading `v` from
+   version overrides. Current inventory after follow-up Phase 3: 132 unit + 27
+   integration + 16 PTY tests.
 8. **Cut the first userspace release** — apply a `release:minor` label (or
    manual dispatch) to produce `proclens-vX.Y.Z-linux.tar.gz` after the
    remediation phases are complete.

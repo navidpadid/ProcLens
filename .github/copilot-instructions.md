@@ -43,11 +43,11 @@ ProcLens is a pure userspace Rust application that inspects running processes vi
 ## Build, Test, and Quality Commands
 
 ```bash
-cargo build --release  # or: make all
-cargo test             # or: make unit
-cargo fmt              # or: make format
-cargo fmt -- --check   # or: make format-check
-cargo clippy           # or: make check / make clippy
+cargo build --release                      # or: make all
+cargo test --all-targets                   # or: make unit
+cargo fmt --all                            # or: make format
+cargo fmt --all -- --check                 # or: make format-check
+cargo clippy --all-targets -- -D warnings  # or: make check / make clippy
 ```
 
 Or via Devbox:
