@@ -7,8 +7,8 @@ make test
 ```
 
 Tests pure helpers and procfs parsing with fake `/proc` fixtures via `PROCPRISM_PROC_DIR`.
-Current suite inventory: 132 unit + 27 integration + 16 PTY tests, plus 14 Docker
-E2E assertions.
+Current suite inventory: 140 unit + 21 integration + 16 PTY + 6 release-pipeline
+tests, plus 14 Docker E2E assertions.
 
 ## Manual Testing
 
@@ -120,6 +120,9 @@ behavior, and `status: unavailable` handling.
   process-list/manual-PID/quit outcomes
 - `live.rs` — hotspot ordering, common-scale bars, full-history scale selection,
   event-kind/modifier-aware key classification, and escaped capture errors
+- `ui.rs` — display-cell-aware span truncation, responsive panel borders,
+  ANSI/OSC stripping and measurement, raw-panel ANSI clipping, legacy section
+  polishing, and filled title/selection bars
 - `tests/integration.rs` — end-to-end output anchors via `assert_cmd`, including
   unavailable/unstable inventory, unknown-socket accounting, status-access
   errors, `KPRIO`/`NICE`, relative memory sizes, and rate reasons

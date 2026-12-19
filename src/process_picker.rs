@@ -1,7 +1,8 @@
 use crate::collector::CpuTracker;
-use crate::config::{color_code, proc_root, C_GREEN, C_RESET};
+use crate::config::proc_root;
 use crate::procfs::{self, ProcessSummary};
 use crate::tui;
+use crate::ui::{self, Line, Style, Tone};
 use crate::util;
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -403,21 +404,25 @@ fn picker_layout(width: usize) -> PickerLayout {
     }
 }
 
-fn column_header(layout: PickerLayout) -> String {
-    let mut line = format!(" {:>7}", "PID");
+fn column_header(layout: PickerLayout, sort: SortMode) -> String {
+    let pid = if sort == SortMode::Pid { "PID ↑" } else { "PID" };
+    let cpu = if sort == SortMode::Cpu { "CPU% ↓" } else { "CPU%" };
+    let rss = if sort == SortMode::Rss { "RSS ↓" } else { "RSS" };
+    let command = if sort == SortMode::Name { "COMMAND ↑" } else { "COMMAND" };
+    let mut line = format!(" {:>7}", pid);
     if layout.uid {
         line.push_str(&format!(" {:>10}", "UID"));
     }
     if layout.cpu {
-        line.push_str(&format!(" {:>7}", "CPU%"));
+        line.push_str(&format!(" {:>7}", cpu));
     }
     if layout.rss {
-        line.push_str(&format!(" {:>10}", "RSS"));
+        line.push_str(&format!(" {:>10}", rss));
     }
     if layout.threads {
         line.push_str(&format!(" {:>7}", "THREADS"));
     }
-    line.push_str("  COMMAND");
+    line.push_str(&format!("  {command}"));
     line
 }
 
@@ -444,6 +449,37 @@ fn format_process_row(layout: PickerLayout, row: &PickerRow, selected: bool) -> 
     line
 }
 
+fn cpu_style(cpu_permyriad: Option<u32>) -> Style {
+    match cpu_permyriad {
+        None => Style::new().tone(Tone::Muted),
+        Some(value) if value >= 8_000 => Style::new().tone(Tone::Danger).bold(),
+        Some(value) if value >= 5_000 => Style::new().tone(Tone::Warning),
+        Some(_) => Style::new().tone(Tone::Success),
+    }
+}
+
+fn process_row_line(layout: PickerLayout, row: &PickerRow) -> Line {
+    let mut line = Line::new()
+        .styled(format!(" {:>7}", row.summary.pid), Style::new().tone(Tone::Info).bold());
+    if layout.uid {
+        let uid = row.summary.uid.map_or_else(|| "N/A".to_string(), |uid| uid.to_string());
+        line = line.styled(format!(" {:>10}", uid), Style::new().tone(Tone::Muted));
+    }
+    if layout.cpu {
+        let cpu = row.cpu_permyriad.map(format_cpu).unwrap_or_else(|| "N/A".to_string());
+        line = line.styled(format!(" {:>7}", cpu), cpu_style(row.cpu_permyriad));
+    }
+    if layout.rss {
+        let rss = util::format_compact_size(row.summary.rss_kb.saturating_mul(1024), None);
+        line = line.styled(format!(" {:>10}", rss), Style::new().tone(Tone::Info));
+    }
+    if layout.threads {
+        line = line
+            .styled(format!(" {:>7}", row.summary.thread_count), Style::new().tone(Tone::Subtext));
+    }
+    line.styled(format!("  {}", display_command(&row.summary)), Style::new().tone(Tone::Plain))
+}
+
 fn render_picker(
     state: &PickerState,
     editing_filter: bool,
@@ -451,29 +487,101 @@ fn render_picker(
     scan_error: Option<&str>,
 ) -> (String, String) {
     let width = width.max(1);
-    let title = fit_width("PROC PRISM - SELECT PROCESS", width);
-    let mut header = vec![format!("{}{}{}", color_code(C_GREEN), title, color_code(C_RESET))];
+    let mut header = vec![ui::top_bar_with_status(
+        "PROC PRISM - SELECT PROCESS",
+        "● AUTO 5s",
+        Tone::Success,
+        width,
+    )
+    .render()];
+    let summary = Line::new()
+        .styled(state.filtered().len().to_string(), Style::new().tone(Tone::Accent).bold())
+        .styled(" of ", Style::new().tone(Tone::Muted))
+        .styled(state.rows().len().to_string(), Style::new().tone(Tone::Subtext).bold())
+        .styled(" processes", Style::new().tone(Tone::Muted))
+        .styled("   sort: ", Style::new().tone(Tone::Muted))
+        .styled(state.sort().label(), Style::new().tone(Tone::Warning).bold())
+        .styled("   refreshed every ", Style::new().tone(Tone::Muted))
+        .styled("5s", Style::new().tone(Tone::Info).bold());
+    header.push(summary.truncate(width).render());
+
     let filter = util::terminal_safe(state.filter());
     let filter = if editing_filter { format!("{filter}_") } else { filter };
-    header.push(fit_width(&format!("Filter: [{filter}]  Sort: {}", state.sort().label()), width));
+    let filter_line = Line::new()
+        .styled("Filter: ", Style::new().tone(Tone::Muted))
+        .styled(
+            format!("[{filter}]"),
+            Style::new().tone(if editing_filter { Tone::Warning } else { Tone::Plain }),
+        )
+        .styled("   Sort ", Style::new().tone(Tone::Muted))
+        .styled(state.sort().label(), Style::new().tone(Tone::Accent).bold());
+    let panel_right = if editing_filter { "editing" } else { "process inventory" };
+    let filter_panel = ui::panel_with_right("View", panel_right, &[filter_line], width);
+    header.extend(filter_panel.iter().map(Line::render));
+
     let layout = picker_layout(width);
-    header.push(fit_width(&column_header(layout), width));
+    header.push(
+        Line::new()
+            .styled(column_header(layout, state.sort()), Style::new().tone(Tone::Warning).bold())
+            .truncate(width)
+            .render(),
+    );
+    header.push(ui::rule(width, Tone::Border).render());
     if state.cpu_lifetime_average() {
-        header.push(fit_width("CPU values are lifetime averages until the next refresh", width));
+        header.push(
+            Line::new()
+                .styled("● ", Style::new().tone(Tone::Warning))
+                .styled(
+                    "CPU values are lifetime averages until the next refresh",
+                    Style::new().tone(Tone::Warning),
+                )
+                .truncate(width)
+                .render(),
+        );
     }
     let help = if editing_filter {
-        "Type to filter  Backspace delete  Enter apply  Esc stop editing"
+        Line::new()
+            .styled("Type to filter  ", Style::new().tone(Tone::Muted))
+            .append(ui::key_hints(
+                &[("Backspace", "delete"), ("Enter", "apply"), ("Esc", "stop editing")],
+                width,
+            ))
+            .truncate(width)
     } else {
-        "Up/Down move  / filter  s sort  r refresh  m PID  Enter select  q/Esc cancel"
-    };
-    header.push(fit_width(help, width));
-    if let Some(error) = scan_error {
-        header.push(fit_width(&format!("error: {}", util::terminal_safe(error)), width));
-    } else if state.skipped_processes() > 0 {
-        header.push(fit_width(
-            &format!("{} process entries could not be read", state.skipped_processes()),
+        ui::key_hints(
+            &[
+                ("Up/Down", "move"),
+                ("/", "filter"),
+                ("s", "sort"),
+                ("r", "refresh"),
+                ("m", "PID"),
+                ("Enter", "select"),
+                ("q/Esc", "cancel"),
+            ],
             width,
-        ));
+        )
+    };
+    header.push(help.render());
+    if let Some(error) = scan_error {
+        header.push(
+            Line::new()
+                .styled(
+                    format!("error: {}", util::terminal_safe(error)),
+                    Style::new().tone(Tone::Danger).bold(),
+                )
+                .truncate(width)
+                .render(),
+        );
+    } else if state.skipped_processes() > 0 {
+        header.push(
+            Line::new()
+                .styled(
+                    format!("{} process entries could not be read", state.skipped_processes()),
+                    Style::new().tone(Tone::Warning),
+                )
+                .truncate(width)
+                .render(),
+        );
     }
 
     let mut body = Vec::new();
@@ -482,10 +590,23 @@ fn render_picker(
             continue;
         };
         let selected = state.selected() == Some(row.identity());
-        body.push(fit_width(&format_process_row(layout, row, selected), width));
+        if selected {
+            let line = fit_width(&format_process_row(layout, row, true), width);
+            body.push(ui::selected_row(line, width).render());
+        } else {
+            body.push(process_row_line(layout, row).truncate(width).render());
+        }
     }
     if body.is_empty() {
-        body.push(fit_width("No matching processes. Press m for manual PID entry.", width));
+        body.push(
+            Line::new()
+                .styled(
+                    "No matching processes. Press m for manual PID entry.",
+                    Style::new().tone(Tone::Muted),
+                )
+                .truncate(width)
+                .render(),
+        );
     }
     (header.join("\n"), body.join("\n"))
 }

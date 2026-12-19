@@ -12,4 +12,5 @@ pub mod process_picker;
 pub mod procfs;
 pub mod render;
 mod tui;
+mod ui;
 pub mod util;

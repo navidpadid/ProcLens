@@ -1,6 +1,6 @@
-use crate::config::{color_code, C_GREEN, C_RESET};
 use crate::render;
 use crate::tui;
+use crate::ui::{self, Line, Style, Tone};
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::io;
@@ -61,19 +61,40 @@ fn render_chooser(state: &ChooserState, width: usize, height: usize) -> (String,
     let mut header = Vec::new();
     if width >= FULL_WELCOME_MIN_WIDTH && height >= FULL_WELCOME_MIN_HEIGHT {
         header.extend(full_welcome_lines());
-    } else {
-        header.push(fit_width(&format!("ProcPrism version {}", env!("PROCPRISM_VERSION")), width));
     }
-    let title = fit_width("PROC PRISM - CHOOSE TARGET", width);
-    header.push(format!("{}{}{}", color_code(C_GREEN), title, color_code(C_RESET)));
-    header.push(fit_width("Select a process list or enter a PID.", width));
-    header.push(fit_width("Up/Down move  Enter select  p list  i PID  q/Esc cancel", width));
+    let subtitle = Line::new()
+        .styled("Select a process list or enter a PID.", Style::new().tone(Tone::Subtext))
+        .truncate(width);
+    if width >= 40 {
+        header.extend(
+            ui::panel("PROC PRISM - CHOOSE TARGET", &[subtitle], width).iter().map(Line::render),
+        );
+    } else {
+        header.push(ui::top_bar("PROC PRISM - CHOOSE TARGET", width).render());
+        header.push(subtitle.render());
+    }
+    let hints = ui::key_hints(
+        &[
+            ("Up/Down", "move"),
+            ("Enter", "select"),
+            ("p", "list"),
+            ("i", "PID"),
+            ("q/Esc", "cancel"),
+        ],
+        width,
+    );
+    header.push(hints.render());
     let body = OPTIONS
         .iter()
         .enumerate()
         .map(|(index, option)| {
             let marker = if state.selected == index { ">" } else { " " };
-            fit_width(&format!("{marker} {}. {option}", index + 1), width)
+            let line = fit_width(&format!("{marker} {}. {option}", index + 1), width);
+            if state.selected == index {
+                ui::selected_row(line, width).render()
+            } else {
+                Line::new().styled(line, Style::new().tone(Tone::Plain)).render()
+            }
         })
         .collect::<Vec<_>>()
         .join("\n");

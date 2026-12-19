@@ -33,6 +33,7 @@ No kernel module is required. No `insmod`/`rmmod`. No kernel headers at build ti
 | `live.rs` | Live dashboard, picker handoff, terminal-sized viewport, and synchronized frame output |
 | `process_picker.rs` | Interactive process list, filtering/sorting/selection state, CPU refresh, and handoff |
 | `tui.rs` | Shared alternate-screen terminal ownership and fixed-header/body frame rendering |
+| `ui.rs` | Semantic colors, styled spans, top bars, tabs, panels, key hints, and legacy live-output section polishing |
 | `frame.rs` | Buffered frame capture so each live refresh is written atomically |
 | `config.rs` | Proc root and color configuration |
 | `util.rs` | Pure helpers (formatting, calculations) |
@@ -224,8 +225,12 @@ remain `·` gaps and never affect the scale. Current values are printed
 separately from their scale labels.
 
 Interactive live output uses the alternate screen, hidden cursor, disabled
-line wrapping, and buffered frames. Redraws happen only after a capture, input,
-or resize. Each redraw is wrapped in a synchronized terminal update
+line wrapping, and buffered frames. The shared `ui.rs` presentation layer applies
+semantic truecolor colors with an ANSI-256 fallback, section tabs, framed panels,
+key hints, selected-row highlighting, and width-safe legacy section headings
+without changing one-shot report text or layout. Redraws happen only after a
+capture, input, or resize. Each redraw is wrapped in a synchronized terminal
+update
 (`CSI ?2026`), replaces line contents with `EL`/`ED` instead of clearing the
 whole screen, and is written in one operation. Frames larger than the terminal
 are clipped to a stable viewport with a `PgUp`/`PgDn` scrollable status line,

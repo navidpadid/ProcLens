@@ -9,6 +9,7 @@ use crate::config::{
 use crate::process_picker::{self, PickerOutcome, ProcessIdentity};
 use crate::render;
 use crate::tui::{self, TerminalGuard};
+use crate::ui::{self, Line, Style, Tone};
 use crate::util;
 use anyhow::{anyhow, Result};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -189,66 +190,96 @@ pub fn format_current_time() -> String {
     )
 }
 
+fn view_tab_index(view: View) -> usize {
+    match view {
+        View::Memory => 0,
+        View::Network => 1,
+        View::Threads => 2,
+        View::Io => 3,
+        View::Overview => 4,
+    }
+}
+
+fn live_key_hints(items: &[(&str, &str)], width: usize) -> Line {
+    ui::key_hints(items, width)
+}
+
 fn print_live_header(snap: &Snapshot, ring: &RingBuffer) {
-    if tui::terminal_rows().is_some_and(|rows| rows <= 14) {
-        emitln!(
-            "{}PROC PRISM - LIVE VIEW (refresh: 1s){}",
-            color_code(C_GREEN),
-            color_code(C_RESET)
-        );
-        emitln!(
-            "PID: {}  Section: {}  Snapshot: {}/{}",
-            snap.pid,
-            snap.view.name(),
-            ring.len() - ring.browse_offset,
-            ring.len()
-        );
-        emitln!("[1]Mem [2]Net [3]Threads [4]I/O [5]Overview [0]PID [q]uit");
-        if ring.browse_offset > 0 {
-            emitln!("Mode: browsing history (auto-refresh paused)");
-        } else {
-            emitln!("Mode: live follow");
-        }
-        emitln!("---------------------------------------------------------------");
-        return;
-    }
-    emitln!(
-        "{}===============================================================",
-        color_code(C_GREEN)
-    );
-    emitln!("PROC PRISM - LIVE VIEW (refresh: 1s)");
-    emitln!("Snapshot start: {}", snap.captured_at);
-    emitln!(
-        "==============================================================={}",
-        color_code(C_RESET)
-    );
-    emitln!("{}PID:{} {}", color_code(C_YELLOW), color_code(C_RESET), snap.pid);
-    emitln!("{}Current section:{} {}", color_code(C_YELLOW), color_code(C_RESET), snap.view.name());
-    emitln!(
-        "{}Snapshot index:{} {}/{}",
-        color_code(C_YELLOW),
-        color_code(C_RESET),
-        ring.len() - ring.browse_offset,
-        ring.len()
-    );
-    emitln!("Sections: [1] Memory  [2] Network  [3] Threads  [4] I/O  [5] Overview");
-    emitln!("History: [Up/k] older  [Down/j] newer  [f] follow live");
-    emitln!("Commands: 1/2/3/4/5 switch view, 0 change PID, Ctrl+C exit");
-    if ring.browse_offset > 0 {
-        emitln!("Mode: browsing history (auto-refresh paused)");
+    let (height, width) = tui::terminal_size().unwrap_or((24, 80));
+    let compact = height <= 14;
+    let label = Style::new().tone(Tone::Muted);
+    let value = Style::new().tone(Tone::Accent).bold();
+    let mode_style = if ring.browse_offset > 0 {
+        Style::new().tone(Tone::Warning).bold()
     } else {
-        emitln!("Mode: live follow");
+        Style::new().tone(Tone::Success).bold()
+    };
+
+    let metadata = Line::new()
+        .styled("PID: ", label)
+        .styled(snap.pid.to_string(), value)
+        .styled("   Current section: ", label)
+        .styled(snap.view.name(), value)
+        .styled("   Snapshot index: ", label)
+        .styled(format!("{}/{}", ring.len() - ring.browse_offset, ring.len()), value);
+
+    let tab_labels: &[(&str, &str)] = if compact {
+        &[("1", "Mem"), ("2", "Net"), ("3", "Threads"), ("4", "I/O"), ("5", "Overview")]
+    } else {
+        &[("1", "Memory"), ("2", "Network"), ("3", "Threads"), ("4", "I/O"), ("5", "Overview")]
+    };
+    let mut tabs_line = ui::tabs("Sections: ", tab_labels, view_tab_index(snap.view), width);
+
+    let mode = if ring.browse_offset > 0 {
+        "Mode: browsing history (auto-refresh paused)"
+    } else {
+        "Mode: live follow"
+    };
+    let title = "PROC PRISM - LIVE VIEW (refresh: 1s)";
+    let content = if compact {
+        tabs_line = tabs_line.styled("  [0] PID  [q] quit", Style::new().tone(Tone::Muted));
+        let compact_meta = metadata
+            .styled("   ", label)
+            .styled(mode, mode_style)
+            .styled("  •  ", label)
+            .styled(format!("{}/{} snapshots", ring.len() - ring.browse_offset, ring.len()), label);
+        vec![compact_meta, tabs_line]
+    } else {
+        vec![
+            metadata,
+            tabs_line,
+            live_key_hints(
+                &[
+                    ("Up/k", "older"),
+                    ("Down/j", "newer"),
+                    ("f", "follow live"),
+                    ("PgUp/PgDn", "scroll"),
+                ],
+                width,
+            ),
+            live_key_hints(
+                &[("1/2/3/4/5", "switch view"), ("0", "change PID"), ("q", "quit")],
+                width,
+            ),
+            Line::new()
+                .styled("Snapshot start: ", label)
+                .styled(snap.captured_at.clone(), Style::new().tone(Tone::Subtext))
+                .styled("   ", label)
+                .styled(mode, mode_style),
+        ]
+    };
+    for line in ui::panel_with_right(title, snap.view.name(), &content, width) {
+        emitln!("{}", line.render());
     }
-    emitln!("---------------------------------------------------------------");
 }
 
 fn print_live_footer(captured_at: &str) {
-    emitln!("---------------------------------------------------------------");
-    emitln!("Snapshot end:   {}", captured_at);
     emitln!(
-        "{}==============================================================={}",
-        color_code(C_GREEN),
-        color_code(C_RESET)
+        "{}",
+        Line::new()
+            .styled("● ", Style::new().tone(Tone::Success))
+            .styled(format!("Snapshot end:   {captured_at}"), Style::new().tone(Tone::Muted))
+            .render()
     );
 }
 
@@ -257,19 +288,42 @@ fn capture_error_line(error: &str) -> String {
 }
 
 fn print_live_error(pid: &str, view: View, error: &str) {
+    let (_, width) = tui::terminal_size().unwrap_or((24, 80));
     emitln!(
-        "{}===============================================================",
-        color_code(C_GREEN)
+        "{}",
+        ui::top_bar_with_status(
+            "PROC PRISM - LIVE VIEW (refresh: 1s)",
+            "● ERROR",
+            Tone::Danger,
+            width,
+        )
+        .render()
     );
-    emitln!("PROC PRISM - LIVE VIEW (refresh: 1s)");
     emitln!(
-        "==============================================================={}",
-        color_code(C_RESET)
+        "{}",
+        Line::new()
+            .styled("PID: ", Style::new().tone(Tone::Muted))
+            .styled(pid, Style::new().tone(Tone::Accent).bold())
+            .styled("   Current section: ", Style::new().tone(Tone::Muted))
+            .styled(view.name(), Style::new().tone(Tone::Accent).bold())
+            .truncate(width)
+            .render()
     );
-    emitln!("PID: {pid}");
-    emitln!("Current section: {}", view.name());
-    emitln!("{}", capture_error_line(error));
-    emitln!("Commands: 1/2/3/4/5 switch view, 0 change PID, Ctrl+C exit");
+    emitln!(
+        "{}",
+        Line::new()
+            .styled(capture_error_line(error), Style::new().tone(Tone::Danger).bold())
+            .truncate(width)
+            .render()
+    );
+    emitln!(
+        "{}",
+        live_key_hints(
+            &[("1/2/3/4/5", "switch view"), ("0", "change PID"), ("Ctrl+C", "exit"),],
+            width,
+        )
+        .render()
+    );
 }
 
 fn render_live_frame(
@@ -286,6 +340,10 @@ fn render_live_frame(
         }
         print_live_snapshot(snap, ring);
     });
+    let width = tui::terminal_size().map(|(_, width)| width).unwrap_or(80);
+    let inner_width = if width < 8 { width.max(1) } else { width - 4 };
+    let body = ui::polish_legacy_content(&body, inner_width);
+    let body = ui::panel_raw(snap.view.name(), &snap.capture_finished_at, &body, width);
     let content = format!("{header}{body}");
     tui::draw_frame(&content, scroll, page_lines);
 }
@@ -298,6 +356,8 @@ fn render_live_error(
     page_lines: &mut usize,
 ) {
     let content = crate::frame::capture(|| print_live_error(pid, view, error));
+    let width = tui::terminal_size().map(|(_, width)| width).unwrap_or(80);
+    let content = ui::polish_legacy_content(&content, width);
     tui::draw_frame(&content, scroll, page_lines);
 }
 
@@ -891,6 +951,8 @@ fn capture_once(pid: &str, view: View) -> Result<()> {
                 if crossterm::tty::IsTty::is_tty(&io::stdout()) {
                     emit!("\x1b[H\x1b[2J");
                 }
+                let width = tui::terminal_size().map(|(_, width)| width).unwrap_or(80);
+                let body = ui::polish_legacy_content(&body, width);
                 emit!("{header}{body}");
             }
             Ok(())
@@ -1194,6 +1256,31 @@ mod tests {
             threads: Vec::new(),
             thread_count: 0,
         }
+    }
+
+    #[test]
+    fn live_frame_uses_navigation_chrome_and_polished_sections() {
+        let mut ring = RingBuffer::new();
+        ring.push(snapshot(123, 4_567));
+        let snap = ring.get_by_offset(0).unwrap();
+
+        let header = crate::frame::capture(|| print_live_header(snap, &ring));
+        assert!(header.contains("PROC PRISM - LIVE VIEW"));
+        assert!(header.contains("Current section: Overview"));
+        assert!(header.contains("Snapshot index: 1/1"));
+        assert!(header.contains("Sections:"));
+        assert!(header.contains("[5] Overview"));
+        assert!(header.contains("Mode: live follow"));
+
+        let body = crate::frame::capture(|| print_live_snapshot(snap, &ring));
+        let polished = ui::polish_legacy_content(&body, 80);
+        assert!(polished.contains("▌ PROCESS INFORMATION"));
+        assert!(polished.contains("▌ TRENDS"));
+        assert!(polished.contains("▌ MEMORY SNAPSHOT"));
+        assert!(polished.contains("Total threads:"));
+        assert!(
+            !polished.contains("===============================================================")
+        );
     }
 
     #[test]

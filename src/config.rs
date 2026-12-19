@@ -48,11 +48,15 @@ pub fn color_code(code: &str) -> &str {
 
 pub const C_RESET: &str = "\x1b[0m";
 pub const C_BOLD: &str = "\x1b[1m";
-pub const C_CYAN: &str = "\x1b[36m";
-pub const C_GREEN: &str = "\x1b[32m";
-pub const C_YELLOW: &str = "\x1b[33m";
-pub const C_MAGENTA: &str = "\x1b[35m";
-pub const C_BLUE: &str = "\x1b[34m";
+pub const C_DIM: &str = "\x1b[2m";
+pub const C_REVERSE: &str = "\x1b[7m";
+pub const C_CYAN: &str = "\x1b[38;5;116m";
+pub const C_GREEN: &str = "\x1b[38;5;114m";
+pub const C_YELLOW: &str = "\x1b[38;5;223m";
+pub const C_MAGENTA: &str = "\x1b[38;5;183m";
+pub const C_BLUE: &str = "\x1b[38;5;111m";
+pub const C_RED: &str = "\x1b[38;5;211m";
+pub const C_BRIGHT_BLACK: &str = "\x1b[38;5;245m";
 
 #[cfg(test)]
 mod tests {

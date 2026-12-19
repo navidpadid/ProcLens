@@ -43,7 +43,7 @@
 - **CPU Usage Tracking**: Live CPU percentage per process and thread from tick deltas, with a labelled lifetime-average fallback for fresh sessions; one-shot output is also labelled as a lifetime average
 - **ELF Section Analysis**: Binary base address and section boundaries
 - **Pure Userspace**: No kernel module — reads directly from `/proc` (status, stat, maps, io, task, fd, net)
-- **Live Dashboard Mode**: No-arg mode samples on a monotonic 1s timer with per-second network/I/O rates, recent trend plots, and switchable Memory, Network, Threads, and I/O sections. Alternate-screen synchronized rendering avoids full-screen flicker, and oversized views scroll with `PgUp`/`PgDn`.
+- **Live Dashboard Mode**: No-arg mode samples on a monotonic 1s timer with per-second network/I/O rates, recent trend plots, and switchable Memory, Network, Threads, and I/O sections. A semantic color theme, section tabs, framed panels, key hints, and a status bar keep dense metrics readable. Alternate-screen synchronized rendering avoids full-screen flicker, and oversized views scroll with `PgUp`/`PgDn`.
 - **Interactive Process Picker**: No-argument startup offers a chooser for a live, sortable/filterable process list or direct PID entry; CPU rates appear after two samples and PID reuse is guarded by process start time.
 - **Comprehensive Testing**: Unit tests with Devbox
 - **Code Quality**: `make check` runs formatting, clippy, and tests with CI enforcement
@@ -161,12 +161,15 @@ star info appear above the selection; smaller terminals use a compact version
 header. Choosing the process list opens the picker:
 
 ```text
-PROC PRISM - SELECT PROCESS
-Filter: [________________________]  Sort: CPU
-  PID       UID   CPU%        RSS  THREADS  COMMAND
-> 1234     1000   12.34      1 MB       8  /usr/bin/example --flag
+PROC PRISM - SELECT PROCESS                              ● AUTO 5s
+12 of 12 processes   sort: CPU   refreshed every 5s
+╭─ View ──────────────────────────────────────── process inventory ─╮
+│ Filter: [________________________]   Sort CPU                     │
+╰──────────────────────────────────────────────────────────────────╯
+     PID        UID    CPU%        RSS  THREADS  COMMAND
+>   1234      1000   12.34       1 MB        8  /usr/bin/example --flag
 
-Up/Down move  PgUp/PgDn page  / filter  s sort  m manual  Enter select  q/Esc cancel
+Up/Down move  / filter  s sort  r refresh  m PID  Enter select  q/Esc cancel
 ```
 
 The picker refreshes every 5 seconds; press `r` to refresh immediately.

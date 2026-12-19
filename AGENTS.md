@@ -26,6 +26,7 @@ first userspace release.
 | `src/netlink.rs` | `NETLINK_SOCK_DIAG` lifetime TCP counters |
 | `src/elf.rs` | ELF parsing for section and `.bss` bounds |
 | `src/tui.rs`, `src/frame.rs` | Shared terminal UI and frame rendering |
+| `src/ui.rs` | Semantic theme, panels, tabs, and width-safe TUI primitives |
 | `src/config.rs`, `src/util.rs` | Configuration and deterministic helpers |
 | `src/bin/test_multithread.rs` | Multi-thread test helper |
 

@@ -1,3 +1,5 @@
+use crate::ui::{Line, Style, Tone};
+use crate::util;
 use crossterm::cursor::{Hide, Show};
 use crossterm::execute;
 use crossterm::terminal::{
@@ -49,6 +51,19 @@ pub(crate) fn terminal_size() -> Option<(usize, usize)> {
 
 pub(crate) fn terminal_rows() -> Option<usize> {
     terminal_size().map(|(rows, _)| rows)
+}
+
+fn render_status(status: &str) -> String {
+    let width = terminal_size().map(|(_, width)| width).unwrap_or(0);
+    let text = format!(" {status} ");
+    let text = util::truncate_display_width(&text, width.max(1));
+    let padding = width.saturating_sub(util::display_width(&text));
+    Line::new()
+        .styled(
+            format!("{text}{}", " ".repeat(padding)),
+            Style::new().tone(Tone::Subtext).background(Tone::Surface0),
+        )
+        .render()
 }
 
 fn write_frame<'a>(lines: impl IntoIterator<Item = &'a str>, status: Option<&'a str>) {
@@ -123,6 +138,7 @@ pub(crate) fn draw_fixed_frame(
         *scroll = 0;
     }
 
+    let status = status.map(|status| render_status(&status));
     let lines = visible_header.iter().copied().chain(visible_body.iter().copied());
     write_frame(lines, status.as_deref());
 }
