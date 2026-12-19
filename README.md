@@ -38,7 +38,7 @@
 - **Network Stats (Brief)**: Per-process lifetime TCP counters, separate TCP queue occupancy and UDP kernel socket-memory accounting, socket counts, net devices, and top talkers
 - **I/O Stats**: Per-process I/O accounting (`rchar`, `wchar`, `syscr`, `syscw`, storage bytes) with averages and intensity
 - **Thread Information**: List all threads with TID, state, CPU usage, priority, and CPU affinity
-- **CPU Usage Tracking**: Live CPU percentage per process and thread from tick deltas; one-shot output is labelled as a lifetime average
+- **CPU Usage Tracking**: Live CPU percentage per process and thread from tick deltas, with a labelled lifetime-average fallback for fresh sessions; one-shot output is also labelled as a lifetime average
 - **ELF Section Analysis**: Binary base address and section boundaries
 - **Pure Userspace**: No kernel module — reads directly from `/proc` (status, stat, maps, io, task, fd, net)
 - **Live Dashboard Mode**: No-arg mode samples on a monotonic 1s timer with per-second network/I/O rates, recent trend plots, and switchable Memory, Network, Threads, and I/O sections. Alternate-screen synchronized rendering avoids full-screen flicker, and oversized views scroll with `PgUp`/`PgDn`.
@@ -177,10 +177,11 @@ The picker refreshes every 5 seconds; press `r` to refresh immediately.
 Resizing redraws and re-clips the current rows; process data updates on the
 next scheduled or manual scan. Wide terminals include a numeric UID parsed
 from the real `Uid:` value in `/proc/<pid>/status`; missing or malformed values
-show `N/A`, and usernames are not resolved. The first CPU sample is `N/A`; later
-samples use the same tick-delta formula as live process/thread CPU. Rows are
-identified by `(pid, start_time_ticks)`, so a recycled PID cannot silently
-attach the dashboard to a different process. Unreadable or vanished procfs
+show `N/A`, and usernames are not resolved. The first CPU sample is a labelled
+lifetime average when available; later samples use the same tick-delta formula
+as live process/thread CPU. Rows are identified by `(pid, start_time_ticks)`, so
+a recycled PID cannot silently attach the dashboard to a different process.
+Unreadable or vanished procfs
 entries are skipped and counted instead of failing the whole list; `hidepid`
 and permissions determine which processes are visible.
 
@@ -199,7 +200,8 @@ From the live dashboard, `0` reopens the picker with the current process
 preselected. Selecting a different process resets the sampler, history, and
 network baselines. Cancelling returns to the current dashboard and history,
 but sampling baselines are re-established immediately so rates never average
-the time spent in the picker.
+the time spent in the picker. The first dashboard frame after selection shows
+the labelled lifetime average until a fresh live rate is ready.
 
 ## Release Binaries
 

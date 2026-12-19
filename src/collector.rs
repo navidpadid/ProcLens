@@ -649,7 +649,13 @@ fn sample_thread_cpu(
     sample_thread_cpu_at(slot, ticks, start_time_ticks, clk_tck, Instant::now())
 }
 
-fn lifetime_cpu(utime: u64, stime: u64, starttime: u64, clk_tck: u64, uptime: f64) -> u64 {
+pub(crate) fn lifetime_cpu(
+    utime: u64,
+    stime: u64,
+    starttime: u64,
+    clk_tck: u64,
+    uptime: f64,
+) -> u64 {
     let clk_tck = clk_tck.max(1);
     let start_secs = starttime as f64 / clk_tck as f64;
     let elapsed = (uptime - start_secs).max(1.0 / clk_tck as f64);
@@ -719,6 +725,7 @@ fn capture_snapshot_inner_with_probe(
     before_final_identity_check: impl FnOnce(),
 ) -> Result<Snapshot> {
     let captured_at = crate::live::format_current_time();
+    let fresh_sampling_session = sampler.as_ref().is_some_and(|sampler| sampler.process.is_none());
 
     // Basic
     let stat = procfs::read_stat(pid)?;
@@ -736,7 +743,16 @@ fn capture_snapshot_inner_with_probe(
         Some(sampler) => {
             let (value, valid) =
                 sample_cpu(&mut sampler.process_cpu, total_ticks, stat.starttime, clk);
-            (if valid { value } else { lifetime.unwrap_or(0) }, valid, false)
+            if valid {
+                (value, true, false)
+            } else if fresh_sampling_session {
+                match lifetime {
+                    Some(lifetime) => (lifetime, true, true),
+                    None => (0, false, false),
+                }
+            } else {
+                (lifetime.unwrap_or(0), false, false)
+            }
         }
         None => match lifetime {
             Some(lifetime) => (lifetime, true, true),
@@ -858,7 +874,7 @@ fn capture_snapshot_inner_with_probe(
     }
 
     // Threads
-    let threads = collect_threads(pid, &stat, clk, uptime, sampler);
+    let threads = collect_threads(pid, &stat, clk, uptime, fresh_sampling_session, sampler);
     before_final_identity_check();
     let final_stat = procfs::read_stat(pid)
         .map_err(|error| anyhow::anyhow!("failed to revalidate process identity: {error:#}"))?;
@@ -894,6 +910,7 @@ fn collect_threads(
     stat: &procfs::Stat,
     clk_tck: u64,
     uptime: Option<f64>,
+    fresh_sampling_session: bool,
     mut sampler: Option<&mut Sampler>,
 ) -> Vec<ThreadInfo> {
     let tids = procfs::read_task_pids(pid);
@@ -922,7 +939,16 @@ fn collect_threads(
                 if let Some(sample) = slot {
                     sampler.thread_cpu.insert(tid_num, sample);
                 }
-                (if valid { value } else { lifetime.unwrap_or(0) }, valid, false)
+                if valid {
+                    (value, true, false)
+                } else if fresh_sampling_session {
+                    match lifetime {
+                        Some(lifetime) => (lifetime, true, true),
+                        None => (0, false, false),
+                    }
+                } else {
+                    (lifetime.unwrap_or(0), false, false)
+                }
             }
             None => match lifetime {
                 Some(lifetime) => (lifetime, true, true),
@@ -1371,21 +1397,28 @@ mod tests {
         let mut sampler = Sampler::new();
         let first = capture_snapshot_with_sampler("123", View::Overview, &mut sampler).unwrap();
         assert_eq!(first.basic.start_time_ticks, 100);
-        assert!(!first.basic.cpu_valid);
+        assert!(first.basic.cpu_valid);
+        assert!(first.basic.cpu_lifetime_average);
+        assert!(first.threads[0].cpu_valid);
+        assert!(first.threads[0].cpu_lifetime_average);
         assert!(!first.io_stats.rates_valid);
 
         let second = capture_snapshot_with_sampler("123", View::Overview, &mut sampler).unwrap();
         assert!(second.basic.cpu_valid);
+        assert!(!second.basic.cpu_lifetime_average);
         assert!(second.io_stats.rates_valid);
 
         write_capture_proc(&dir, 200);
         let third = capture_snapshot_with_sampler("123", View::Overview, &mut sampler).unwrap();
         assert_eq!(third.basic.start_time_ticks, 200);
         assert!(!third.basic.cpu_valid);
+        assert!(!third.basic.cpu_lifetime_average);
+        assert!(!third.threads[0].cpu_valid);
         assert!(!third.io_stats.rates_valid);
 
         let fourth = capture_snapshot_with_sampler("123", View::Overview, &mut sampler).unwrap();
         assert!(fourth.basic.cpu_valid);
+        assert!(!fourth.basic.cpu_lifetime_average);
         assert!(fourth.io_stats.rates_valid);
         std::env::remove_var("PROCLENS_PROC_DIR");
     }

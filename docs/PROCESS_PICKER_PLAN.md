@@ -226,9 +226,10 @@ small reusable `CpuTracker`:
 Do not reuse a single `Sampler` for the whole process list: `begin_process()`
 intentionally resets state when its selected identity changes.
 
-Until two samples exist, show `N/A` for CPU. After that, sort CPU-descending
-by default, with `N/A` last and PID ascending as the tie-breaker. Other sort
-modes must remain deterministic and preserve the selected identity.
+Until two samples exist, show a labelled lifetime average when `/proc/uptime`
+is available, otherwise `N/A`. After that, sort CPU-descending by default, with
+`N/A` last and PID ascending as the tie-breaker. Other sort modes must remain
+deterministic and preserve the selected identity.
 
 ## Refresh and Selection Rules
 
@@ -313,8 +314,9 @@ Status: complete.
   with `N/A` for missing/malformed values and no username lookup.
 - Add stress coverage for large process lists.
 
-Gate: CPU is `N/A` on the first sample, valid afterward, stable across refreshes,
-and never fabricated for vanished processes.
+Gate: CPU is a labelled lifetime average on the first sample when available,
+valid afterward, stable across refreshes, and never fabricated for vanished
+processes.
 
 ### Phase 5 — Documentation and Final Verification
 
@@ -340,7 +342,8 @@ remains open.
 - Sorting is deterministic for every mode.
 - Selection survives refresh and filtering by identity.
 - Disappearing selections choose the correct fallback row.
-- CPU sampling returns `N/A` first and valid per-second values afterward.
+- CPU sampling uses a labelled lifetime average first when available, then valid
+  per-second values.
 - Terminal text from process data is escaped before display.
 
 ### Integration and PTY Tests

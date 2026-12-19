@@ -71,6 +71,7 @@ pub enum PickerOutcome {
 pub struct PickerRow {
     pub summary: ProcessSummary,
     pub cpu_permyriad: Option<u32>,
+    pub cpu_lifetime_average: bool,
 }
 
 impl PickerRow {
@@ -89,6 +90,7 @@ pub struct PickerState {
     scroll: usize,
     page_rows: usize,
     skipped_processes: usize,
+    cpu_lifetime_average: bool,
 }
 
 impl Default for PickerState {
@@ -102,6 +104,7 @@ impl Default for PickerState {
             scroll: 0,
             page_rows: 1,
             skipped_processes: 0,
+            cpu_lifetime_average: false,
         }
     }
 }
@@ -148,6 +151,10 @@ impl PickerState {
         self.skipped_processes
     }
 
+    pub fn cpu_lifetime_average(&self) -> bool {
+        self.cpu_lifetime_average
+    }
+
     pub fn set_skipped_processes(&mut self, skipped: usize) {
         self.skipped_processes = skipped;
     }
@@ -176,15 +183,21 @@ impl PickerState {
     pub fn set_rows(&mut self, rows: Vec<ProcessSummary>) {
         let previous_selected = self.selected;
         let previous_position = self.selected_position();
-        let previous_cpu: HashMap<ProcessIdentity, Option<u32>> =
-            self.rows.drain(..).map(|row| (row.identity(), row.cpu_permyriad)).collect();
+        let previous_cpu: HashMap<ProcessIdentity, (Option<u32>, bool)> = self
+            .rows
+            .drain(..)
+            .map(|row| (row.identity(), (row.cpu_permyriad, row.cpu_lifetime_average)))
+            .collect();
         self.rows = rows
             .into_iter()
             .map(|summary| {
                 let identity = (summary.pid, summary.start_time_ticks);
-                PickerRow { summary, cpu_permyriad: previous_cpu.get(&identity).copied().flatten() }
+                let (cpu_permyriad, cpu_lifetime_average) =
+                    previous_cpu.get(&identity).copied().unwrap_or((None, false));
+                PickerRow { summary, cpu_permyriad, cpu_lifetime_average }
             })
             .collect();
+        self.cpu_lifetime_average = self.rows.iter().any(|row| row.cpu_lifetime_average);
         self.refilter();
         self.restore_selection(previous_selected, previous_position);
     }
@@ -192,7 +205,9 @@ impl PickerState {
     pub fn set_cpu_permyriad(&mut self, identity: ProcessIdentity, cpu: Option<u32>) {
         if let Some(row) = self.rows.iter_mut().find(|row| row.identity() == identity) {
             row.cpu_permyriad = cpu;
+            row.cpu_lifetime_average = false;
         }
+        self.cpu_lifetime_average = self.rows.iter().any(|row| row.cpu_lifetime_average);
         if self.sort == SortMode::Cpu {
             let previous_selected = self.selected;
             let previous_position = self.selected_position();
@@ -201,12 +216,16 @@ impl PickerState {
         }
     }
 
-    pub fn apply_cpu_samples(&mut self, samples: &HashMap<ProcessIdentity, Option<u32>>) {
+    pub fn apply_cpu_samples(&mut self, samples: &HashMap<ProcessIdentity, (Option<u32>, bool)>) {
         let previous_selected = self.selected;
         let previous_position = self.selected_position();
         for row in &mut self.rows {
-            row.cpu_permyriad = samples.get(&row.identity()).copied().flatten();
+            let (cpu, lifetime_average) =
+                samples.get(&row.identity()).copied().unwrap_or((None, false));
+            row.cpu_permyriad = cpu;
+            row.cpu_lifetime_average = lifetime_average;
         }
+        self.cpu_lifetime_average = self.rows.iter().any(|row| row.cpu_lifetime_average);
         if self.sort == SortMode::Cpu {
             self.refilter();
             self.restore_selection(previous_selected, previous_position);
@@ -439,6 +458,9 @@ fn render_picker(
     header.push(fit_width(&format!("Filter: [{filter}]  Sort: {}", state.sort().label()), width));
     let layout = picker_layout(width);
     header.push(fit_width(&column_header(layout), width));
+    if state.cpu_lifetime_average() {
+        header.push(fit_width("CPU values are lifetime averages until the next refresh", width));
+    }
     let help = if editing_filter {
         "Type to filter  Backspace delete  Enter apply  Esc stop editing"
     } else {
@@ -582,6 +604,7 @@ fn refresh_processes(
     match load_process_rows() {
         Ok((rows, skipped)) => {
             let now = Instant::now();
+            let uptime = procfs::read_uptime_secs();
             let mut seen = HashSet::with_capacity(rows.len());
             let mut cpu_samples = HashMap::with_capacity(rows.len());
             for row in &rows {
@@ -593,8 +616,22 @@ fn refresh_processes(
                     clk_tck,
                     now,
                 );
-                let cpu = valid.then_some(value.min(u32::MAX as u64) as u32);
-                cpu_samples.insert((row.pid, row.start_time_ticks), cpu);
+                let (cpu, lifetime_average) = if valid {
+                    (Some(value.min(u32::MAX as u64) as u32), false)
+                } else if let Some(lifetime) = uptime.map(|uptime| {
+                    crate::collector::lifetime_cpu(
+                        row.cpu_ticks,
+                        0,
+                        row.start_time_ticks,
+                        clk_tck,
+                        uptime,
+                    )
+                }) {
+                    (Some(lifetime.min(u32::MAX as u64) as u32), true)
+                } else {
+                    (None, false)
+                };
+                cpu_samples.insert((row.pid, row.start_time_ticks), (cpu, lifetime_average));
             }
             cpu_tracker.retain(&seen);
             state.set_rows(rows);
@@ -911,6 +948,37 @@ mod tests {
             refresh_processes(&mut state, None, &mut first_refresh, &mut tracker, 100).is_none()
         );
         assert!(state.rows()[0].cpu_permyriad.is_some());
+
+        fs::write(root.join("uptime"), "1000.00 0.00\n").unwrap();
+        let mut fallback_state = PickerState::new();
+        let mut fallback_tracker = CpuTracker::default();
+        let mut fallback_first_refresh = true;
+        assert!(refresh_processes(
+            &mut fallback_state,
+            None,
+            &mut fallback_first_refresh,
+            &mut fallback_tracker,
+            100,
+        )
+        .is_none());
+        assert!(fallback_state.rows()[0].cpu_permyriad.is_some());
+        assert!(fallback_state.rows()[0].cpu_lifetime_average);
+        assert!(fallback_state.cpu_lifetime_average());
+        let (fallback_header, _) = render_picker(&fallback_state, false, 80, None);
+        assert!(fallback_header.contains("CPU values are lifetime averages"));
+
+        write_stat(210);
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(refresh_processes(
+            &mut fallback_state,
+            None,
+            &mut fallback_first_refresh,
+            &mut fallback_tracker,
+            100,
+        )
+        .is_none());
+        assert!(!fallback_state.rows()[0].cpu_lifetime_average);
+        assert!(!fallback_state.cpu_lifetime_average());
 
         fs::remove_dir_all(root.join("123")).unwrap();
         assert!(

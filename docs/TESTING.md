@@ -108,9 +108,10 @@ behavior, and `status: unavailable` handling.
 - `elf.rs` — synthetic ELF `.bss` extraction, PIE load bias, static-description
   caching, relocation from cached data, and identity invalidation
 - `collector.rs` — reusable per-ID CPU sampling, validity-aware
-  CPU/IO/network/per-socket rates, counter resets, membership changes,
-  family-scoped coverage reasons, split heap/stack aggregation, sampling
-  resets, PID/exec-generation validation, and ELF cache lifecycle
+  CPU/IO/network/per-socket rates, fresh-session lifetime-average fallback,
+  counter resets, membership changes, family-scoped coverage reasons, split
+  heap/stack aggregation, sampling resets, PID/exec-generation validation, and
+  ELF cache lifecycle
 - `process_picker.rs` — filter/sort/selection reconciliation, start-time
   identity, CPU refresh/pruning, preservation of last-good rows/selection/scroll
   across a failed scan, numeric UID rendering and `N/A` fallback,
@@ -127,10 +128,9 @@ behavior, and `status: unavailable` handling.
 - `tests/pty_live.rs` — startup chooser navigation/process-list/manual-PID/cancel
   paths, picker navigation/filter/selection/manual fallback, 5-second automatic
   list refresh, chooser scrolling at 80×6, picker cancellation and `0`
-  switching, terminal restore,
-  type-ahead/history behavior, scaled overview lanes with middle-dot gaps,
-  synchronized bounded frames with resize and `PgUp`/`PgDn` viewport support,
-  and `NO_COLOR=1`
+  switching, terminal restore, type-ahead/history behavior, first-frame lifetime
+  CPU fallback, scaled overview lanes with middle-dot gaps, synchronized bounded
+  frames with resize and `PgUp`/`PgDn` viewport support, and `NO_COLOR=1`
 - `tests/release_pipeline.rs` — local tag-collision failure, release archive
   contents/checksum smoke tests, installer `--arch` validation, explicit
   CA-bundle Docker build branches, serialized main-only release workflow
@@ -163,6 +163,6 @@ Verify repeated live captures do not reread the executable, exec/ASLR changes
 refresh the layout, constant RSS keeps an explicit non-full scale, and invalid
 rates/hotspots explain their reason with `N/A` last. For the picker, compare
 the visible list against `ps -e -o pid,uid,comm,args`, confirm the numeric UID
-column (or `N/A`), confirm the first CPU value
-is `N/A` and later samples are plausible, check short-lived and permission-
-limited processes, and exercise `0` switching plus cancellation.
+column (or `N/A`), confirm the first CPU value is a labelled lifetime average
+when available and later samples are plausible, check short-lived and
+permission-limited processes, and exercise `0` switching plus cancellation.

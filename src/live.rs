@@ -423,10 +423,12 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
 
     let rss_label =
         util::format_compact_size(snap.memory_pressure.rss_kb.saturating_mul(1024), None);
-    let cpu_label = if snap.basic.cpu_valid {
-        percent_label(snap.basic.cpu_permyriad)
-    } else {
+    let cpu_label = if !snap.basic.cpu_valid {
         "N/A".to_string()
+    } else if snap.basic.cpu_lifetime_average {
+        format!("{} (lifetime avg)", percent_label(snap.basic.cpu_permyriad))
+    } else {
+        percent_label(snap.basic.cpu_permyriad)
     };
     let network_reason = snap.network_brief.rate_reason.label();
     let rx_label = if snap.network_brief.rates_valid {

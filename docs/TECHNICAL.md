@@ -75,8 +75,10 @@ failures invalidate the cache and report the layout as unavailable.
 One-shot mode reports a lifetime average derived from process/thread CPU ticks,
 process start time, and `/proc/uptime`. If uptime is unavailable or invalid,
 lifetime CPU is `N/A` rather than a fabricated percentage. Live mode uses
-consecutive tick snapshots divided by a monotonic elapsed interval; the first
-live sample is `N/A`. Thread count comes from `stat.num_threads`; when task
+consecutive tick snapshots divided by a monotonic elapsed interval. A fresh
+sampling session uses the explicitly labelled lifetime average until its first
+live rate is available; incompatible process identity changes keep the first
+post-change sample `N/A`. Thread count comes from `stat.num_threads`; when task
 enumeration fails, available fallback metadata is marked with validity flags
 and rendered as `N/A`; process-wide CPU is never presented as a synthetic
 per-thread value. ELF map identity compares raw pathnames first and then the
@@ -122,11 +124,11 @@ indistinguishable through these procfs fields.
 CPU columns use `CpuTracker`, a reusable per-ID tick sampler shared with the
 collector's sampling primitives. The picker scans immediately and then every
 5 seconds; `r` forces an immediate scan. Terminal resize only redraws and
-re-clips the current rows; it does not rescan process data. The first sample is
-explicitly `N/A`;
-later samples divide the tick delta by the monotonic elapsed interval and
-procfs clock ticks. Disappeared IDs are pruned. Filtering, sorting, and
-selection reconciliation are pure state operations covered without a terminal.
+re-clips the current rows; it does not rescan process data. The first sample
+uses a labelled lifetime average when `/proc/uptime` is available; later samples
+divide the tick delta by the monotonic elapsed interval and procfs clock ticks.
+Disappeared IDs are pruned. Filtering, sorting, and selection reconciliation
+are pure state operations covered without a terminal.
 
 ## I/O Stats
 

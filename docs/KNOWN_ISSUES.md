@@ -87,8 +87,9 @@ monotonic wall-clock elapsed time. One-shot output either takes two samples or
 explicitly labels the value as a lifetime average.
 
 **Implemented:** live CPU now uses process/thread tick deltas over a monotonic
-elapsed interval, with `N/A` for the first sample. One-shot CPU is explicitly
-labelled as a lifetime average.
+elapsed interval. Fresh sampling sessions show a labelled lifetime average until
+the first live rate is available; incompatible identity changes keep an invalid
+first sample. One-shot CPU is explicitly labelled as a lifetime average.
 
 ## PL-002 — IPv6 address decoding is wrong
 
@@ -801,9 +802,9 @@ first rate, or carry an explicit elapsed interval through to the renderer. Do
 not label a multi-second pause average as a normal refresh.
 
 **Verification:** pause for at least three sample intervals, resume, and assert
-the first CPU/rate value is either `N/A` or explicitly labels the longer
-interval; subsequent samples return to one-second rates. Also check sparkline
-validity around the transition.
+the first CPU value is a labelled lifetime average while network/I/O rates
+remain `N/A`; subsequent samples return to one-second rates. Also check
+sparkline validity around the transition.
 
 ## PL-028 — Unix listeners report `UNCONNECTED`
 

@@ -81,8 +81,8 @@ bars. No open High, Medium, or unaddressed Low issues remain.
       current-process preselection, manual fallback, cancellation back to
       the dashboard, typeahead draining, and sampler/history resets
 - [x] Interactive picker Phase 4: reusable per-process CPU sampling with
-      first-sample `N/A`, CPU sorting/rates, start-time identity handoff,
-      disappeared-process pruning, and a 2,000-process scan fixture
+      first-sample lifetime fallback, CPU sorting/rates, start-time identity
+      handoff, disappeared-process pruning, and a 2,000-process scan fixture
 - [x] Interactive picker Phase 5: README, technical/testing guides, and
       status document keys, non-TTY/permission behavior, and process-identity
       handling; stable/release/Rust 1.75, real-kernel, repeated PTY, Docker
