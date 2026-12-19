@@ -80,6 +80,41 @@ fn render_chooser(state: &ChooserState, width: usize, height: usize) -> (String,
     (header.join("\n"), body)
 }
 
+fn body_capacity(header_rows: usize, body_rows: usize, terminal_rows: usize) -> (usize, bool) {
+    if header_rows >= terminal_rows {
+        return (0, false);
+    }
+    let remaining = terminal_rows - header_rows;
+    if body_rows > remaining {
+        let capacity = remaining.saturating_sub(1);
+        (capacity, capacity > 0)
+    } else {
+        (remaining, false)
+    }
+}
+
+fn ensure_selected_visible(
+    selected: usize,
+    header_rows: usize,
+    body_rows: usize,
+    terminal_rows: usize,
+    scroll: &mut usize,
+    page_lines: &mut usize,
+) {
+    let (capacity, scrollable) = body_capacity(header_rows, body_rows, terminal_rows);
+    *page_lines = capacity.max(1);
+    if !scrollable {
+        *scroll = 0;
+        return;
+    }
+    *scroll = (*scroll).min(body_rows - capacity);
+    if selected < *scroll {
+        *scroll = selected;
+    } else if selected >= scroll.saturating_add(capacity) {
+        *scroll = selected + 1 - capacity;
+    }
+}
+
 fn handle_key(state: &mut ChooserState, key: KeyEvent) -> ChooserAction {
     if key.kind == KeyEventKind::Release {
         return ChooserAction::None;
@@ -121,12 +156,18 @@ fn handle_key(state: &mut ChooserState, key: KeyEvent) -> ChooserAction {
     }
 }
 
-fn draw_chooser(state: &ChooserState) {
+fn draw_chooser(state: &ChooserState, scroll: &mut usize, page_lines: &mut usize) {
     let (height, width) = tui::terminal_size().unwrap_or((24, 80));
     let (header, body) = render_chooser(state, width, height);
-    let mut scroll = 0;
-    let mut page_lines = 1;
-    tui::draw_fixed_frame(&header, &body, &mut scroll, &mut page_lines);
+    ensure_selected_visible(
+        state.selected,
+        header.lines().count(),
+        body.lines().count(),
+        height,
+        scroll,
+        page_lines,
+    );
+    tui::draw_fixed_frame(&header, &body, scroll, page_lines);
 }
 
 fn drain_pending_events() {
@@ -146,13 +187,15 @@ fn exit_chooser(outcome: ChooserOutcome) -> Result<ChooserOutcome> {
 
 pub(crate) fn run_chooser() -> Result<ChooserOutcome> {
     let mut state = ChooserState::new();
+    let mut scroll = 0;
+    let mut page_lines = 1;
     let mut dirty = true;
     loop {
         if crate::live::requested_termination_signal().is_some() {
             return exit_chooser(ChooserOutcome::Cancelled);
         }
         if dirty {
-            draw_chooser(&state);
+            draw_chooser(&state, &mut scroll, &mut page_lines);
             dirty = false;
         }
         match event::poll(Duration::from_millis(250)) {
@@ -211,6 +254,82 @@ mod tests {
         assert_eq!(crate::util::display_width(&fit_width("界界", 3)), 2);
         assert_eq!(fit_width("界界", 3), "界");
         assert_eq!(fit_width("e\u{301}x", 1), "e\u{301}");
+    }
+
+    #[test]
+    fn chooser_scroll_keeps_selected_option_visible_at_80x6() {
+        let mut state = ChooserState::new();
+        let (header, body) = render_chooser(&state, 80, 6);
+        let header_rows = header.lines().count();
+        let body_rows = body.lines().count();
+        assert_eq!(header_rows, 4);
+        assert_eq!(body_rows, OPTIONS.len());
+
+        let mut scroll = 0;
+        let mut page_lines = 1;
+        ensure_selected_visible(
+            state.selected,
+            header_rows,
+            body_rows,
+            6,
+            &mut scroll,
+            &mut page_lines,
+        );
+        assert_eq!((scroll, page_lines), (0, 1));
+
+        state.selected = 1;
+        ensure_selected_visible(
+            state.selected,
+            header_rows,
+            body_rows,
+            6,
+            &mut scroll,
+            &mut page_lines,
+        );
+        assert_eq!((scroll, page_lines), (1, 1));
+        assert!(state.selected >= scroll && state.selected < scroll + page_lines);
+
+        state.selected = 2;
+        ensure_selected_visible(
+            state.selected,
+            header_rows,
+            body_rows,
+            6,
+            &mut scroll,
+            &mut page_lines,
+        );
+        assert_eq!((scroll, page_lines), (2, 1));
+        assert!(state.selected >= scroll && state.selected < scroll + page_lines);
+
+        state.selected = 0;
+        ensure_selected_visible(
+            state.selected,
+            header_rows,
+            body_rows,
+            6,
+            &mut scroll,
+            &mut page_lines,
+        );
+        assert_eq!(scroll, 0);
+    }
+
+    #[test]
+    fn chooser_scroll_stays_zero_at_normal_height() {
+        let mut state = ChooserState::new();
+        state.selected = OPTIONS.len() - 1;
+        let (header, body) = render_chooser(&state, 80, 24);
+        let mut scroll = 0;
+        let mut page_lines = 1;
+        ensure_selected_visible(
+            state.selected,
+            header.lines().count(),
+            body.lines().count(),
+            24,
+            &mut scroll,
+            &mut page_lines,
+        );
+        assert_eq!(scroll, 0);
+        assert!(page_lines >= OPTIONS.len());
     }
 
     #[test]

@@ -34,7 +34,7 @@ pub fn terminal_safe(value: &str) -> String {
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
             '\u{1b}' => out.push_str("\\u{1b}"),
-            c if c.is_control() => {
+            c if c.is_control() || is_terminal_format_control(c) => {
                 use std::fmt::Write;
                 let _ = write!(out, "\\u{{{:x}}}", c as u32);
             }
@@ -42,6 +42,27 @@ pub fn terminal_safe(value: &str) -> String {
         }
     }
     out
+}
+
+fn is_terminal_format_control(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x00AD
+            | 0x061C
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x2064
+            | 0x2066..=0x206F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0000..=0xE007F
+    )
 }
 
 fn is_zero_width(ch: char) -> bool {
@@ -450,6 +471,19 @@ mod tests {
         assert_eq!(terminal_safe("\u{1b}[2J"), "\\u{1b}[2J");
         assert_eq!(terminal_safe("\u{7f}"), "\\u{7f}");
     }
+    #[test]
+    fn test_terminal_safe_escapes_bidi_format_and_tag_controls() {
+        let input =
+            "a\u{61c}\u{200b}\u{200e}\u{200f}\u{202a}\u{202e}\u{2066}\u{2069}\u{feff}\u{e0041}b";
+        let escaped = terminal_safe(input);
+        assert_eq!(
+            escaped,
+            "a\\u{61c}\\u{200b}\\u{200e}\\u{200f}\\u{202a}\\u{202e}\\u{2066}\\u{2069}\\u{feff}\\u{e0041}b"
+        );
+        assert!(!escaped.chars().any(is_terminal_format_control));
+        assert_eq!(terminal_safe("café e\u{301} 界"), "café e\u{301} 界");
+    }
+
     #[test]
     fn test_thread_states_preserve_linux_values() {
         for state in ['I', 'K', 'N', 'P', 'W'] {

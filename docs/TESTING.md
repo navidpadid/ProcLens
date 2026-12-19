@@ -9,7 +9,7 @@ make unit
 ```
 
 Tests pure helpers and procfs parsing with fake `/proc` fixtures via `PROCLENS_PROC_DIR`.
-Current suite inventory: 126 unit + 21 integration + 15 PTY tests, plus 14 Docker
+Current suite inventory: 132 unit + 21 integration + 16 PTY tests, plus 14 Docker
 E2E assertions.
 
 ## Manual Testing
@@ -94,7 +94,8 @@ behavior, and `status: unavailable` handling.
 
 - `util.rs` — CPU/scale ceilings, zero-based sparklines with explicit ceilings,
   saturating region visualization, exact bytes/percentages, formatting helpers,
-  and display-cell width/truncation for wide and combining Unicode
+  display-cell width/truncation for wide and combining Unicode, and
+  `terminal_safe` escaping of C0/C1, bidi/format, zero-width, and tag controls
 - `procfs.rs` — status/stat/io/maps parsing, strict truncation rejection,
   numeric process enumeration, process summaries with real-UID parsing,
   exec/identity validation, and `clk_tck` fallback normalization
@@ -111,18 +112,22 @@ behavior, and `status: unavailable` handling.
   family-scoped coverage reasons, split heap/stack aggregation, sampling
   resets, PID/exec-generation validation, and ELF cache lifecycle
 - `process_picker.rs` — filter/sort/selection reconciliation, start-time
-  identity, CPU refresh/pruning, numeric UID rendering and `N/A` fallback,
+  identity, CPU refresh/pruning, preservation of last-good rows/selection/scroll
+  across a failed scan, numeric UID rendering and `N/A` fallback,
   display-cell-safe narrow rendering, preselection retry after a failed initial
   scan, input handling, and a 2,000-process stress fixture
 - `chooser.rs` — startup chooser navigation, shortcuts, display-cell-safe narrow
-  rendering, and process-list/manual-PID/quit outcomes
-- `live.rs` — hotspot ordering, common-scale bars, full-history scale selection
+  rendering, small-height selection scrolling, and
+  process-list/manual-PID/quit outcomes
+- `live.rs` — hotspot ordering, common-scale bars, full-history scale selection,
+  event-kind/modifier-aware key classification, and escaped capture errors
 - `tests/integration.rs` — end-to-end output anchors via `assert_cmd`, including
   unavailable/unstable inventory, unknown-socket accounting, status-access
   errors, `KPRIO`/`NICE`, relative memory sizes, and rate reasons
 - `tests/pty_live.rs` — startup chooser navigation/process-list/manual-PID/cancel
   paths, picker navigation/filter/selection/manual fallback, 5-second automatic
-  list refresh, picker cancellation and `0` switching, terminal restore,
+  list refresh, chooser scrolling at 80×6, picker cancellation and `0`
+  switching, terminal restore,
   type-ahead/history behavior, scaled overview lanes with middle-dot gaps,
   synchronized bounded frames with resize and `PgUp`/`PgDn` viewport support,
   and `NO_COLOR=1`

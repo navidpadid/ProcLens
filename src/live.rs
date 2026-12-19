@@ -77,6 +77,32 @@ fn should_use_interactive(stdin_is_tty: bool, stdout_is_tty: bool) -> bool {
     stdin_is_tty && stdout_is_tty
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LiveKeyAction {
+    Ignore,
+    Cancel,
+    Command(KeyCode),
+}
+
+fn classify_live_key(key: KeyEvent) -> LiveKeyAction {
+    if key.kind == KeyEventKind::Release {
+        return LiveKeyAction::Ignore;
+    }
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
+    if alt {
+        return LiveKeyAction::Ignore;
+    }
+    if ctrl {
+        return if matches!(key.code, KeyCode::Char('c' | 'C')) {
+            LiveKeyAction::Cancel
+        } else {
+            LiveKeyAction::Ignore
+        };
+    }
+    LiveKeyAction::Command(key.code)
+}
+
 fn handoff_matches(expected_start: Option<u64>, actual_start: u64) -> bool {
     expected_start.map_or(true, |expected| expected == actual_start)
 }
@@ -226,6 +252,10 @@ fn print_live_footer(captured_at: &str) {
     );
 }
 
+fn capture_error_line(error: &str) -> String {
+    format!("capture error: {}", util::terminal_safe(error))
+}
+
 fn print_live_error(pid: &str, view: View, error: &str) {
     emitln!(
         "{}===============================================================",
@@ -238,7 +268,7 @@ fn print_live_error(pid: &str, view: View, error: &str) {
     );
     emitln!("PID: {pid}");
     emitln!("Current section: {}", view.name());
-    emitln!("capture error: {}", util::terminal_safe(error));
+    emitln!("{}", capture_error_line(error));
     emitln!("Commands: 1/2/3/4/5 switch view, 0 change PID, Ctrl+C exit");
 }
 
@@ -252,7 +282,7 @@ fn render_live_frame(
     let header = crate::frame::capture(|| print_live_header(snap, ring));
     let body = crate::frame::capture(|| {
         if let Some(error) = capture_error {
-            emitln!("capture error: {error}");
+            emitln!("{}", capture_error_line(error));
         }
         print_live_snapshot(snap, ring);
     });
@@ -1002,13 +1032,18 @@ pub fn run_live() -> Result<()> {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => return Err(error.into()),
             };
-            let key = match &event {
-                Event::Key(KeyEvent { code, .. }) => *code,
+            let key = match event {
+                Event::Key(key) => key,
                 Event::Resize(_, _) => {
                     dirty = true;
                     continue;
                 }
                 _ => continue,
+            };
+            let key = match classify_live_key(key) {
+                LiveKeyAction::Ignore => continue,
+                LiveKeyAction::Cancel => break,
+                LiveKeyAction::Command(code) => code,
             };
             dirty = true;
 
@@ -1120,7 +1155,6 @@ pub fn run_live() -> Result<()> {
                     dirty = true;
                 }
                 KeyCode::Esc | KeyCode::Char('q') => break,
-                KeyCode::Char('c') if key_modifiers_ctrl(&event) => break,
                 _ => {}
             }
         }
@@ -1133,10 +1167,6 @@ pub fn run_live() -> Result<()> {
         reraise_termination_signal(signal);
     }
     result
-}
-
-fn key_modifiers_ctrl(ev: &Event) -> bool {
-    matches!(ev, Event::Key(KeyEvent { modifiers, .. }) if modifiers.contains(KeyModifiers::CONTROL))
 }
 
 #[cfg(test)]
@@ -1259,6 +1289,63 @@ mod tests {
         assert!(!should_use_interactive(true, false));
         assert!(!should_use_interactive(false, true));
         assert!(should_use_interactive(true, true));
+    }
+
+    #[test]
+    fn capture_errors_are_escaped_in_live_frame_output() {
+        let error = "bad\u{1b}[31m \u{202e}override\u{2066}";
+        let captured = crate::frame::capture(|| emitln!("{}", capture_error_line(error)));
+        assert!(captured.contains("\\u{1b}"));
+        assert!(captured.contains("\\u{202e}"));
+        assert!(captured.contains("\\u{2066}"));
+        assert!(!captured.contains('\u{1b}'));
+        assert!(!captured.contains('\u{202e}'));
+        assert!(!captured.contains('\u{2066}'));
+    }
+
+    #[test]
+    fn live_key_classifier_ignores_release_and_modified_shortcuts() {
+        let key = |code, modifiers, kind| KeyEvent::new_with_kind(code, modifiers, kind);
+        assert_eq!(
+            classify_live_key(key(KeyCode::Char('1'), KeyModifiers::NONE, KeyEventKind::Press)),
+            LiveKeyAction::Command(KeyCode::Char('1'))
+        );
+        assert_eq!(
+            classify_live_key(key(KeyCode::Char('1'), KeyModifiers::NONE, KeyEventKind::Repeat)),
+            LiveKeyAction::Command(KeyCode::Char('1'))
+        );
+        assert_eq!(
+            classify_live_key(key(KeyCode::Char('1'), KeyModifiers::NONE, KeyEventKind::Release)),
+            LiveKeyAction::Ignore
+        );
+        assert_eq!(
+            classify_live_key(key(KeyCode::Char('1'), KeyModifiers::ALT, KeyEventKind::Press)),
+            LiveKeyAction::Ignore
+        );
+        assert_eq!(
+            classify_live_key(key(KeyCode::Char('1'), KeyModifiers::CONTROL, KeyEventKind::Press)),
+            LiveKeyAction::Ignore
+        );
+        assert_eq!(
+            classify_live_key(key(KeyCode::Char('c'), KeyModifiers::CONTROL, KeyEventKind::Press)),
+            LiveKeyAction::Cancel
+        );
+        assert_eq!(
+            classify_live_key(key(
+                KeyCode::Char('C'),
+                KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+                KeyEventKind::Press
+            )),
+            LiveKeyAction::Cancel
+        );
+        assert_eq!(
+            classify_live_key(key(
+                KeyCode::Char('c'),
+                KeyModifiers::CONTROL | KeyModifiers::ALT,
+                KeyEventKind::Press
+            )),
+            LiveKeyAction::Ignore
+        );
     }
 
     #[test]

@@ -608,11 +608,7 @@ fn refresh_processes(
             }
             None
         }
-        Err(error) => {
-            state.set_rows(Vec::new());
-            state.set_skipped_processes(0);
-            Some(error)
-        }
+        Err(error) => Some(error),
     }
 }
 
@@ -923,6 +919,65 @@ mod tests {
         assert!(state.rows().is_empty());
         assert!(tracker.is_empty());
         std::env::remove_var("PROCLENS_PROC_DIR");
+    }
+
+    #[test]
+    fn scan_failure_preserves_rows_selection_scroll_and_cpu() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("proc");
+        let write_process = |pid: u32| {
+            let process_dir = root.join(pid.to_string());
+            fs::create_dir_all(&process_dir).unwrap();
+            fs::write(
+                process_dir.join("stat"),
+                format!(
+                    "{pid} (p{pid}) S 1 123 123 0 -1 4194304 100 0 5 0 10 20 0 0 20 0 1 0 12345"
+                ),
+            )
+            .unwrap();
+            fs::write(
+                process_dir.join("status"),
+                "Name:\tp\nUid:\t1000\t1000\t1000\t1000\nVmRSS:\t1024 kB\n",
+            )
+            .unwrap();
+            fs::write(process_dir.join("cmdline"), format!("/bin/p{pid}\0")).unwrap();
+        };
+        write_process(123);
+        write_process(456);
+        std::env::set_var("PROCLENS_PROC_DIR", &root);
+
+        let mut state = PickerState::new();
+        let mut tracker = CpuTracker::default();
+        let mut first_refresh = true;
+        assert!(
+            refresh_processes(&mut state, None, &mut first_refresh, &mut tracker, 100).is_none()
+        );
+        state.set_page_rows(1);
+        state.move_selection(1);
+        assert_eq!(state.selected(), Some((456, 12345)));
+        assert_eq!(state.scroll(), 1);
+        state.set_skipped_processes(3);
+        let rows_before = state.rows().to_vec();
+
+        std::env::set_var("PROCLENS_PROC_DIR", dir.path().join("missing"));
+        assert!(
+            refresh_processes(&mut state, None, &mut first_refresh, &mut tracker, 100).is_some()
+        );
+        assert_eq!(state.rows(), rows_before.as_slice());
+        assert_eq!(state.selected(), Some((456, 12345)));
+        assert_eq!(state.scroll(), 1);
+        assert_eq!(state.skipped_processes(), 3);
+
+        fs::remove_dir_all(root.join("456")).unwrap();
+        std::env::set_var("PROCLENS_PROC_DIR", &root);
+        assert!(
+            refresh_processes(&mut state, None, &mut first_refresh, &mut tracker, 100).is_none()
+        );
+        std::env::remove_var("PROCLENS_PROC_DIR");
+        assert_eq!(state.rows().len(), 1);
+        assert_eq!(state.selected(), Some((123, 12345)));
+        assert_eq!(state.skipped_processes(), 0);
     }
 
     #[test]

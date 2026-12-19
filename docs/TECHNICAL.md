@@ -92,8 +92,10 @@ first shows a startup chooser. Its header reuses the welcome banner and
 release/version/GitHub information when the terminal is at least 79 columns by
 20 rows, and falls back to a compact version header on smaller terminals. Its
 default action opens the process picker; the other actions are direct PID entry
-and quit. Dashboard `0` switching opens the picker directly, while non-TTY
-no-argument use retains the manual PID prompt. Numeric `/proc` directories are
+and quit. The chooser keeps the selected option visible at short terminal
+heights by maintaining its own scroll offset and reserving the same status row
+as the shared frame renderer. Dashboard `0` switching opens the picker directly,
+while non-TTY no-argument use retains the manual PID prompt. Numeric `/proc` directories are
 enumerated through `PROCLENS_PROC_DIR`
 when set; each summary combines `stat`, `status`, and `cmdline`. The summary
 keeps the real UID from the first `Uid:` value as `Option<u32>`; missing or
@@ -106,7 +108,9 @@ Picker rows are keyed by `(pid, start_time_ticks)`. Selection follows that
 identity across refreshes, filtering, sorting, and PID reuse; disappearing rows
 choose the nearest surviving position. The handoff to the dashboard rechecks
 the start time, and `0` can return to the picker with the current identity
-preselected. Cancellation leaves the existing dashboard and history visible,
+preselected. A refresh failure keeps the last complete rows, CPU values,
+selection, and scroll position while displaying the error; the next successful
+scan resumes normal reconciliation. Cancellation leaves the existing dashboard and history visible,
 but dynamic sampling baselines are reset and an immediate capture establishes
 a fresh baseline; rates never average the time spent in the picker. Snapshot
 assembly also re-reads `stat`, `cmdline`, and `exe` identity after its component
@@ -225,8 +229,16 @@ whole screen, and is written in one operation. Frames larger than the terminal
 are clipped to a stable viewport with a `PgUp`/`PgDn` scrollable status line,
 so tall views never scroll the terminal during refresh. The picker uses the
 same terminal session and frame writer, with a fixed header/filter/help area
-and an independently scrollable process body. Non-TTY capture remains plain,
-one-shot output.
+and an independently scrollable process body. Live key dispatch uses complete
+key events: release events and Alt/Ctrl-modified shortcuts are ignored, except
+Ctrl+C cancellation, so released or modified shortcuts cannot trigger ordinary
+commands. Non-TTY capture remains plain, one-shot output.
+
+Process-controlled text and capture errors are escaped with `terminal_safe`
+before reaching either the live frame or the standalone error view. In addition
+to C0/C1 controls, the escaping covers Unicode bidi overrides/isolates,
+zero-width/BOM formatting, and tag characters while preserving printable
+Unicode.
 
 ## Limitations
 

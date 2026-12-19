@@ -597,6 +597,37 @@ fn picker_navigates_filters_and_opens_selected_process() {
 }
 
 #[test]
+fn startup_chooser_scrolls_selected_option_into_view_at_80x6() {
+    let proc = fake_proc(&[123]);
+    let mut child = spawn_pty(proc.path(), None);
+    child.set_winsize(6, 80);
+    let mut output = Vec::new();
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
+        contains(output, b"PROC LENS - CHOOSE TARGET")
+            && contains(output, b"> 1. Live process list")
+    }));
+
+    let second_start = output.len();
+    child.send(b"j");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
+        contains(&output[second_start..], b"> 2. Enter a PID")
+    }));
+
+    let third_start = output.len();
+    child.send(b"j");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
+        contains(&output[third_start..], b"> 3. Quit")
+    }));
+
+    child.send(b"q");
+    let status = child
+        .wait_with_output(&mut output, Duration::from_secs(5))
+        .expect("chooser did not exit after q");
+    assert!(libc::WIFEXITED(status), "child did not exit normally: {status}");
+    assert_eq!(libc::WEXITSTATUS(status), 0);
+}
+
+#[test]
 fn startup_chooser_navigates_and_opens_process_list() {
     let proc = fake_proc(&[123]);
     let mut child = spawn_pty(proc.path(), None);
