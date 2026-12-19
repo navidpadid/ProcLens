@@ -494,7 +494,7 @@ fn load_unix_proc_table(net_dir: &Path, errors: &mut Vec<NetworkTableError>) -> 
 #[cfg(target_os = "linux")]
 fn use_proc_unix_table() -> bool {
     matches!(
-        std::env::var("PROCLENS_PROC_DIR"),
+        std::env::var("PROCPRISM_PROC_DIR"),
         Ok(value) if !value.is_empty() && value != "/proc"
     )
 }
@@ -1036,9 +1036,9 @@ mod tests {
         );
         fs::create_dir_all(root.join("321/fd")).unwrap();
         std::os::unix::fs::symlink("socket:[5252]", root.join("321/fd/4")).unwrap();
-        std::env::set_var("PROCLENS_PROC_DIR", root.to_str().unwrap());
+        std::env::set_var("PROCPRISM_PROC_DIR", root.to_str().unwrap());
         let (_, brief) = collect("321");
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
 
         assert_eq!(brief.drops, 0);
         assert!(!brief.drops_complete);
@@ -1055,10 +1055,10 @@ mod tests {
              eth0\t00000000\t00000000\t0001\t0\t0\t100\t00000000\n\
              eth1\t0000A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\n",
         );
-        std::env::set_var("PROCLENS_PROC_DIR", root.to_str().unwrap());
+        std::env::set_var("PROCPRISM_PROC_DIR", root.to_str().unwrap());
         let lan = route_interface("321", "192.168.0.5".parse().unwrap());
         let external = route_interface("321", "198.51.100.1".parse().unwrap());
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
         assert_eq!(lan, Some("eth1".to_string()));
         assert_eq!(external, Some("eth0".to_string()));
     }
@@ -1086,11 +1086,11 @@ mod tests {
         std::os::unix::fs::symlink("socket:[4242]", root.join("321/fd/3")).unwrap();
         std::os::unix::fs::symlink("socket:[5252]", root.join("321/fd/4")).unwrap();
         std::os::unix::fs::symlink("socket:[6262]", root.join("321/fd/5")).unwrap();
-        std::env::set_var("PROCLENS_PROC_DIR", root.to_str().unwrap());
+        std::env::set_var("PROCPRISM_PROC_DIR", root.to_str().unwrap());
 
         let (sockets, brief) = collect("321");
 
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
         assert_eq!(brief.sockets_total, 3);
         assert_eq!(brief.socket_fds, 3);
         assert!(brief.inventory_complete);
@@ -1126,11 +1126,11 @@ mod tests {
         write_empty_net_tables(root);
         fs::create_dir_all(root.join("321/fd")).unwrap();
         std::os::unix::fs::symlink("socket:[9999]", root.join("321/fd/3")).unwrap();
-        std::env::set_var("PROCLENS_PROC_DIR", root.to_str().unwrap());
+        std::env::set_var("PROCPRISM_PROC_DIR", root.to_str().unwrap());
 
         let (sockets, brief) = collect("321");
 
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
         assert_eq!(sockets.len(), 1);
         assert_eq!(sockets[0].family, "UNKNOWN");
         assert_eq!(sockets[0].proto, "OTHER");
@@ -1153,7 +1153,7 @@ mod tests {
         let root = dir.path();
         write_empty_net_tables(root);
         fs::create_dir_all(root.join("321/fd")).unwrap();
-        std::env::set_var("PROCLENS_PROC_DIR", root.to_str().unwrap());
+        std::env::set_var("PROCPRISM_PROC_DIR", root.to_str().unwrap());
 
         let (_, brief) = collect_with_probe("321", |attempt| {
             if attempt == 0 {
@@ -1161,7 +1161,7 @@ mod tests {
             }
         });
 
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
         assert!(brief.inventory_stable);
         assert!(brief.inventory_complete);
         assert_eq!(brief.socket_fds, 1);
@@ -1175,7 +1175,7 @@ mod tests {
         let root = dir.path();
         write_empty_net_tables(root);
         fs::create_dir_all(root.join("321/fd")).unwrap();
-        std::env::set_var("PROCLENS_PROC_DIR", root.to_str().unwrap());
+        std::env::set_var("PROCPRISM_PROC_DIR", root.to_str().unwrap());
 
         let (_, brief) = collect_with_probe("321", |attempt| {
             let fd = 10 + attempt as u32;
@@ -1186,7 +1186,7 @@ mod tests {
             .unwrap();
         });
 
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
         assert!(!brief.inventory_stable);
         assert!(!brief.inventory_complete);
         assert!(!brief.tcp_counters_complete);
@@ -1214,11 +1214,11 @@ mod tests {
         fs::create_dir_all(root.join("321/fd")).unwrap();
         std::os::unix::fs::symlink("socket:[4242]", root.join("321/fd/3")).unwrap();
         std::os::unix::fs::symlink("socket:[5252]", root.join("321/fd/4")).unwrap();
-        std::env::set_var("PROCLENS_PROC_DIR", root.to_str().unwrap());
+        std::env::set_var("PROCPRISM_PROC_DIR", root.to_str().unwrap());
 
         let (_, brief) = collect("321");
 
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
         assert!(brief.tcp_ipv4_required);
         assert!(!brief.tcp_ipv6_required);
         assert!(brief.udp_ipv4_required);
@@ -1254,11 +1254,11 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let root = dir.path();
         write_empty_net_tables(root);
-        std::env::set_var("PROCLENS_PROC_DIR", root.to_str().unwrap());
+        std::env::set_var("PROCPRISM_PROC_DIR", root.to_str().unwrap());
 
         let (sockets, brief) = collect("321");
 
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
         assert!(sockets.is_empty());
         assert_eq!(brief.sockets_total, 0);
         assert_eq!(brief.socket_fds, 0);
@@ -1277,11 +1277,11 @@ mod tests {
         write_empty_net_tables(root);
         fs::create_dir_all(root.join("321")).unwrap();
         fs::write(root.join("321/fd"), "not a directory").unwrap();
-        std::env::set_var("PROCLENS_PROC_DIR", root.to_str().unwrap());
+        std::env::set_var("PROCPRISM_PROC_DIR", root.to_str().unwrap());
 
         let (_, brief) = collect("321");
 
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
         assert!(!brief.fd_scan_available);
         assert!(!brief.inventory_complete);
         assert!(matches!(brief.inventory_error, Some(NetworkReadError::Other(_))));
@@ -1300,11 +1300,11 @@ mod tests {
         fs::create_dir_all(root.join("321/fd")).unwrap();
         std::os::unix::fs::symlink("socket:[4242]", root.join("321/fd/3")).unwrap();
         std::os::unix::fs::symlink("socket:[4242]", root.join("321/fd/4")).unwrap();
-        std::env::set_var("PROCLENS_PROC_DIR", root.to_str().unwrap());
+        std::env::set_var("PROCPRISM_PROC_DIR", root.to_str().unwrap());
 
         let (sockets, brief) = collect("321");
 
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
         assert_eq!(sockets.len(), 2);
         assert_eq!(brief.sockets_total, 1);
         assert_eq!(brief.socket_fds, 2);
@@ -1335,11 +1335,11 @@ mod tests {
         );
         fs::create_dir_all(root.join("321/fd")).unwrap();
         std::os::unix::fs::symlink("socket:[4242]", root.join("321/fd/3")).unwrap();
-        std::env::set_var("PROCLENS_PROC_DIR", root.to_str().unwrap());
+        std::env::set_var("PROCPRISM_PROC_DIR", root.to_str().unwrap());
 
         let (_, brief) = collect("321");
 
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
         assert_eq!(brief.net_devices, vec![("eth0".to_string(), 1)]);
     }
 
@@ -1364,11 +1364,11 @@ mod tests {
         );
         fs::create_dir_all(root.join("321/fd")).unwrap();
         std::os::unix::fs::symlink("socket:[4242]", root.join("321/fd/3")).unwrap();
-        std::env::set_var("PROCLENS_PROC_DIR", root.to_str().unwrap());
+        std::env::set_var("PROCPRISM_PROC_DIR", root.to_str().unwrap());
 
         let (_, brief) = collect("321");
 
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
         assert_eq!(brief.net_devices, vec![("eth1".to_string(), 1)]);
     }
 
@@ -1387,11 +1387,11 @@ mod tests {
         fs::remove_file(root.join("321/net/tcp6")).unwrap();
         fs::create_dir_all(root.join("321/fd")).unwrap();
         std::os::unix::fs::symlink("socket:[9999]", root.join("321/fd/3")).unwrap();
-        std::env::set_var("PROCLENS_PROC_DIR", root.to_str().unwrap());
+        std::env::set_var("PROCPRISM_PROC_DIR", root.to_str().unwrap());
 
         let (_, brief) = collect("321");
 
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
         assert!(brief.tcp_ipv4_required);
         assert!(brief.tcp_ipv6_required);
         assert!(brief.udp_ipv4_required);
@@ -1418,11 +1418,11 @@ mod tests {
             b"0000000000000000: 00000002 00000000 00010000 0001 01 4242 /tmp/forged.sock\n",
         );
         fs::write(root.join("321/net/unix"), unix).unwrap();
-        std::env::set_var("PROCLENS_PROC_DIR", root.to_str().unwrap());
+        std::env::set_var("PROCPRISM_PROC_DIR", root.to_str().unwrap());
 
         let (index, errors) = load_table_index("321", &root.join("321/net"));
 
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
         assert!(!index.contains_key(&4242));
         assert!(index.contains_key(&6262));
         assert!(errors
@@ -1443,11 +1443,11 @@ mod tests {
              0000000000000000: 00000002 00000000 00000000 0001 01 6262 /tmp/first.sock\n\
              0000000000000000: 00000002 00000000 00010000 0001 01 6262 /tmp/second.sock\n",
         );
-        std::env::set_var("PROCLENS_PROC_DIR", root.to_str().unwrap());
+        std::env::set_var("PROCPRISM_PROC_DIR", root.to_str().unwrap());
 
         let (index, errors) = load_table_index("321", &root.join("321/net"));
 
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
         assert!(!index.contains_key(&6262));
         assert!(errors
             .contains(&NetworkTableError { table: "unix", error: NetworkReadError::InvalidData }));

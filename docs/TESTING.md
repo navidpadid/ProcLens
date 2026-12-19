@@ -6,7 +6,7 @@
 make test
 ```
 
-Tests pure helpers and procfs parsing with fake `/proc` fixtures via `PROCLENS_PROC_DIR`.
+Tests pure helpers and procfs parsing with fake `/proc` fixtures via `PROCPRISM_PROC_DIR`.
 Current suite inventory: 132 unit + 27 integration + 16 PTY tests, plus 14 Docker
 E2E assertions.
 
@@ -14,16 +14,16 @@ E2E assertions.
 
 ```bash
 # One-shot with current shell
-./target/release/proclens $$
+./target/release/procprism $$
 
 # Startup chooser -> process list/manual PID -> live dashboard
-./target/release/proclens
+./target/release/procprism
 
 # Chooser shortcuts: 1/p/l process list, 2/i/m PID, 3/q/Esc quit
 # Picker shortcuts: / filter, s sort, r refresh, m manual PID, Enter select
 
 # With fake proc for deterministic testing
-PROCLENS_PROC_DIR=/tmp/fake_proc ./target/release/proclens 123
+PROCPRISM_PROC_DIR=/tmp/fake_proc ./target/release/procprism 123
 ```
 
 ## E2E Tests (Docker)
@@ -37,7 +37,7 @@ multi-threaded helper, missing-PID errors, and help/version. If your network
 intercepts TLS, provide a CA bundle:
 
 ```bash
-PROCLENS_CA_BUNDLE=/path/to/ca-bundle.crt make e2e
+PROCPRISM_CA_BUNDLE=/path/to/ca-bundle.crt make e2e
 ```
 
 ## Multi-threaded Test
@@ -65,7 +65,7 @@ The process may have exited or you lack permission. Try `ps aux | grep <name>`.
 Reading other users' processes may require `sudo`:
 
 ```bash
-sudo ./target/release/proclens 1
+sudo ./target/release/procprism 1
 ```
 
 ### Missing I/O stats

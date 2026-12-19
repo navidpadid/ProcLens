@@ -506,21 +506,21 @@ mod tests {
     fn test_read_status() {
         let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
         let dir = setup_fake_proc(&[("123/status", "Name:\tfoo\nUid:\t1000\t1001\t1002\t1003\nVmRSS:\t  1024 kB\nVmSize:\t  2048 kB\nVmSwap:\t    64 kB\nRssAnon:\t   512 kB\nRssFile:\t   256 kB\nRssShmem:\t   128 kB\n")]);
-        std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
+        std::env::set_var("PROCPRISM_PROC_DIR", dir.path().to_str().unwrap());
         let s = read_status("123").unwrap();
         assert_eq!(s.uid, Some(1000));
         assert_eq!(s.vm_rss_kb, 1024);
         assert_eq!(s.vm_size_kb, 2048);
         assert_eq!(s.vm_swap_kb, 64);
         assert_eq!(s.rss_anon_kb, 512);
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
     }
 
     #[test]
     fn test_read_status_uid_is_optional_and_uses_real_uid() {
         let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
         let dir = setup_fake_proc(&[]);
-        std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
+        std::env::set_var("PROCPRISM_PROC_DIR", dir.path().to_str().unwrap());
         fs::create_dir_all(dir.path().join("123")).unwrap();
         let status_path = dir.path().join("123/status");
 
@@ -533,14 +533,14 @@ mod tests {
         fs::write(&status_path, "Uid:\tnot-a-uid\t1001\n").unwrap();
         assert_eq!(read_status("123").unwrap().uid, None);
 
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
     }
 
     #[test]
     fn test_read_stat() {
         let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
         let dir = setup_fake_proc(&[("123/stat", "123 (my proc) S 1 123 123 0 -1 4194304 100 0 5 0 10 20 0 0 20 0 1 0 12345 1000 100 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0")]);
-        std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
+        std::env::set_var("PROCPRISM_PROC_DIR", dir.path().to_str().unwrap());
         let s = read_stat("123").unwrap();
         assert_eq!(s.comm, "my proc");
         assert_eq!(s.state, 'S');
@@ -548,14 +548,14 @@ mod tests {
         assert_eq!(s.majflt, 5);
         assert_eq!(s.utime, 10);
         assert_eq!(s.stime, 20);
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
     }
 
     #[test]
     fn test_read_stat_accepts_non_utf8_comm_and_rejects_bad_boundaries() {
         let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
         let dir = setup_fake_proc(&[]);
-        std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
+        std::env::set_var("PROCPRISM_PROC_DIR", dir.path().to_str().unwrap());
         let mut stat = b"123 (".to_vec();
         stat.extend_from_slice(b"\xffbad");
         stat.extend_from_slice(b") S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20");
@@ -574,37 +574,37 @@ mod tests {
         assert!(read_stat("123").is_err());
         fs::write(dir.path().join("123/stat"), ")(").unwrap();
         assert!(read_stat("123").is_err());
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
     }
 
     #[test]
     fn test_read_io_available() {
         let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
         let dir = setup_fake_proc(&[("123/io", "rchar: 1000\nwchar: 2000\nsyscr: 10\nsyscw: 20\nread_bytes: 4096\nwrite_bytes: 8192\ncancelled_write_bytes: 0\n")]);
-        std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
+        std::env::set_var("PROCPRISM_PROC_DIR", dir.path().to_str().unwrap());
         let io = read_io("123");
         assert!(io.available);
         assert_eq!(io.rchar, 1000);
         assert_eq!(io.read_bytes, 4096);
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
     }
 
     #[test]
     fn test_read_io_unavailable() {
         let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
         let dir = TempDir::new().unwrap();
-        std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
+        std::env::set_var("PROCPRISM_PROC_DIR", dir.path().to_str().unwrap());
         let io = read_io("999");
         assert!(!io.available);
         assert_eq!(io.error, Some(IoReadError::NotFound));
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
     }
 
     #[test]
     fn test_read_io_unsupported_and_invalid() {
         let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
         let dir = setup_fake_proc(&[("123/io", "")]);
-        std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
+        std::env::set_var("PROCPRISM_PROC_DIR", dir.path().to_str().unwrap());
         let io = read_io("123");
         assert_eq!(io.error, Some(IoReadError::Unsupported));
         fs::write(dir.path().join("123/io"), "not an io file\n").unwrap();
@@ -614,18 +614,18 @@ mod tests {
         let io = read_io("123");
         assert!(!io.available);
         assert_eq!(io.error, Some(IoReadError::InvalidData));
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
     }
 
     #[test]
     fn test_read_cmdline_uses_utf8_lossy_decoding() {
         let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
         let dir = setup_fake_proc(&[("123/cmdline", "café ✓\0")]);
-        std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
+        std::env::set_var("PROCPRISM_PROC_DIR", dir.path().to_str().unwrap());
         assert_eq!(read_cmdline("123"), "café ✓");
         fs::write(dir.path().join("123/cmdline"), b"bad:\xff\0").unwrap();
         assert_eq!(read_cmdline("123"), "bad:\u{fffd}");
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
     }
 
     #[test]
@@ -638,9 +638,9 @@ mod tests {
             ("20", "not a directory"),
         ]);
         fs::create_dir(dir.path().join("99")).unwrap();
-        std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
+        std::env::set_var("PROCPRISM_PROC_DIR", dir.path().to_str().unwrap());
         assert_eq!(read_process_ids().unwrap(), vec![2, 10, 99]);
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
     }
 
     #[test]
@@ -653,7 +653,7 @@ mod tests {
             ("123/cmdline", "/usr/bin/foo\0--bar\0"),
             ("999/status", "VmRSS:\t  1 kB\n"),
         ]);
-        std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
+        std::env::set_var("PROCPRISM_PROC_DIR", dir.path().to_str().unwrap());
         let summary = read_process_summary(123).unwrap();
         assert_eq!(summary.pid, 123);
         assert_eq!(summary.uid, Some(1234));
@@ -665,7 +665,7 @@ mod tests {
         assert_eq!(summary.cpu_ticks, 30);
         assert!(read_process_summary(999).is_none());
         assert!(read_process_summary(404).is_none());
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
     }
 
     #[test]
@@ -677,12 +677,12 @@ mod tests {
             ("123/status", "Name:\tmy proc\nUid:\t1234\t1235\t1236\t1237\nVmRSS:\t  1024 kB\n"),
             ("123/cmdline", "/usr/bin/foo\0--bar\0"),
         ]);
-        std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
+        std::env::set_var("PROCPRISM_PROC_DIR", dir.path().to_str().unwrap());
         let replacement = stat.replace("12345", "54321");
         let summary = read_process_summary_with_probe(123, || {
             fs::write(dir.path().join("123/stat"), replacement).unwrap();
         });
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
         assert!(summary.is_none());
     }
 
@@ -690,21 +690,21 @@ mod tests {
     fn test_read_maps() {
         let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
         let dir = setup_fake_proc(&[("123/maps", "00400000-0040b000 r--p 00000000 00:00 0 /usr/bin/foo\n0040b000-00410000 r-xp 0000b000 00:00 0 /usr/bin/foo\n01a00000-01a21000 rw-p 00000000 00:00 0 [heap]\n7ffd12345000-7ffd12366000 rw-p 00000000 00:00 0 [stack]\n7ffd12345000-7ffd12366000 rw-p 00000000 00:00 0 /tmp/trailing\r\n")]);
-        std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
+        std::env::set_var("PROCPRISM_PROC_DIR", dir.path().to_str().unwrap());
         let maps = read_maps("123").unwrap();
         assert_eq!(maps.len(), 5);
         assert_eq!(maps[0].pathname, "/usr/bin/foo");
         assert_eq!(maps[2].pathname, "[heap]");
         assert_eq!(maps[3].pathname, "[stack]");
         assert_eq!(maps[4].pathname, "/tmp/trailing\r");
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
     }
 
     #[test]
     fn test_stat_rejects_truncated_and_invalid_required_fields() {
         let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
         let dir = setup_fake_proc(&[]);
-        std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
+        std::env::set_var("PROCPRISM_PROC_DIR", dir.path().to_str().unwrap());
         fs::create_dir_all(dir.path().join("123/task/123")).unwrap();
         let valid = "S 1 123 123 0 -1 4194304 100 0 5 0 10 20 0 0 20 0 1 0 12345 1000 100";
         let fields: Vec<&str> = valid.split_whitespace().collect();
@@ -723,7 +723,7 @@ mod tests {
         fs::write(dir.path().join("123/stat"), format!("123 (my proc) {}", fields.join(" ")))
             .unwrap();
         assert_eq!(read_stat("123").unwrap().starttime, 12345);
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
     }
 
     #[test]
@@ -734,7 +734,7 @@ mod tests {
             "rchar: 1
 ",
         )]);
-        std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
+        std::env::set_var("PROCPRISM_PROC_DIR", dir.path().to_str().unwrap());
         let io = read_io("123");
         assert!(!io.available);
         assert_eq!(io.error, Some(IoReadError::InvalidData));
@@ -753,14 +753,14 @@ write_bytes: 6
         let io = read_io("123");
         assert!(!io.available);
         assert_eq!(io.error, Some(IoReadError::InvalidData));
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
     }
 
     #[test]
     fn test_read_uptime_propagates_missing_and_invalid_values() {
         let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
         let dir = setup_fake_proc(&[]);
-        std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
+        std::env::set_var("PROCPRISM_PROC_DIR", dir.path().to_str().unwrap());
         assert_eq!(read_uptime_secs(), None);
         fs::write(
             dir.path().join("uptime"),
@@ -783,7 +783,7 @@ write_bytes: 6
         )
         .unwrap();
         assert_eq!(read_uptime_secs(), None);
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
     }
 
     #[test]
@@ -800,7 +800,7 @@ write_bytes: 6
         fs::write(&old_exe, b"old").unwrap();
         fs::write(&new_exe, b"new image").unwrap();
         std::os::unix::fs::symlink(&old_exe, dir.path().join("123/exe")).unwrap();
-        std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
+        std::env::set_var("PROCPRISM_PROC_DIR", dir.path().to_str().unwrap());
 
         let summary = read_process_summary_with_probe(123, || {
             fs::remove_file(dir.path().join("123/exe")).unwrap();
@@ -808,7 +808,7 @@ write_bytes: 6
             fs::write(dir.path().join("123/cmdline"), "/usr/bin/new\0").unwrap();
         });
 
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
         assert!(summary.is_none());
     }
 }

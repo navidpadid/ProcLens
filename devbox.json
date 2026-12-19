@@ -9,7 +9,7 @@
     "init_hook": [
       "export PATH=\"$HOME/.cargo/bin:$PATH\"",
       "rustup default stable 2>/dev/null || true",
-      "echo \"ProcLens dev environment ready\"",
+      "echo \"ProcPrism dev environment ready\"",
       "echo \"  make build  # build\"",
       "echo \"  make test   # test\"",
       "echo \"  make check  # format + lint + tests\""

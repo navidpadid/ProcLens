@@ -59,5 +59,5 @@ make e2e
 Builds a Linux image and runs 14 assertions. Behind a TLS-intercepting proxy:
 
 ```bash
-PROCLENS_CA_BUNDLE=/path/to/ca-bundle.crt make e2e
+PROCPRISM_CA_BUNDLE=/path/to/ca-bundle.crt make e2e
 ```

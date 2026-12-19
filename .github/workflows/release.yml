@@ -178,12 +178,12 @@ jobs:
       - name: Build Rust binary
         env:
           TARGET_ARCH: ${{ matrix.arch }}
-          PROCLENS_VERSION: ${{ needs.prepare_release.outputs.release_tag }}
+          PROCPRISM_VERSION: ${{ needs.prepare_release.outputs.release_tag }}
         run: |
           make build
           mkdir -p out/${{ matrix.arch }}
-          cp target/release/proclens out/${{ matrix.arch }}/proclens
-          chmod +x out/${{ matrix.arch }}/proclens
+          cp target/release/procprism out/${{ matrix.arch }}/procprism
+          chmod +x out/${{ matrix.arch }}/procprism
 
       - name: Upload architecture binaries
         uses: actions/upload-artifact@v4

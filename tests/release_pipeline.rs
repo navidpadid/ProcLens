@@ -37,10 +37,10 @@ fn release_tag_creation_fails_when_local_tag_exists() {
     let repo = TempDir::new().unwrap();
     run(Command::new("git").arg("init").arg("--quiet").current_dir(repo.path()));
     run(Command::new("git")
-        .args(["config", "user.name", "ProcLens Tests"])
+        .args(["config", "user.name", "ProcPrism Tests"])
         .current_dir(repo.path()));
     run(Command::new("git")
-        .args(["config", "user.email", "proclens@example.invalid"])
+        .args(["config", "user.email", "procprism@example.invalid"])
         .current_dir(repo.path()));
     fs::write(repo.path().join("tracked"), "content\n").unwrap();
     run(Command::new("git").args(["add", "tracked"]).current_dir(repo.path()));
@@ -69,7 +69,7 @@ fn release_bundle_has_verified_archive_and_installer_validation() {
     for arch in ["amd64", "arm64"] {
         let binary_dir = root.join(format!("dist/artifacts/binaries-{arch}"));
         fs::create_dir_all(&binary_dir).unwrap();
-        write_executable(&binary_dir.join("proclens"), "#!/bin/sh\necho 'proclens 1.2.3'\n");
+        write_executable(&binary_dir.join("procprism"), "#!/bin/sh\necho 'procprism 1.2.3'\n");
     }
     fs::copy(repo_root().join("LICENSE"), root.join("LICENSE")).unwrap();
     let github_output = root.join("github-output");
@@ -114,10 +114,10 @@ fn release_bundle_has_verified_archive_and_installer_validation() {
     let extract = root.join("extract");
     fs::create_dir(&extract).unwrap();
     run(Command::new("tar").arg("-xzf").arg(&archive).arg("-C").arg(&extract));
-    let package_dir = extract.join("proclens-v1.2.3-linux");
+    let package_dir = extract.join("procprism-v1.2.3-linux");
     for entry in [
-        "amd64/proclens",
-        "arm64/proclens",
+        "amd64/procprism",
+        "arm64/procprism",
         "install.sh",
         "uninstall.sh",
         "README-QUICKSTART.md",
@@ -149,9 +149,9 @@ fn e2e_uses_explicit_ca_bundle_build_branches() {
     let script = fs::read_to_string(repo_root().join("tests/e2e.sh")).unwrap();
     assert!(!script.contains("BUILD_ARGS"));
     assert!(script.contains(
-        "docker build --build-arg CA_CERT=.ca-bundle.crt -f Dockerfile.e2e -t proclens-e2e ."
+        "docker build --build-arg CA_CERT=.ca-bundle.crt -f Dockerfile.e2e -t procprism-e2e ."
     ));
-    assert!(script.contains("docker build -f Dockerfile.e2e -t proclens-e2e ."));
+    assert!(script.contains("docker build -f Dockerfile.e2e -t procprism-e2e ."));
     run(Command::new("bash").arg("-n").arg(repo_root().join("tests/e2e.sh")));
 }
 

@@ -110,7 +110,7 @@ mod imp {
     pub fn available_for(pid: &str) -> bool {
         use std::os::unix::fs::MetadataExt;
 
-        match std::env::var("PROCLENS_PROC_DIR") {
+        match std::env::var("PROCPRISM_PROC_DIR") {
             Ok(value) if !value.is_empty() && value != "/proc" => return false,
             _ => {}
         }

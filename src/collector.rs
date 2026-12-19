@@ -1281,12 +1281,12 @@ mod tests {
              7ffe00000000-7ffe00002000 rw-p 00000000 00:00 0 [stack]\n",
         )
         .unwrap();
-        std::env::set_var("PROCLENS_PROC_DIR", dir.path());
+        std::env::set_var("PROCPRISM_PROC_DIR", dir.path());
 
         let mut sampler = Sampler::new();
         let snapshot = capture_snapshot_with_sampler("123", View::Overview, &mut sampler).unwrap();
 
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
         assert_eq!(snapshot.memory_layout.heap_start, 0x0100_0000);
         assert_eq!(snapshot.memory_layout.heap_end, 0x0180_2000);
         assert_eq!(snapshot.memory_layout.stack_start, 0x7ffe_0000_2000);
@@ -1316,13 +1316,13 @@ mod tests {
         let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
         let dir = TempDir::new().unwrap();
         write_capture_proc(&dir, 100);
-        std::env::set_var("PROCLENS_PROC_DIR", dir.path());
+        std::env::set_var("PROCPRISM_PROC_DIR", dir.path());
         let replacement = "123 (my proc) S 1 123 123 0 -1 4194304 100 0 5 0 10 20 0 0 20 0 1 0 200 1000 100 0 0 0\n".to_string();
         let root = dir.path().to_path_buf();
         let result = capture_snapshot_inner_with_probe("123", View::Overview, None, || {
             fs::write(root.join("123/stat"), replacement).unwrap()
         });
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
         let error = format!("{:#}", result.unwrap_err());
         assert!(error.contains("identity changed"), "unexpected error: {error}");
     }
@@ -1392,7 +1392,7 @@ mod tests {
         let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
         let dir = TempDir::new().unwrap();
         write_capture_proc(&dir, 100);
-        std::env::set_var("PROCLENS_PROC_DIR", dir.path());
+        std::env::set_var("PROCPRISM_PROC_DIR", dir.path());
 
         let mut sampler = Sampler::new();
         let first = capture_snapshot_with_sampler("123", View::Overview, &mut sampler).unwrap();
@@ -1420,7 +1420,7 @@ mod tests {
         assert!(fourth.basic.cpu_valid);
         assert!(!fourth.basic.cpu_lifetime_average);
         assert!(fourth.io_stats.rates_valid);
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
     }
 
     #[test]
@@ -1454,14 +1454,14 @@ mod tests {
         fs::write(&old_exe, b"old image").unwrap();
         fs::write(&new_exe, b"new image with a different size").unwrap();
         std::os::unix::fs::symlink(&old_exe, root.join("123/exe")).unwrap();
-        std::env::set_var("PROCLENS_PROC_DIR", &root);
+        std::env::set_var("PROCPRISM_PROC_DIR", &root);
 
         let result = capture_snapshot_inner_with_probe("123", View::Overview, None, || {
             fs::remove_file(root.join("123/exe")).unwrap();
             std::os::unix::fs::symlink(&new_exe, root.join("123/exe")).unwrap();
         });
 
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
         let error = format!("{:#}", result.unwrap_err());
         assert!(error.contains("exec detected"), "unexpected error: {error}");
     }
@@ -1473,13 +1473,13 @@ mod tests {
         write_capture_proc(&dir, 100);
         let root = dir.path().to_path_buf();
         fs::write(root.join("123/cmdline"), "old-command\0").unwrap();
-        std::env::set_var("PROCLENS_PROC_DIR", &root);
+        std::env::set_var("PROCPRISM_PROC_DIR", &root);
 
         let result = capture_snapshot_inner_with_probe("123", View::Overview, None, || {
             fs::write(root.join("123/cmdline"), "new-command\0").unwrap();
         });
 
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
         let error = format!("{:#}", result.unwrap_err());
         assert!(error.contains("command line changed"), "unexpected error: {error}");
     }

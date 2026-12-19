@@ -451,7 +451,7 @@ fn render_picker(
     scan_error: Option<&str>,
 ) -> (String, String) {
     let width = width.max(1);
-    let title = fit_width("PROC LENS - SELECT PROCESS", width);
+    let title = fit_width("PROC PRISM - SELECT PROCESS", width);
     let mut header = vec![format!("{}{}{}", color_code(C_GREEN), title, color_code(C_RESET))];
     let filter = util::terminal_safe(state.filter());
     let filter = if editing_filter { format!("{filter}_") } else { filter };
@@ -931,7 +931,7 @@ mod tests {
         write_stat(10);
         fs::write(root.join("123/status"), "Name:\tmy proc\nVmRSS:\t1024 kB\n").unwrap();
         fs::write(root.join("123/cmdline"), "/usr/bin/foo\0").unwrap();
-        std::env::set_var("PROCLENS_PROC_DIR", root);
+        std::env::set_var("PROCPRISM_PROC_DIR", root);
 
         let mut state = PickerState::new();
         let mut tracker = CpuTracker::default();
@@ -986,7 +986,7 @@ mod tests {
         );
         assert!(state.rows().is_empty());
         assert!(tracker.is_empty());
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
     }
 
     #[test]
@@ -1013,7 +1013,7 @@ mod tests {
         };
         write_process(123);
         write_process(456);
-        std::env::set_var("PROCLENS_PROC_DIR", &root);
+        std::env::set_var("PROCPRISM_PROC_DIR", &root);
 
         let mut state = PickerState::new();
         let mut tracker = CpuTracker::default();
@@ -1028,7 +1028,7 @@ mod tests {
         state.set_skipped_processes(3);
         let rows_before = state.rows().to_vec();
 
-        std::env::set_var("PROCLENS_PROC_DIR", dir.path().join("missing"));
+        std::env::set_var("PROCPRISM_PROC_DIR", dir.path().join("missing"));
         assert!(
             refresh_processes(&mut state, None, &mut first_refresh, &mut tracker, 100).is_some()
         );
@@ -1038,11 +1038,11 @@ mod tests {
         assert_eq!(state.skipped_processes(), 3);
 
         fs::remove_dir_all(root.join("456")).unwrap();
-        std::env::set_var("PROCLENS_PROC_DIR", &root);
+        std::env::set_var("PROCPRISM_PROC_DIR", &root);
         assert!(
             refresh_processes(&mut state, None, &mut first_refresh, &mut tracker, 100).is_none()
         );
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
         assert_eq!(state.rows().len(), 1);
         assert_eq!(state.selected(), Some((123, 12345)));
         assert_eq!(state.skipped_processes(), 0);
@@ -1063,7 +1063,7 @@ mod tests {
             .unwrap();
             fs::write(process_dir.join("status"), "Name:\tp\nVmRSS:\t1 kB\n").unwrap();
         }
-        std::env::set_var("PROCLENS_PROC_DIR", root);
+        std::env::set_var("PROCPRISM_PROC_DIR", root);
 
         let mut state = PickerState::new();
         let mut tracker = CpuTracker::default();
@@ -1074,7 +1074,7 @@ mod tests {
         assert_eq!(state.rows().len(), 2000);
         assert_eq!(state.filtered().len(), 2000);
         assert_eq!(state.selected(), Some((1, 12345)));
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
     }
 
     #[test]
@@ -1082,7 +1082,7 @@ mod tests {
         let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
         let dir = TempDir::new().unwrap();
         let missing = dir.path().join("missing");
-        std::env::set_var("PROCLENS_PROC_DIR", &missing);
+        std::env::set_var("PROCPRISM_PROC_DIR", &missing);
         let mut state = PickerState::new();
         let mut tracker = CpuTracker::default();
         let mut first_refresh = true;
@@ -1110,7 +1110,7 @@ mod tests {
         )
         .unwrap();
         fs::write(root.join("123/cmdline"), "/usr/bin/foo\0").unwrap();
-        std::env::set_var("PROCLENS_PROC_DIR", &root);
+        std::env::set_var("PROCPRISM_PROC_DIR", &root);
 
         assert!(refresh_processes(
             &mut state,
@@ -1120,7 +1120,7 @@ mod tests {
             100
         )
         .is_none());
-        std::env::remove_var("PROCLENS_PROC_DIR");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
         assert!(!first_refresh);
         assert_eq!(state.selected(), Some(identity));
     }

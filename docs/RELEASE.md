@@ -1,6 +1,6 @@
 # Release Process
 
-This document describes how to create new releases of the ProcLens project.
+This document describes how to create new releases of the ProcPrism project.
 
 ## Overview
 
@@ -58,14 +58,14 @@ You can manually trigger a release from the GitHub Actions tab:
 	- For PR releases, notes include a `Changelog` section with PR title/body
 	- Notes include version/type metadata
 	- Notes include a `Binary package includes` section summarizing packaged contents and quick-start commands
-4. **Binary Builds**: Builds `proclens` binary for both `amd64` and `arm64` from the verified source SHA
-5. **Packaging**: Produces a bundled archive named `proclens-vX.Y.Z-linux.tar.gz` containing `amd64/proclens`, `arm64/proclens`, `install.sh`, `uninstall.sh`, `README-QUICKSTART.md`, and `LICENSE`, plus a `.sha256` checksum file. The package script verifies required archive entries, checksum, native binary `--version`, and installer argument handling before publication.
+4. **Binary Builds**: Builds `procprism` binary for both `amd64` and `arm64` from the verified source SHA
+5. **Packaging**: Produces a bundled archive named `procprism-vX.Y.Z-linux.tar.gz` containing `amd64/procprism`, `arm64/procprism`, `install.sh`, `uninstall.sh`, `README-QUICKSTART.md`, and `LICENSE`, plus a `.sha256` checksum file. The package script verifies required archive entries, checksum, native binary `--version`, and installer argument handling before publication.
 6. **Release Guard**: An existing GitHub release fails the workflow. Assets are never overwritten.
 7. **Git Tag Creation**: Creates and pushes an annotated git tag (e.g., `v1.4.0`) only when that tag does not exist locally or on `origin`
 8. **GitHub Release**: Creates a new release on GitHub using the generated release notes and uploads the archive + checksum
 
 Build-time version normalization removes one leading `v` from
-`PROCLENS_VERSION`, so release tags remain `vX.Y.Z` while binaries report the
+`PROCPRISM_VERSION`, so release tags remain `vX.Y.Z` while binaries report the
 semantic version `X.Y.Z`.
 
 > Note: The workflow does **not** update `README.md` and does **not** create a version commit.
@@ -200,7 +200,7 @@ git push origin v1.4.0
 make clean && make build
 
 # To reproduce packaging, place both architecture binaries at
-# dist/artifacts/binaries-amd64/proclens and dist/artifacts/binaries-arm64/proclens,
+# dist/artifacts/binaries-amd64/procprism and dist/artifacts/binaries-arm64/procprism,
 # then run:
 RELEASE_TAG=v1.4.0 RELEASE_VERSION=1.4.0 GITHUB_OUTPUT="$(mktemp)" \
   .github/scripts/release/create-bundle-package.sh

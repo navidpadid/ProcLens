@@ -1,33 +1,33 @@
-# ProcLens Makefile — Rust userspace
+# ProcPrism Makefile — Rust userspace
 
 CARGO ?= cargo
 BUILD_DIR := build
-PROCLENS_VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
+PROCPRISM_VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
 
 .PHONY: clean build install uninstall run test help e2e check format \
         format-check lint audit bench test-release test-msrv test-integration \
         test-pty build-multithread run-multithread
 
 build:
-	@echo "Building proclens (Rust)..."
+	@echo "Building procprism (Rust)..."
 	@mkdir -p $(BUILD_DIR)
-	PROCLENS_VERSION=$(PROCLENS_VERSION) $(CARGO) build --release
-	@cp target/release/proclens $(BUILD_DIR)/proclens
-	@echo "Build complete: $(BUILD_DIR)/proclens"
+	PROCPRISM_VERSION=$(PROCPRISM_VERSION) $(CARGO) build --release
+	@cp target/release/procprism $(BUILD_DIR)/procprism
+	@echo "Build complete: $(BUILD_DIR)/procprism"
 
 install: build
-	@echo "Installing proclens to /usr/local/bin (requires sudo)..."
-	sudo install -m 755 $(BUILD_DIR)/proclens /usr/local/bin/proclens
+	@echo "Installing procprism to /usr/local/bin (requires sudo)..."
+	sudo install -m 755 $(BUILD_DIR)/procprism /usr/local/bin/procprism
 	@echo "Installed."
 
 uninstall:
-	@echo "Removing proclens..."
-	sudo rm -f /usr/local/bin/proclens
+	@echo "Removing procprism..."
+	sudo rm -f /usr/local/bin/procprism
 	@echo "Uninstalled."
 
 run: build
-	@echo "Running proclens (one-shot, current shell PID $$$$)..."
-	$(BUILD_DIR)/proclens $$$$
+	@echo "Running procprism (one-shot, current shell PID $$$$)..."
+	$(BUILD_DIR)/procprism $$$$
 
 test:
 	@echo "Running Rust tests..."
@@ -56,7 +56,7 @@ e2e:
 build-multithread:
 	@echo "Building multi-threaded test program (Rust)..."
 	@mkdir -p $(BUILD_DIR)
-	PROCLENS_VERSION=$(PROCLENS_VERSION) $(CARGO) build --release --bin test_multithread
+	PROCPRISM_VERSION=$(PROCPRISM_VERSION) $(CARGO) build --release --bin test_multithread
 	@cp target/release/test_multithread $(BUILD_DIR)/test_multithread
 	@echo "Built $(BUILD_DIR)/test_multithread"
 
@@ -68,7 +68,7 @@ run-multithread: build build-multithread
 	echo "Started test_multithread (PID: $$TEST_PID)"; \
 	sleep 1; \
 	status=0; \
-	$(BUILD_DIR)/proclens $$TEST_PID || status=$$?; \
+	$(BUILD_DIR)/procprism $$TEST_PID || status=$$?; \
 	wait $$TEST_PID; \
 	if [ $$status -ne 0 ]; then exit $$status; fi; \
 	echo "Multi-threaded test completed."
@@ -102,7 +102,7 @@ bench:
 	$(CARGO) bench --bench snapshot
 
 help:
-	@echo "ProcLens - Build Targets (Rust):"
+	@echo "ProcPrism - Build Targets (Rust):"
 	@echo ""
 	@echo "Build Targets:"
 	@echo "  make build             - Build Rust binary (default)"

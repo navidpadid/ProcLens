@@ -1,10 +1,10 @@
 use clap::Parser;
-use proclens::{collector, config, live, render, util};
+use procprism::{collector, config, live, render, util};
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "proclens",
-    version = env!("PROCLENS_VERSION"),
+    name = "procprism",
+    version = env!("PROCPRISM_VERSION"),
     about = "Pure userspace process inspector"
 )]
 struct Args {

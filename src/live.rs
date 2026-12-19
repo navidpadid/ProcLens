@@ -192,7 +192,7 @@ pub fn format_current_time() -> String {
 fn print_live_header(snap: &Snapshot, ring: &RingBuffer) {
     if tui::terminal_rows().is_some_and(|rows| rows <= 14) {
         emitln!(
-            "{}PROC LENS - LIVE VIEW (refresh: 1s){}",
+            "{}PROC PRISM - LIVE VIEW (refresh: 1s){}",
             color_code(C_GREEN),
             color_code(C_RESET)
         );
@@ -216,7 +216,7 @@ fn print_live_header(snap: &Snapshot, ring: &RingBuffer) {
         "{}===============================================================",
         color_code(C_GREEN)
     );
-    emitln!("PROC LENS - LIVE VIEW (refresh: 1s)");
+    emitln!("PROC PRISM - LIVE VIEW (refresh: 1s)");
     emitln!("Snapshot start: {}", snap.captured_at);
     emitln!(
         "==============================================================={}",
@@ -261,7 +261,7 @@ fn print_live_error(pid: &str, view: View, error: &str) {
         "{}===============================================================",
         color_code(C_GREEN)
     );
-    emitln!("PROC LENS - LIVE VIEW (refresh: 1s)");
+    emitln!("PROC PRISM - LIVE VIEW (refresh: 1s)");
     emitln!(
         "==============================================================={}",
         color_code(C_RESET)

@@ -1,10 +1,10 @@
-# ProcLens Agent and Contributor Guide
+# ProcPrism Agent and Contributor Guide
 
 ## Project Snapshot
 
-ProcLens is a pure userspace Rust CLI that inspects running processes through
-Linux procfs. It supports one-shot reports (`proclens <PID>`) and an interactive
-live dashboard (`proclens`). It reports memory pressure/layout, network and
+ProcPrism is a pure userspace Rust CLI that inspects running processes through
+Linux procfs. It supports one-shot reports (`procprism <PID>`) and an interactive
+live dashboard (`procprism`). It reports memory pressure/layout, network and
 socket statistics, I/O, ELF regions, and thread information. There is no kernel
 module and no requirement for kernel headers, QEMU, or privileged containers.
 
@@ -66,7 +66,7 @@ make bench
 - Add or update tests when changing helpers, parsers, output formats, or procfs
   behavior. Unit tests live beside their modules; integration, PTY, and
   release-pipeline tests live under `tests/`.
-- Use `PROCLENS_PROC_DIR` for deterministic fake-procfs tests.
+- Use `PROCPRISM_PROC_DIR` for deterministic fake-procfs tests.
 - Cover edge cases, invalid data, and division-by-zero behavior.
 - Preserve exact output strings where tests assert formatting contracts.
 - Run formatting, clippy, and relevant tests after code changes; use repeated

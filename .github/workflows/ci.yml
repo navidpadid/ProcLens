@@ -26,17 +26,17 @@ jobs:
 
     - name: Verify build artifacts
       run: |
-        ls -la target/release/proclens
-        file target/release/proclens
-        ./target/release/proclens --version
+        ls -la target/release/procprism
+        file target/release/procprism
+        ./target/release/procprism --version
         echo "Build artifacts verified successfully!"
 
     - name: Upload build artifacts
       uses: actions/upload-artifact@v4
       if: always()
       with:
-        name: proclens-binary
-        path: target/release/proclens
+        name: procprism-binary
+        path: target/release/procprism
         retention-days: 30
 
   static-analysis:

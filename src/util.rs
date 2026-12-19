@@ -1,4 +1,4 @@
-// Pure helpers ported from proclens_module.h
+// Pure helpers for ProcPrism
 
 pub fn compute_usage_permyriad(total_ns: u64, delta_ns: u64) -> u64 {
     if delta_ns == 0 {

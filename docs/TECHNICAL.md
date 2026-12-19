@@ -2,7 +2,7 @@
 
 ## Architecture
 
-ProcLens is a pure userspace Rust application. It reads directly from standard Linux interfaces:
+ProcPrism is a pure userspace Rust application. It reads directly from standard Linux interfaces:
 
 - `/proc/<pid>/status` — RSS, VSZ, swap, OOM score
 - `/proc/<pid>/stat` — CPU times, faults, thread count
@@ -89,7 +89,7 @@ instead of casting `-1` to a large unsigned value.
 
 ## Interactive Process Picker
 
-With no PID argument and both stdin/stdout attached to a terminal, ProcLens
+With no PID argument and both stdin/stdout attached to a terminal, ProcPrism
 first shows a startup chooser. Its header reuses the welcome banner and
 release/version/GitHub information when the terminal is at least 79 columns by
 20 rows, and falls back to a compact version header on smaller terminals. Its
@@ -98,7 +98,7 @@ and quit. The chooser keeps the selected option visible at short terminal
 heights by maintaining its own scroll offset and reserving the same status row
 as the shared frame renderer. Dashboard `0` switching opens the picker directly,
 while non-TTY no-argument use retains the manual PID prompt. Numeric `/proc` directories are
-enumerated through `PROCLENS_PROC_DIR`
+enumerated through `PROCPRISM_PROC_DIR`
 when set; each summary combines `stat`, `status`, and `cmdline`. The summary
 keeps the real UID from the first `Uid:` value as `Option<u32>`; missing or
 malformed values render as `N/A` and usernames are not resolved. The UID column
@@ -178,7 +178,7 @@ from `NETLINK_SOCK_DIAG` in the target network namespace, whose length-delimited
 names prevent pathname newlines from forging records; if that trusted dump is
 unavailable, Unix coverage is incomplete rather than falling back to the
 forgeable procfs text. The synthetic proc parser is retained only for
-`PROCLENS_PROC_DIR` fixtures. Duplicate inode records are rejected across all
+`PROCPRISM_PROC_DIR` fixtures. Duplicate inode records are rejected across all
 protocol tables instead of allowing a later table to overwrite an earlier one.
 `sockets_total` and protocol counts are unique inodes while `socket_fds` counts
 directory entries, so `dup()` does not double counters. Unknown non-IP sockets
@@ -244,7 +244,7 @@ Unicode.
 
 ## Build and Release Integrity
 
-`build.rs` accepts a `PROCLENS_VERSION` override and strips one leading `v`, so
+`build.rs` accepts a `PROCPRISM_VERSION` override and strips one leading `v`, so
 Cargo defaults, `git describe` values, Makefile builds, and `vX.Y.Z` release
 tags all report the same semantic version form. `make test` runs all targets;
 `make check` runs the formatting check, CI-equivalent clippy with warnings

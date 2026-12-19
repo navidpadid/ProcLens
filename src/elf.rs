@@ -579,13 +579,13 @@ mod tests {
 
     #[test]
     fn matches_kernel_escaped_map_pathnames() {
-        assert!(path_matches("/tmp/proclens\\012bin", "/tmp/proclens\nbin"));
+        assert!(path_matches("/tmp/procprism\\012bin", "/tmp/procprism\nbin"));
         assert!(path_matches("/tmp/tab\tname", "/tmp/tab\tname"));
         assert!(path_matches(r"/tmp/back\slash", r"/tmp/back\slash"));
         assert!(path_matches(r"/tmp/literal\012name", r"/tmp/literal\012name"));
 
-        let exe_path = "/tmp/proclens\nbin\\name\t";
-        let map_path = "/tmp/proclens\\012bin\\name\t";
+        let exe_path = "/tmp/procprism\nbin\\name\t";
+        let map_path = "/tmp/procprism\\012bin\\name\t";
         assert!(path_matches(map_path, exe_path));
         assert!(path_matches(&format!("{map_path} (deleted)"), &format!("{exe_path} (deleted)")));
     }

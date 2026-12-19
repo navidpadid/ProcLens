@@ -62,9 +62,9 @@ fn render_chooser(state: &ChooserState, width: usize, height: usize) -> (String,
     if width >= FULL_WELCOME_MIN_WIDTH && height >= FULL_WELCOME_MIN_HEIGHT {
         header.extend(full_welcome_lines());
     } else {
-        header.push(fit_width(&format!("ProcLens version {}", env!("PROCLENS_VERSION")), width));
+        header.push(fit_width(&format!("ProcPrism version {}", env!("PROCPRISM_VERSION")), width));
     }
-    let title = fit_width("PROC LENS - CHOOSE TARGET", width);
+    let title = fit_width("PROC PRISM - CHOOSE TARGET", width);
     header.push(format!("{}{}{}", color_code(C_GREEN), title, color_code(C_RESET)));
     header.push(fit_width("Select a process list or enter a PID.", width));
     header.push(fit_width("Up/Down move  Enter select  p list  i PID  q/Esc cancel", width));
@@ -245,7 +245,7 @@ mod tests {
     fn chooser_renders_safe_choices_and_narrow_width() {
         let state = ChooserState::new();
         let (header, body) = render_chooser(&state, 24, 24);
-        assert!(header.contains("PROC LENS"));
+        assert!(header.contains("PROC PRISM"));
         assert!(body.contains("> 1. Live process list"));
         assert!(body.contains("  2. Enter a PID"));
         assert!(body.contains("  3. Quit"));
@@ -338,8 +338,8 @@ mod tests {
         let (header, body) = render_chooser(&state, 80, 24);
         let release = header.find("latest release:").expect("missing release info");
         let version = header.find("version:").expect("missing version info");
-        let star = header.find("like ProcLens?").expect("missing star info");
-        let title = header.find("PROC LENS - CHOOSE TARGET").expect("missing chooser title");
+        let star = header.find("like ProcPrism?").expect("missing star info");
+        let title = header.find("PROC PRISM - CHOOSE TARGET").expect("missing chooser title");
         assert!(release < version && version < star && star < title);
         assert!(body.contains("Live process list"));
     }

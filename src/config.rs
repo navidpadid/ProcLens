@@ -19,7 +19,7 @@ pub fn parse_pid(input: &str) -> Result<String, String> {
 }
 
 pub fn proc_root() -> PathBuf {
-    if let Ok(dir) = std::env::var("PROCLENS_PROC_DIR") {
+    if let Ok(dir) = std::env::var("PROCPRISM_PROC_DIR") {
         if !dir.is_empty() {
             return PathBuf::from(dir);
         }

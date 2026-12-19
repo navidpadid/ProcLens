@@ -1,8 +1,8 @@
 [package]
-name = "proclens"
+name = "procprism"
 version = "0.1.0"
 edition = "2021"
-description = "Pure userspace process inspector — Rust port of ProcLens"
+description = "Pure userspace Rust process inspector"
 license = "MIT"
 rust-version = "1.75"
 

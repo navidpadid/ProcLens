@@ -48,16 +48,16 @@ fn fake_proc() -> TempDir {
 
 fn bench_capture_snapshot(c: &mut Criterion) {
     let proc = fake_proc();
-    std::env::set_var("PROCLENS_PROC_DIR", proc.path());
+    std::env::set_var("PROCPRISM_PROC_DIR", proc.path());
     c.bench_function("capture_snapshot", |b| {
         b.iter(|| {
             let snap =
-                proclens::collector::capture_snapshot("123", proclens::collector::View::Overview)
+                procprism::collector::capture_snapshot("123", procprism::collector::View::Overview)
                     .unwrap();
             criterion::black_box(snap);
         });
     });
-    std::env::remove_var("PROCLENS_PROC_DIR");
+    std::env::remove_var("PROCPRISM_PROC_DIR");
 }
 
 criterion_group!(benches, bench_capture_snapshot);

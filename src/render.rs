@@ -5,21 +5,20 @@ use crate::util;
 
 pub fn print_logo() {
     emitln!("{}{}", color_code(C_CYAN), color_code(C_BOLD));
-    emitln!(" /$$$$$$$                               /$$                                    ");
-    emitln!("| $$__  $$                             | $$                                    ");
-    emitln!("| $$  \\ $$ /$$$$$$   /$$$$$$   /$$$$$$$| $$        /$$$$$$  /$$$$$$$   /$$$$$$$");
-    emitln!("| $$$$$$$//$$__  $$ /$$__  $$ /$$_____/| $$       /$$__  $$| $$__  $$ /$$_____/");
-    emitln!("| $$____/| $$  \\__/| $$  \\ $$| $$      | $$      | $$$$$$$$| $$  \\ $$|  $$$$$$ ");
-    emitln!("| $$     | $$      | $$  | $$| $$      | $$      | $$_____/| $$  | $$ \\____  $$");
-    emitln!("| $$     | $$      |  $$$$$$/|  $$$$$$$| $$$$$$$$|  $$$$$$$| $$  | $$ /$$$$$$$/");
-    emitln!("|__/     |__/       \\______/  \\_______/|________/ \\_______/|__/  |__/|_______/ ");
-    emitln!("                                                                               ");
+    emitln!("######  ######  #######  #####  ######  ######  ###  #####  #     #");
+    emitln!("#     # #     # #     # #     # #     # #     #  #  #     # ##   ##");
+    emitln!("#     # #     # #     # #       #     # #     #  #  #       # # # #");
+    emitln!("######  ######  #     # #       ######  ######   #   #####  #  #  #");
+    emitln!("#       #   #   #     # #       #       #   #    #        # #     #");
+    emitln!("#       #    #  #     # #     # #       #    #   #  #     # #     #");
+    emitln!("#       #     # #######  #####  #       #     # ###  #####  #     #");
+    emitln!();
     emitln!(
-        "latest release:{} https://github.com/navidpadid/ProcLens/releases/latest",
+        "latest release:{} https://github.com/navidpadid/ProcPrism/releases/latest",
         color_code(C_RESET)
     );
-    emitln!("version:{} {}", color_code(C_RESET), env!("PROCLENS_VERSION"));
-    emitln!("like ProcLens?{} consider giving it a star on GitHub.", color_code(C_RESET));
+    emitln!("version:{} {}", color_code(C_RESET), env!("PROCPRISM_VERSION"));
+    emitln!("like ProcPrism?{} consider giving it a star on GitHub.", color_code(C_RESET));
     emitln!("{}", color_code(C_RESET));
 }
 

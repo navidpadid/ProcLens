@@ -13,7 +13,7 @@ use tempfile::TempDir;
 extern "C" {}
 
 fn binary() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_proclens"))
+    PathBuf::from(env!("CARGO_BIN_EXE_procprism"))
 }
 
 fn contains(output: &[u8], needle: &[u8]) -> bool {
@@ -87,7 +87,7 @@ fn fake_proc(pids: &[u32]) -> TempDir {
 
 fn child_environment(root: &Path) -> (Vec<CString>, Vec<*const c_char>) {
     let mut entries: Vec<CString> = std::env::vars_os()
-        .filter(|(key, _)| key != "PROCLENS_PROC_DIR" && key != "NO_COLOR")
+        .filter(|(key, _)| key != "PROCPRISM_PROC_DIR" && key != "NO_COLOR")
         .map(|(key, value)| {
             let mut entry = key.as_bytes().to_vec();
             entry.push(b'=');
@@ -95,7 +95,7 @@ fn child_environment(root: &Path) -> (Vec<CString>, Vec<*const c_char>) {
             CString::new(entry).unwrap()
         })
         .collect();
-    entries.push(CString::new(format!("PROCLENS_PROC_DIR={}", root.display())).unwrap());
+    entries.push(CString::new(format!("PROCPRISM_PROC_DIR={}", root.display())).unwrap());
     entries.push(CString::new("NO_COLOR=1").unwrap());
     entries.push(CString::new("TERM=xterm-256color").unwrap());
     let mut pointers: Vec<*const c_char> = entries.iter().map(|entry| entry.as_ptr()).collect();
@@ -295,7 +295,7 @@ fn spawn_redirected(proc_root: &Path, input: &[u8], output_path: &Path) -> PtyCh
 
 fn wait_for_startup_chooser(child: &mut PtyChild, output: &mut Vec<u8>) {
     assert!(child.pump_until(output, Duration::from_secs(5), |output| {
-        contains(output, b"PROC LENS - CHOOSE TARGET") && contains(output, b"3. Quit")
+        contains(output, b"PROC PRISM - CHOOSE TARGET") && contains(output, b"3. Quit")
     }));
 }
 
@@ -304,7 +304,7 @@ fn open_process_list(child: &mut PtyChild, output: &mut Vec<u8>) {
     child.send(b"\r");
     assert!(child.pump_until(output, Duration::from_secs(5), |output| contains(
         output,
-        b"PROC LENS - SELECT PROCESS"
+        b"PROC PRISM - SELECT PROCESS"
     )));
 }
 
@@ -325,7 +325,7 @@ fn redirected_live_with_controlling_tty_exits_after_one_snapshot() {
         String::from_utf8_lossy(&pty_output)
     );
     let output = fs::read_to_string(output_path).unwrap();
-    assert_eq!(output.matches("PROC LENS - LIVE VIEW").count(), 1);
+    assert_eq!(output.matches("PROC PRISM - LIVE VIEW").count(), 1);
     assert!(!output.contains("\u{1b}[H\u{1b}[2J"));
 }
 
@@ -425,7 +425,7 @@ fn picker_consumes_typeahead_without_replaying_commands() {
     child.send(b"0456\n3");
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
         &output[picker_start..],
-        b"PROC LENS - LIVE VIEW"
+        b"PROC PRISM - LIVE VIEW"
     )));
     assert!(!contains(&output[picker_start..], b"Current section: Threads"));
     child.send(b"q");
@@ -452,7 +452,7 @@ fn cancelled_picker_preserves_history() {
     child.send(b"0");
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
         &output[picker_start..],
-        b"PROC LENS - SELECT PROCESS"
+        b"PROC PRISM - SELECT PROCESS"
     )));
     let after_picker = output.len();
     child.send(b"q");
@@ -488,7 +488,7 @@ fn picker_switches_process_and_resets_history() {
     child.send(b"0");
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
         &output[switch_start..],
-        b"PROC LENS - SELECT PROCESS"
+        b"PROC PRISM - SELECT PROCESS"
     )));
     child.send(b"j\r");
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
@@ -517,7 +517,7 @@ fn picker_manual_pid_entry_switches_process() {
     child.send(b"0");
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
         &output[switch_start..],
-        b"PROC LENS - SELECT PROCESS"
+        b"PROC PRISM - SELECT PROCESS"
     )));
     child.send(b"m");
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
@@ -605,7 +605,7 @@ fn startup_chooser_scrolls_selected_option_into_view_at_80x6() {
     child.set_winsize(6, 80);
     let mut output = Vec::new();
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
-        contains(output, b"PROC LENS - CHOOSE TARGET")
+        contains(output, b"PROC PRISM - CHOOSE TARGET")
             && contains(output, b"> 1. Live process list")
     }));
 
@@ -639,7 +639,7 @@ fn startup_chooser_navigates_and_opens_process_list() {
     assert!(contains(&output, b"Enter a PID"));
     assert!(contains(&output, b"latest release:"));
     assert!(contains(&output, b"version:"));
-    assert!(contains(&output, b"like ProcLens?"));
+    assert!(contains(&output, b"like ProcPrism?"));
 
     child.send(b"j");
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
@@ -649,7 +649,7 @@ fn startup_chooser_navigates_and_opens_process_list() {
     child.send(b"k\r");
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
         output,
-        b"PROC LENS - SELECT PROCESS"
+        b"PROC PRISM - SELECT PROCESS"
     )));
     child.send(b"q");
     let status = child
@@ -724,7 +724,7 @@ fn picker_resize_keeps_synchronized_frame_bounded() {
     child.send(b"r");
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
         &output[resize_start..],
-        b"PROC LENS"
+        b"PROC PRISM"
     )));
     child.send(b"q");
     let mut status = child.wait_with_output(&mut output, Duration::from_secs(5));

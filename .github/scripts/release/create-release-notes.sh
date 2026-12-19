@@ -24,8 +24,8 @@ fi
 	fi
 	printf '**Version**: %s | **Type**: %s\n\n' "$version" "$bump_type"
 	printf '## Binary package includes\n\n'
-	printf -- '- `amd64/proclens`\n'
-	printf -- '- `arm64/proclens`\n'
+	printf -- '- `amd64/procprism`\n'
+	printf -- '- `arm64/procprism`\n'
 	printf -- '- `install.sh`\n'
 	printf -- '- `uninstall.sh`\n'
 	printf -- '- `README-QUICKSTART.md`\n'
@@ -34,7 +34,7 @@ fi
 	printf -- '- Pure userspace binary; no kernel module or headers required\n'
 	printf -- '- Includes binaries for `amd64` (`x86_64`) and `arm64` (`aarch64`)\n'
 	printf -- '- Install or update: `sudo ./install.sh`\n'
-	printf -- '- Run user tool: `proclens <PID>` or `proclens`\n'
+	printf -- '- Run user tool: `procprism <PID>` or `procprism`\n'
 	printf -- '- Uninstall: `sudo ./uninstall.sh`\n'
 } > /tmp/release_notes.md
 

@@ -78,9 +78,9 @@ fn fake_proc() -> TempDir {
 #[test]
 fn one_shot_prints_all_sections() {
     let proc = fake_proc();
-    Command::cargo_bin("proclens")
+    Command::cargo_bin("procprism")
         .unwrap()
-        .env("PROCLENS_PROC_DIR", proc.path())
+        .env("PROCPRISM_PROC_DIR", proc.path())
         .arg("123")
         .assert()
         .success()
@@ -115,9 +115,9 @@ fn one_shot_prints_all_sections() {
 #[test]
 fn kernel_priority_and_nice_are_distinct_fields() {
     let proc = fake_proc();
-    let output = Command::cargo_bin("proclens")
+    let output = Command::cargo_bin("procprism")
         .unwrap()
-        .env("PROCLENS_PROC_DIR", proc.path())
+        .env("PROCPRISM_PROC_DIR", proc.path())
         .arg("123")
         .output()
         .unwrap();
@@ -133,9 +133,9 @@ fn kernel_priority_and_nice_are_distinct_fields() {
 #[test]
 fn missing_process_fails_with_hint() {
     let proc = fake_proc();
-    Command::cargo_bin("proclens")
+    Command::cargo_bin("procprism")
         .unwrap()
-        .env("PROCLENS_PROC_DIR", proc.path())
+        .env("PROCPRISM_PROC_DIR", proc.path())
         .arg("999")
         .assert()
         .failure()
@@ -147,9 +147,9 @@ fn missing_process_fails_with_hint() {
 fn inaccessible_process_status_is_not_reported_as_missing() {
     let proc = TempDir::new().unwrap();
     fs::write(proc.path().join("123"), "not a directory").unwrap();
-    Command::cargo_bin("proclens")
+    Command::cargo_bin("procprism")
         .unwrap()
-        .env("PROCLENS_PROC_DIR", proc.path())
+        .env("PROCPRISM_PROC_DIR", proc.path())
         .arg("123")
         .assert()
         .failure()
@@ -161,9 +161,9 @@ fn inaccessible_process_status_is_not_reported_as_missing() {
 fn missing_io_reports_unavailable() {
     let proc = fake_proc();
     fs::remove_file(proc.path().join("123/io")).unwrap();
-    Command::cargo_bin("proclens")
+    Command::cargo_bin("procprism")
         .unwrap()
-        .env("PROCLENS_PROC_DIR", proc.path())
+        .env("PROCPRISM_PROC_DIR", proc.path())
         .arg("123")
         .assert()
         .success()
@@ -176,9 +176,9 @@ fn missing_io_reports_unavailable() {
 fn network_inventory_failure_is_unavailable_not_zero() {
     let proc = fake_proc();
     fs::remove_dir_all(proc.path().join("123/fd")).unwrap();
-    Command::cargo_bin("proclens")
+    Command::cargo_bin("procprism")
         .unwrap()
-        .env("PROCLENS_PROC_DIR", proc.path())
+        .env("PROCPRISM_PROC_DIR", proc.path())
         .arg("123")
         .assert()
         .success()
@@ -196,9 +196,9 @@ fn network_inventory_failure_is_unavailable_not_zero() {
 fn missing_udp_table_does_not_invalidate_tcp_counters() {
     let proc = fake_proc();
     fs::remove_file(proc.path().join("123/net/udp")).unwrap();
-    Command::cargo_bin("proclens")
+    Command::cargo_bin("procprism")
         .unwrap()
-        .env("PROCLENS_PROC_DIR", proc.path())
+        .env("PROCPRISM_PROC_DIR", proc.path())
         .arg("123")
         .assert()
         .success()
@@ -213,9 +213,9 @@ fn missing_udp_table_does_not_invalidate_tcp_counters() {
 fn unknown_socket_family_is_counted_without_fake_endpoints() {
     let proc = fake_proc();
     std::os::unix::fs::symlink("socket:[9999]", proc.path().join("123/fd/9")).unwrap();
-    Command::cargo_bin("proclens")
+    Command::cargo_bin("procprism")
         .unwrap()
-        .env("PROCLENS_PROC_DIR", proc.path())
+        .env("PROCPRISM_PROC_DIR", proc.path())
         .arg("123")
         .assert()
         .success()
@@ -227,9 +227,9 @@ fn unknown_socket_family_is_counted_without_fake_endpoints() {
 fn duplicate_socket_fds_are_distinct_from_unique_sockets() {
     let proc = fake_proc();
     std::os::unix::fs::symlink("socket:[4242]", proc.path().join("123/fd/4")).unwrap();
-    Command::cargo_bin("proclens")
+    Command::cargo_bin("procprism")
         .unwrap()
-        .env("PROCLENS_PROC_DIR", proc.path())
+        .env("PROCPRISM_PROC_DIR", proc.path())
         .arg("123")
         .assert()
         .success()
@@ -241,18 +241,18 @@ fn duplicate_socket_fds_are_distinct_from_unique_sockets() {
 fn invalid_pid_is_rejected_before_proc_lookup() {
     let proc = fake_proc();
     for pid in ["../123", "12/34", "+123", "１２３"] {
-        Command::cargo_bin("proclens")
+        Command::cargo_bin("procprism")
             .unwrap()
-            .env("PROCLENS_PROC_DIR", proc.path())
+            .env("PROCPRISM_PROC_DIR", proc.path())
             .arg(pid)
             .assert()
             .failure()
             .stderr(predicate::str::contains("invalid PID"));
     }
 
-    Command::cargo_bin("proclens")
+    Command::cargo_bin("procprism")
         .unwrap()
-        .env("PROCLENS_PROC_DIR", proc.path())
+        .env("PROCPRISM_PROC_DIR", proc.path())
         .write_stdin("../123\n")
         .assert()
         .failure()
@@ -262,9 +262,9 @@ fn invalid_pid_is_rejected_before_proc_lookup() {
 #[test]
 fn non_tty_live_capture_failure_is_nonzero() {
     let proc = fake_proc();
-    Command::cargo_bin("proclens")
+    Command::cargo_bin("procprism")
         .unwrap()
-        .env("PROCLENS_PROC_DIR", proc.path())
+        .env("PROCPRISM_PROC_DIR", proc.path())
         .write_stdin("999\n")
         .assert()
         .failure()
@@ -273,7 +273,7 @@ fn non_tty_live_capture_failure_is_nonzero() {
 
 #[test]
 fn version_uses_cargo_version_by_default() {
-    Command::cargo_bin("proclens")
+    Command::cargo_bin("procprism")
         .unwrap()
         .arg("--version")
         .assert()
@@ -285,9 +285,9 @@ fn version_uses_cargo_version_by_default() {
 fn non_tty_live_without_pid_fails() {
     let proc = fake_proc();
     for input in ["", "\n"] {
-        Command::cargo_bin("proclens")
+        Command::cargo_bin("procprism")
             .unwrap()
-            .env("PROCLENS_PROC_DIR", proc.path())
+            .env("PROCPRISM_PROC_DIR", proc.path())
             .write_stdin(input)
             .assert()
             .failure()
@@ -305,9 +305,9 @@ fn process_controlled_text_cannot_inject_terminal_controls() {
     }
     fs::write(proc.path().join("123/cmdline"), b"/bin/evil\nINJECT\x1b[31m\0").unwrap();
 
-    Command::cargo_bin("proclens")
+    Command::cargo_bin("procprism")
         .unwrap()
-        .env("PROCLENS_PROC_DIR", proc.path())
+        .env("PROCPRISM_PROC_DIR", proc.path())
         .arg("123")
         .assert()
         .success()
@@ -319,7 +319,7 @@ fn process_controlled_text_cannot_inject_terminal_controls() {
 
 #[test]
 fn invalid_pid_errors_escape_terminal_controls() {
-    Command::cargo_bin("proclens")
+    Command::cargo_bin("procprism")
         .unwrap()
         .arg("\u{1b}[2J")
         .assert()
@@ -341,9 +341,9 @@ fn udp_drops_kernel_memory_and_listener_backlog_are_distinct() {
     );
     std::os::unix::fs::symlink("socket:[5252]", proc.path().join("123/fd/4")).unwrap();
 
-    Command::cargo_bin("proclens")
+    Command::cargo_bin("procprism")
         .unwrap()
-        .env("PROCLENS_PROC_DIR", proc.path())
+        .env("PROCPRISM_PROC_DIR", proc.path())
         .arg("123")
         .assert()
         .success()
@@ -360,24 +360,24 @@ fn unix_table_with_non_utf8_path_keeps_valid_listener() {
     let proc = fake_proc();
     let mut unix = b"Num       RefCount Protocol Flags    Type St Inode Path\n".to_vec();
     unix.extend_from_slice(
-        b"0000000000000000: 00000002 00000000 00000000 0001 01 777 /tmp/proclens-\xff.sock\n",
+        b"0000000000000000: 00000002 00000000 00000000 0001 01 777 /tmp/procprism-\xff.sock\n",
     );
     unix.extend_from_slice(
-        b"0000000000000000: 00000002 00000000 00010000 0001 01 6262 /tmp/proclens-listener.sock\n",
+        b"0000000000000000: 00000002 00000000 00010000 0001 01 6262 /tmp/procprism-listener.sock\n",
     );
     fs::write(proc.path().join("123/net/unix"), unix).unwrap();
     std::os::unix::fs::symlink("socket:[777]", proc.path().join("123/fd/5")).unwrap();
     std::os::unix::fs::symlink("socket:[6262]", proc.path().join("123/fd/6")).unwrap();
 
-    Command::cargo_bin("proclens")
+    Command::cargo_bin("procprism")
         .unwrap()
-        .env("PROCLENS_PROC_DIR", proc.path())
+        .env("PROCPRISM_PROC_DIR", proc.path())
         .arg("123")
         .assert()
         .success()
         .stdout(predicate::str::contains("unix: 2"))
-        .stdout(predicate::str::contains("/tmp/proclens-\u{fffd}.sock"))
-        .stdout(predicate::str::contains("/tmp/proclens-listener.sock"))
+        .stdout(predicate::str::contains("/tmp/procprism-\u{fffd}.sock"))
+        .stdout(predicate::str::contains("/tmp/procprism-listener.sock"))
         .stdout(predicate::str::contains("State: LISTEN"));
 }
 
@@ -397,9 +397,9 @@ fn missing_task_directory_keeps_stat_thread_count_and_unknown_metadata() {
     set_num_threads(&proc, 4);
     fs::remove_dir_all(proc.path().join("123/task")).unwrap();
 
-    Command::cargo_bin("proclens")
+    Command::cargo_bin("procprism")
         .unwrap()
-        .env("PROCLENS_PROC_DIR", proc.path())
+        .env("PROCPRISM_PROC_DIR", proc.path())
         .arg("123")
         .assert()
         .success()
@@ -413,9 +413,9 @@ fn missing_uptime_marks_lifetime_cpu_unavailable() {
     let proc = fake_proc();
     fs::remove_file(proc.path().join("uptime")).unwrap();
 
-    Command::cargo_bin("proclens")
+    Command::cargo_bin("procprism")
         .unwrap()
-        .env("PROCLENS_PROC_DIR", proc.path())
+        .env("PROCPRISM_PROC_DIR", proc.path())
         .arg("123")
         .assert()
         .success()
@@ -428,9 +428,9 @@ fn partial_io_record_is_unavailable_instead_of_zero_filled() {
     let proc = fake_proc();
     write(&proc.path().join("123/io"), "rchar: 1000\n");
 
-    Command::cargo_bin("proclens")
+    Command::cargo_bin("procprism")
         .unwrap()
-        .env("PROCLENS_PROC_DIR", proc.path())
+        .env("PROCPRISM_PROC_DIR", proc.path())
         .arg("123")
         .assert()
         .success()
@@ -468,14 +468,14 @@ fn executable_layout_uses_real_kernel_maps_paths() {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         let output = if running {
-            Some(Command::cargo_bin("proclens").unwrap().arg(pid.to_string()).output().unwrap())
+            Some(Command::cargo_bin("procprism").unwrap().arg(pid.to_string()).output().unwrap())
         } else {
             None
         };
         let _ = child.kill();
         let _ = child.wait();
         let output = output.unwrap_or_else(|| panic!("child did not exec for {name:?}"));
-        assert!(output.status.success(), "proclens failed for {name:?}");
+        assert!(output.status.success(), "procprism failed for {name:?}");
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
             !stdout.contains("Code Section:     unavailable"),

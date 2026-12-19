@@ -12,6 +12,6 @@ COPY src/ src/
 COPY benches/ benches/
 COPY tests/ tests/
 COPY docs/ docs/
-RUN cargo build --release && mkdir -p build && cp target/release/proclens build/
+RUN cargo build --release && mkdir -p build && cp target/release/procprism build/
 RUN cargo build --release --bin test_multithread && cp target/release/test_multithread build/
 CMD ["bash"]

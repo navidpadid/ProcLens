@@ -1,12 +1,14 @@
-# ProcLens
+# ProcPrism
 
-![Project Banner](docs/banner.png)
+![Project Banner](docs/procprism.png)
 
-[![CI](https://img.shields.io/github/actions/workflow/status/navidpadid/ProcLens/ci.yml?branch=main&style=for-the-badge&logo=github&logoColor=white&label=Build)](https://github.com/navidpadid/ProcLens/actions/workflows/ci.yml)
-[![Last Commit](https://img.shields.io/github/last-commit/navidpadid/ProcLens?style=for-the-badge&logo=git&logoColor=white)](https://github.com/navidpadid/ProcLens/commits/main)
+[![CI](https://img.shields.io/github/actions/workflow/status/navidpadid/ProcPrism/ci.yml?branch=main&style=for-the-badge&logo=github&logoColor=white&label=Build)](https://github.com/navidpadid/ProcPrism/actions/workflows/ci.yml)
+[![Last Commit](https://img.shields.io/github/last-commit/navidpadid/ProcPrism?style=for-the-badge&logo=git&logoColor=white)](https://github.com/navidpadid/ProcPrism/commits/main)
 [![License](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
 > A pure userspace Rust process inspector — memory layout, CPU usage, network/socket activity, per-process I/O accounting, and live section-based inspection. No kernel module required.
+>
+> ProcPrism originated as the Rust userspace implementation of [ProcLens](https://github.com/navidpadid/ProcLens). ProcLens remains the original project; ProcPrism continues that work independently with its own repository, identity, and release cycle.
 
 
 ## Live Demo
@@ -82,15 +84,15 @@ For E2E testing with real processes on macOS, use Docker:
 
 ```bash
 make e2e                                              # all E2E tests in Docker
-docker build -f Dockerfile.e2e -t proclens-e2e .      # manual build
-docker run --rm proclens-e2e ./build/proclens 1       # one-shot with PID 1
-docker run --rm -it proclens-e2e ./build/proclens     # live dashboard (interactive)
+docker build -f Dockerfile.e2e -t procprism-e2e .      # manual build
+docker run --rm procprism-e2e ./build/procprism 1       # one-shot with PID 1
+docker run --rm -it procprism-e2e ./build/procprism     # live dashboard (interactive)
 ```
 
 With fake `/proc` (works on any platform, no Docker needed):
 
 ```bash
-PROCLENS_PROC_DIR=/tmp/fake_proc ./target/release/proclens 123
+PROCPRISM_PROC_DIR=/tmp/fake_proc ./target/release/procprism 123
 ```
 
 #### Linux (Native)
@@ -101,8 +103,8 @@ On Linux, all features work natively including live process inspection:
 # Option 1: Devbox (recommended — reproducible environment)
 devbox shell
 make build
-./target/release/proclens $$        # one-shot with current shell
-./target/release/proclens           # live dashboard
+./target/release/procprism $$        # one-shot with current shell
+./target/release/procprism           # live dashboard
 
 # Option 2: Direct Rust install (requires make)
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
@@ -113,14 +115,14 @@ sudo make install                   # install to /usr/local/bin
 
 #### WSL (Windows Subsystem for Linux)
 
-WSL2 provides a full Linux kernel with `/proc`, so ProcLens works natively:
+WSL2 provides a full Linux kernel with `/proc`, so ProcPrism works natively:
 
 ```bash
 # Inside WSL2 Ubuntu/Debian
 devbox shell                        # or install Rust/make directly
 make build
-./target/release/proclens $$        # works — WSL has /proc
-./target/release/proclens           # live dashboard works
+./target/release/procprism $$        # works — WSL has /proc
+./target/release/procprism           # live dashboard works
 
 # Docker also works inside WSL if Docker Desktop is configured
 make e2e
@@ -133,18 +135,18 @@ make e2e
 ```bash
 sudo make uninstall
 # or
-sudo rm /usr/local/bin/proclens
+sudo rm /usr/local/bin/procprism
 ```
 
 
 ## Interactive Process Picker
 
-Running `proclens` without a PID in an interactive terminal opens the startup
-chooser. `proclens <PID>` remains the one-shot interface, and redirected/non-TTY
+Running `procprism` without a PID in an interactive terminal opens the startup
+chooser. `procprism <PID>` remains the one-shot interface, and redirected/non-TTY
 no-argument use keeps the original manual PID prompt.
 
 ```text
-PROC LENS - CHOOSE TARGET
+PROC PRISM - CHOOSE TARGET
 Select a process list or enter a PID.
 Up/Down move  Enter select  p list  i PID  q/Esc cancel
 > 1. Live process list
@@ -159,7 +161,7 @@ star info appear above the selection; smaller terminals use a compact version
 header. Choosing the process list opens the picker:
 
 ```text
-PROC LENS - SELECT PROCESS
+PROC PRISM - SELECT PROCESS
 Filter: [________________________]  Sort: CPU
   PID       UID   CPU%        RSS  THREADS  COMMAND
 > 1234     1000   12.34      1 MB       8  /usr/bin/example --flag
@@ -201,8 +203,8 @@ the labelled lifetime average until a fresh live rate is ready.
 
 Download prebuilt binaries from GitHub Releases:
 
-- Latest release: https://github.com/navidpadid/ProcLens/releases/latest
-- All releases: https://github.com/navidpadid/ProcLens/releases
+- Latest release: https://github.com/navidpadid/ProcPrism/releases/latest
+- All releases: https://github.com/navidpadid/ProcPrism/releases
 
 > Prebuilt binaries are provided for `x86_64` and `aarch64` Linux. No kernel version restriction.
 
@@ -210,21 +212,21 @@ Download prebuilt binaries from GitHub Releases:
 After downloading, the preferred installation/update path is to use the bundled installer scripts:
 
 ```bash
-tar xzf proclens-vX.Y.Z-linux.tar.gz
-cd proclens-vX.Y.Z-linux
+tar xzf procprism-vX.Y.Z-linux.tar.gz
+cd procprism-vX.Y.Z-linux
 sudo ./install.sh
-proclens --version
+procprism --version
 ```
 
 Manual install/run is still possible if needed:
 
 ```bash
-./amd64/proclens <PID>  # x86_64
-./arm64/proclens <PID>  # aarch64
-./amd64/proclens        # live dashboard
+./amd64/procprism <PID>  # x86_64
+./arm64/procprism <PID>  # aarch64
+./amd64/procprism        # live dashboard
 ```
 
-See `proclens --help` for usage.
+See `procprism --help` for usage.
 
 
 
@@ -271,19 +273,19 @@ Works on all platforms (macOS, Linux, WSL) — no `/proc` needed:
 make test
 ```
 
-Tests pure helpers and procfs parsing with fake `/proc` fixtures via `PROCLENS_PROC_DIR`.
+Tests pure helpers and procfs parsing with fake `/proc` fixtures via `PROCPRISM_PROC_DIR`.
 
 ### Manual Testing (Linux / WSL)
 
 ```bash
-./target/release/proclens $$        # one-shot with current shell
-./target/release/proclens           # live dashboard
+./target/release/procprism $$        # one-shot with current shell
+./target/release/procprism           # live dashboard
 ```
 
 ### Manual Testing (macOS — Fake Proc)
 
 ```bash
-PROCLENS_PROC_DIR=/tmp/fake_proc ./target/release/proclens 123  # with fake proc
+PROCPRISM_PROC_DIR=/tmp/fake_proc ./target/release/procprism 123  # with fake proc
 ```
 
 ### Multi-threaded Test (Linux / Docker)
@@ -298,17 +300,17 @@ make e2e                            # Docker (works on macOS too)
 ```bash
 make e2e                            # build + run all E2E tests in Docker (Bash 3.2 compatible)
 # Behind a TLS-intercepting proxy, pass your corporate CA bundle:
-PROCLENS_CA_BUNDLE=/path/to/ca-bundle.crt make e2e
+PROCPRISM_CA_BUNDLE=/path/to/ca-bundle.crt make e2e
 # or manually:
-docker build -f Dockerfile.e2e -t proclens-e2e .
-docker run --rm proclens-e2e ./build/proclens 1
-docker run --rm proclens-e2e bash -c './build/test_multithread & sleep 1; ./build/proclens $!; wait'
+docker build -f Dockerfile.e2e -t procprism-e2e .
+docker run --rm procprism-e2e ./build/procprism 1
+docker run --rm procprism-e2e bash -c './build/test_multithread & sleep 1; ./build/procprism $!; wait'
 ```
 
 For live dashboard testing, run interactively:
 
 ```bash
-docker run --rm -it proclens-e2e ./build/proclens
+docker run --rm -it procprism-e2e ./build/procprism
 ```
 
 ## Architecture Diagram
@@ -316,7 +318,7 @@ docker run --rm -it proclens-e2e ./build/proclens
 ```mermaid
 flowchart TB
     subgraph UserSpace[User Space - Rust Binary]
-        CLI["<b>proclens</b> CLI<br/>one-shot · live dashboard"]
+        CLI["<b>procprism</b> CLI<br/>one-shot · live dashboard"]
         Collect["<b>Collector</b><br/>Snapshot assembly"]
         ProcFS["<b>ProcFS Reader</b><br/>status · stat · maps · io · cmdline · task"]
         NetDiag["<b>Socket Reader</b><br/>fd inode + /proc/net + NETLINK_SOCK_DIAG"]
@@ -344,7 +346,7 @@ flowchart TB
 ## Project Structure
 
 ```
-ProcLens/
+ProcPrism/
 ├── .github/            # CI/CD workflows (GitHub Actions)
 ├── docs/               # Detailed documentation
 ├── src/                # Rust source (main, collector, procfs, render, live, util, config)

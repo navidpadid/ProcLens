@@ -14,16 +14,16 @@ if [[ -z "$release_tag" || -z "$release_version" ]]; then
 	exit 1
 fi
 
-pkg_name="proclens-${release_tag}-linux"
+pkg_name="procprism-${release_tag}-linux"
 pkg_dir="dist/${pkg_name}"
 archive_path="dist/${pkg_name}.tar.gz"
 
 mkdir -p "$pkg_dir/amd64" "$pkg_dir/arm64"
 
-cp dist/artifacts/binaries-amd64/proclens "$pkg_dir/amd64/"
-cp dist/artifacts/binaries-arm64/proclens "$pkg_dir/arm64/"
+cp dist/artifacts/binaries-amd64/procprism "$pkg_dir/amd64/"
+cp dist/artifacts/binaries-arm64/procprism "$pkg_dir/arm64/"
 cp LICENSE "$pkg_dir/LICENSE"
-chmod +x "$pkg_dir/amd64/proclens" "$pkg_dir/arm64/proclens"
+chmod +x "$pkg_dir/amd64/procprism" "$pkg_dir/arm64/procprism"
 
 cat > "$pkg_dir/install.sh" << 'SCRIPT'
 #!/usr/bin/env bash
@@ -33,7 +33,7 @@ usage() {
 	cat << 'USAGE'
 Usage: sudo ./install.sh [--arch amd64|arm64]
 
-Installs the ProcLens userspace binary to /usr/local/bin/proclens.
+Installs the ProcPrism userspace binary to /usr/local/bin/procprism.
 No kernel module or kernel headers are required.
 
 Behavior:
@@ -79,7 +79,7 @@ if [[ "$arch" != "amd64" && "$arch" != "arm64" ]]; then
 fi
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-src_bin="$script_dir/$arch/proclens"
+src_bin="$script_dir/$arch/procprism"
 if [[ ! -f "$src_bin" ]]; then
 	echo "Missing release binary for arch '$arch'" >&2
 	exit 1
@@ -90,8 +90,8 @@ if [[ "${EUID}" -ne 0 ]]; then
 	exit 1
 fi
 
-install -m 0755 "$src_bin" /usr/local/bin/proclens
-echo "Installed /usr/local/bin/proclens ($arch)"
+install -m 0755 "$src_bin" /usr/local/bin/procprism
+echo "Installed /usr/local/bin/procprism ($arch)"
 SCRIPT
 
 cat > "$pkg_dir/uninstall.sh" << 'SCRIPT'
@@ -103,14 +103,14 @@ if [[ "${EUID}" -ne 0 ]]; then
 	exit 1
 fi
 
-rm -f /usr/local/bin/proclens
-echo "Removed /usr/local/bin/proclens"
+rm -f /usr/local/bin/procprism
+echo "Removed /usr/local/bin/procprism"
 SCRIPT
 
 cat > "$pkg_dir/README-QUICKSTART.md" << 'DOC'
-# ProcLens Quick Start
+# ProcPrism Quick Start
 
-This package contains the pure userspace ProcLens binary for:
+This package contains the pure userspace ProcPrism binary for:
 - amd64 (x86_64)
 - arm64 (aarch64)
 
@@ -141,9 +141,9 @@ sudo ./install.sh --arch amd64
 ## 3) Run
 
 ```bash
-proclens --version
-proclens <PID>     # one-shot
-proclens           # live dashboard
+procprism --version
+procprism <PID>     # one-shot
+procprism           # live dashboard
 ```
 
 ## 4) Uninstall
@@ -161,8 +161,8 @@ tar -czf "$archive_path" -C dist "$pkg_name"
 (cd dist && sha256sum "${pkg_name}.tar.gz") > "${archive_path}.sha256"
 
 required_entries=(
-	"$pkg_name/amd64/proclens"
-	"$pkg_name/arm64/proclens"
+	"$pkg_name/amd64/procprism"
+	"$pkg_name/arm64/procprism"
 	"$pkg_name/install.sh"
 	"$pkg_name/uninstall.sh"
 	"$pkg_name/README-QUICKSTART.md"
@@ -190,7 +190,7 @@ case "$(uname -m)" in
 	*) echo "Unsupported native architecture: $(uname -m)" >&2; exit 1 ;;
 esac
 
-version_output="$("$smoke_dir/$pkg_name/$native_arch/proclens" --version)"
+version_output="$("$smoke_dir/$pkg_name/$native_arch/procprism" --version)"
 if [[ "$version_output" != *"$release_version"* ]]; then
 	echo "Native binary version mismatch: $version_output" >&2
 	exit 1
