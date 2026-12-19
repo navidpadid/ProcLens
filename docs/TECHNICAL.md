@@ -11,8 +11,9 @@ ProcLens is a pure userspace Rust application. It reads directly from standard L
 - `/proc/<pid>/cmdline` — command line
 - `/proc/<pid>/task/` — thread enumeration
 - `/proc/<pid>/fd/` — open file descriptors / sockets
-- `/proc/<pid>/net/{tcp,tcp6,udp,udp6,unix}` — socket family, state, addresses, queues
-- `NETLINK_SOCK_DIAG` — lifetime TCP bytes/packets/retransmits and interface indices
+- `/proc/<pid>/net/{tcp,tcp6,udp,udp6}` — socket family, state, addresses, queues
+- `NETLINK_SOCK_DIAG` — lifetime TCP bytes/packets/retransmits, interface indices, and trusted Unix socket records
+- `/proc/<pid>/net/unix` — Unix socket fixture input only; real Linux uses length-delimited netlink names
 - `/proc/<pid>/exe` — ELF `.text`/`.data`/`.bss` sections, `PT_LOAD` fallback ranges and load bias, with `.bss` bounds read via `goblin`
 
 No kernel module is required. No `insmod`/`rmmod`. No kernel headers at build time.
@@ -26,7 +27,7 @@ No kernel module is required. No `insmod`/`rmmod`. No kernel headers at build ti
 | `collector.rs` | Snapshot assembly and reusable per-ID CPU tick sampling |
 | `procfs.rs` | `/proc` filesystem readers, process enumeration, and numeric UID parsing |
 | `net.rs` | Socket inode mapping, `/proc/net` parsing, route lookup, and metric separation |
-| `netlink.rs` | Linux `NETLINK_SOCK_DIAG` TCP diagnostics |
+| `netlink.rs` | Linux `NETLINK_SOCK_DIAG` TCP counters and trusted Unix socket diagnostics |
 | `elf.rs` | ELF section/program-header layout and exact `.bss` bounds via `goblin` |
 | `render.rs` | Output formatting and section filtering |
 | `live.rs` | Live dashboard, picker handoff, terminal-sized viewport, and synchronized frame output |
@@ -108,8 +109,11 @@ the start time, and `0` can return to the picker with the current identity
 preselected. Cancellation leaves the existing dashboard and history visible,
 but dynamic sampling baselines are reset and an immediate capture establishes
 a fresh baseline; rates never average the time spent in the picker. Snapshot
-assembly also re-reads `stat` after its component reads and rejects a start-time
-change, so a reused PID cannot produce a mixed-generation result.
+assembly also re-reads `stat`, `cmdline`, and `exe` identity after its component
+reads. It rejects a start-time change (PID reuse) or an executable/command-line
+change (exec), so neither a reused PID nor a concurrent `execve()` can produce a
+mixed-generation result. An exec of the identical image with identical argv is
+indistinguishable through these procfs fields.
 
 CPU columns use `CpuTracker`, a reusable per-ID tick sampler shared with the
 collector's sampling primitives. The picker scans immediately and then every
@@ -163,17 +167,28 @@ partial or unavailable. Collection compares repeated FD snapshots and protocol
 table identities; a bounded retry handles concurrent socket creation/teardown,
 and persistent changes are marked `partial (inventory changed during
 collection)` instead of being presented as a coherent snapshot. A Unix-table
-failure does not invalidate complete TCP coverage. `sockets_total` and protocol
-counts are unique inodes while `socket_fds` counts directory entries, so `dup()`
-does not double counters. Unknown non-IP sockets are counted in `other` and
-shown with `unknown` endpoints rather than fabricated `0.0.0.0:0` addresses.
+failure does not invalidate complete TCP coverage. Real Linux Unix sockets come
+from `NETLINK_SOCK_DIAG` in the target network namespace, whose length-delimited
+names prevent pathname newlines from forging records; if that trusted dump is
+unavailable, Unix coverage is incomplete rather than falling back to the
+forgeable procfs text. The synthetic proc parser is retained only for
+`PROCLENS_PROC_DIR` fixtures. Duplicate inode records are rejected across all
+protocol tables instead of allowing a later table to overwrite an earlier one.
+`sockets_total` and protocol counts are unique inodes while `socket_fds` counts
+directory entries, so `dup()` does not double counters. Unknown non-IP sockets
+are counted in `other` and shown with `unknown` endpoints rather than fabricated
+`0.0.0.0:0` addresses.
 Connected TCP/UDP route inference uses the destination address; listeners and
 unconnected sockets use the local/bind address. Route-table lookup remains a
 fallback, not full policy-routing parity.
 
 Netlink and protocol-table completeness are scoped to the address families used
 by the target. An unused IPv6 failure does not invalidate IPv4-only TCP/UDP
-metrics, while a used-family failure remains incomplete. Netlink
+metrics, while a used-family failure remains incomplete. An FD socket inode
+missing from every successfully loaded table is conservatively treated as a
+possible member of every TCP/UDP IPv4/IPv6 family; an unreadable table can
+therefore never be hidden by the fact that its socket could not be classified.
+Netlink
 `NLM_F_DUMP_INTR` rejects the affected dump instead of accepting interrupted
 results. Aggregate and per-socket rates require two samples of the same TCP
 socket set. One-shot per-socket rates are `N/A (needs two live samples)`;
@@ -221,5 +236,6 @@ one-shot output.
 - TCP listener receive queues are reported as pending connection counts, never added to queue-byte totals
 - UDP receive/transmit values are kernel socket-memory allocation counters, not payload throughput; live rates are explicitly TCP-scoped or unavailable
 - UDP/UDP6 `drops` are summed only for sockets owned by the target process; missing drop fields or UDP table/FD coverage make `drops_complete` false
+- Unix socket names come from a same-network-namespace netlink dump on real Linux; if that dump is unavailable, Unix data is explicitly incomplete instead of trusting forgeable procfs text
 - UDP interface association uses target route-table lookup and is reported as `unknown` when no safe route exists
 - Connected-socket interface inference uses `/proc/net/route`/`ipv6_route`, not a full `RTM_GETROUTE` policy-routing implementation

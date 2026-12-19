@@ -18,6 +18,14 @@ pub struct TcpDiagSnapshot {
     pub ipv6_error: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnixDiagEntry {
+    pub inode: u64,
+    pub kind: u8,
+    pub state: u8,
+    pub name: String,
+}
+
 impl TcpDiagSnapshot {
     #[cfg(test)]
     pub fn complete(&self) -> bool {
@@ -88,7 +96,12 @@ mod imp {
         NLM_F_REQUEST,
     };
     use netlink_packet_sock_diag::inet::nlas::Nla;
-    use netlink_packet_sock_diag::inet::{ExtensionFlags, InetRequest, SocketId, StateFlags};
+    use netlink_packet_sock_diag::inet::{
+        ExtensionFlags, InetRequest, SocketId, StateFlags as InetStateFlags,
+    };
+    use netlink_packet_sock_diag::unix::{
+        ShowFlags, StateFlags as UnixStateFlags, UnixRequest, UnixResponse,
+    };
     use netlink_packet_sock_diag::{constants, SockDiagMessage};
     use netlink_sys::{protocols::NETLINK_SOCK_DIAG, Socket, SocketAddr};
 
@@ -111,12 +124,9 @@ mod imp {
         }
     }
 
-    fn finish_dump(
-        done: &DoneMessage,
-        stats: HashMap<u64, TcpDiagStats>,
-    ) -> io::Result<HashMap<u64, TcpDiagStats>> {
+    fn finish_dump(done: &DoneMessage) -> io::Result<()> {
         if done.code == 0 {
-            Ok(stats)
+            Ok(())
         } else {
             Err(io::Error::other(format!("netlink sock_diag dump failed with code {}", done.code)))
         }
@@ -133,7 +143,19 @@ mod imp {
         }
     }
 
-    fn dump_family(family: u8) -> io::Result<HashMap<u64, TcpDiagStats>> {
+    fn unix_entry_from_response(response: &UnixResponse) -> super::UnixDiagEntry {
+        super::UnixDiagEntry {
+            inode: response.header.inode as u64,
+            kind: response.header.kind,
+            state: response.header.state,
+            name: response.name().cloned().unwrap_or_default(),
+        }
+    }
+
+    fn dump_messages(
+        request: SockDiagMessage,
+        mut handle: impl FnMut(SockDiagMessage) -> io::Result<()>,
+    ) -> io::Result<()> {
         let mut socket = Socket::new(NETLINK_SOCK_DIAG)?;
         socket.bind_auto()?;
         socket.connect(&SocketAddr::new(0, 0))?;
@@ -141,25 +163,12 @@ mod imp {
 
         let mut header = NetlinkHeader::default();
         header.flags = NLM_F_REQUEST | NLM_F_DUMP;
-        let socket_id =
-            if family == constants::AF_INET { SocketId::new_v4() } else { SocketId::new_v6() };
-        let mut packet = NetlinkMessage::new(
-            header,
-            SockDiagMessage::InetRequest(InetRequest {
-                family,
-                protocol: constants::IPPROTO_TCP,
-                extensions: ExtensionFlags::INFO,
-                states: StateFlags::all(),
-                socket_id,
-            })
-            .into(),
-        );
+        let mut packet = NetlinkMessage::new(header, request.into());
         packet.finalize();
         let mut request = vec![0; packet.buffer_len()];
         packet.serialize(&mut request);
         socket.send(&request, 0)?;
 
-        let mut stats = HashMap::new();
         let deadline = Instant::now() + NETLINK_TIMEOUT;
         let mut buffer = vec![0u8; 65_536];
         loop {
@@ -196,7 +205,7 @@ mod imp {
                         }
                         ensure_dump_not_interrupted(response.header.flags)?;
                         match response.payload {
-                            NetlinkPayload::Done(done) => return finish_dump(&done, stats),
+                            NetlinkPayload::Done(done) => return finish_dump(&done),
                             NetlinkPayload::Error(error) => {
                                 return Err(io::Error::other(format!(
                                     "netlink sock_diag error: {error:?}"
@@ -208,27 +217,7 @@ mod imp {
                                     "netlink sock_diag overrun",
                                 ));
                             }
-                            NetlinkPayload::InnerMessage(SockDiagMessage::InetResponse(
-                                response,
-                            )) => {
-                                for nla in &response.nlas {
-                                    if let Nla::TcpInfo(data) = nla {
-                                        let tcp = parse_tcp_info(data).ok_or_else(|| {
-                                            io::Error::new(
-                                                io::ErrorKind::InvalidData,
-                                                "truncated TCP_INFO attribute",
-                                            )
-                                        })?;
-                                        stats.insert(
-                                            response.header.inode as u64,
-                                            TcpDiagStats {
-                                                if_index: response.header.socket_id.interface_id,
-                                                ..tcp
-                                            },
-                                        );
-                                    }
-                                }
-                            }
+                            NetlinkPayload::InnerMessage(message) => handle(message)?,
                             _ => {}
                         }
                         offset += (len + 3) & !3;
@@ -241,6 +230,59 @@ mod imp {
                 Err(e) => return Err(e),
             }
         }
+    }
+
+    fn dump_family(family: u8) -> io::Result<HashMap<u64, TcpDiagStats>> {
+        let socket_id =
+            if family == constants::AF_INET { SocketId::new_v4() } else { SocketId::new_v6() };
+        let request = SockDiagMessage::InetRequest(InetRequest {
+            family,
+            protocol: constants::IPPROTO_TCP,
+            extensions: ExtensionFlags::INFO,
+            states: InetStateFlags::all(),
+            socket_id,
+        });
+        let mut stats = HashMap::new();
+        dump_messages(request, |message| {
+            if let SockDiagMessage::InetResponse(response) = message {
+                for nla in &response.nlas {
+                    if let Nla::TcpInfo(data) = nla {
+                        let tcp = parse_tcp_info(data).ok_or_else(|| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "truncated TCP_INFO attribute",
+                            )
+                        })?;
+                        stats.insert(
+                            response.header.inode as u64,
+                            TcpDiagStats {
+                                if_index: response.header.socket_id.interface_id,
+                                ..tcp
+                            },
+                        );
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        Ok(stats)
+    }
+
+    pub fn unix_entries() -> io::Result<Vec<super::UnixDiagEntry>> {
+        let request = SockDiagMessage::UnixRequest(UnixRequest {
+            state_flags: UnixStateFlags::all(),
+            inode: 0,
+            show_flags: ShowFlags::NAME | ShowFlags::PEER | ShowFlags::RQLEN,
+            cookie: [0xff; 8],
+        });
+        let mut entries = Vec::new();
+        dump_messages(request, |message| {
+            if let SockDiagMessage::UnixResponse(response) = message {
+                entries.push(unix_entry_from_response(&response));
+            }
+            Ok(())
+        })?;
+        Ok(entries)
     }
 
     pub fn tcp_stats() -> io::Result<TcpDiagSnapshot> {
@@ -258,12 +300,32 @@ mod imp {
         fn done_error_rejects_partial_results() {
             let mut done = DoneMessage::default();
             done.code = -12;
-            let mut stats = HashMap::new();
-            stats.insert(1, TcpDiagStats::default());
-            assert!(finish_dump(&done, stats).is_err());
+            assert!(finish_dump(&done).is_err());
 
             done.code = 0;
-            assert!(finish_dump(&done, HashMap::new()).is_ok());
+            assert!(finish_dump(&done).is_ok());
+        }
+
+        #[test]
+        fn converts_unix_response_names_without_line_parsing() {
+            use netlink_packet_sock_diag::unix::nlas::Nla;
+            use netlink_packet_sock_diag::unix::UnixResponseHeader;
+
+            let mut response = UnixResponse {
+                header: UnixResponseHeader {
+                    kind: constants::SOCK_STREAM,
+                    state: constants::TCP_LISTEN,
+                    inode: 42,
+                    cookie: [0; 8],
+                },
+                nlas: Default::default(),
+            };
+            response.nlas.push(Nla::Name("/tmp/line\nbreak.sock".to_string()));
+            let entry = unix_entry_from_response(&response);
+            assert_eq!(entry.inode, 42);
+            assert_eq!(entry.kind, constants::SOCK_STREAM);
+            assert_eq!(entry.state, constants::TCP_LISTEN);
+            assert_eq!(entry.name, "/tmp/line\nbreak.sock");
         }
 
         #[test]
@@ -288,11 +350,19 @@ pub fn available_for(_pid: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-pub use imp::tcp_stats;
+pub use imp::{tcp_stats, unix_entries};
 
 #[cfg(not(target_os = "linux"))]
 pub fn tcp_stats() -> std::io::Result<TcpDiagSnapshot> {
     Ok(TcpDiagSnapshot::default())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn unix_entries() -> std::io::Result<Vec<UnixDiagEntry>> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "Unix sock_diag is only available on Linux",
+    ))
 }
 
 #[cfg(test)]

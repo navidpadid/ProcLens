@@ -9,7 +9,7 @@ make unit
 ```
 
 Tests pure helpers and procfs parsing with fake `/proc` fixtures via `PROCLENS_PROC_DIR`.
-Current suite inventory: 118 unit + 21 integration + 15 PTY tests, plus 14 Docker
+Current suite inventory: 126 unit + 21 integration + 15 PTY tests, plus 14 Docker
 E2E assertions.
 
 ## Manual Testing
@@ -96,19 +96,20 @@ behavior, and `status: unavailable` handling.
   saturating region visualization, exact bytes/percentages, formatting helpers,
   and display-cell width/truncation for wide and combining Unicode
 - `procfs.rs` — status/stat/io/maps parsing, strict truncation rejection,
-  numeric process enumeration, process summaries with real-UID parsing, and
-  `clk_tck` fallback normalization
+  numeric process enumeration, process summaries with real-UID parsing,
+  exec/identity validation, and `clk_tck` fallback normalization
 - `net.rs` — socket inode mapping, stable FD/table observations and retry,
-  unknown-socket accounting, family-scoped table coverage, duplicate FD
-  accounting, destination/local route selection, address parsing, protocol counts
-- `netlink.rs` — `tcp_info` parsing, family-scoped completeness, and
-  `NLM_F_DUMP_INTR` rejection
+  unknown-socket accounting, conservative unknown-family coverage, cross-table
+  inode-collision rejection, newline-forged Unix row rejection, duplicate FD
+  accounting, destination/local route selection, address parsing, and protocol counts
+- `netlink.rs` — `tcp_info` parsing, family-scoped completeness,
+  `NLM_F_DUMP_INTR` rejection, and newline-safe Unix response conversion
 - `elf.rs` — synthetic ELF `.bss` extraction, PIE load bias, static-description
   caching, relocation from cached data, and identity invalidation
 - `collector.rs` — reusable per-ID CPU sampling, validity-aware
   CPU/IO/network/per-socket rates, counter resets, membership changes,
   family-scoped coverage reasons, split heap/stack aggregation, sampling
-  resets, process-generation validation, and ELF cache lifecycle
+  resets, PID/exec-generation validation, and ELF cache lifecycle
 - `process_picker.rs` — filter/sort/selection reconciliation, start-time
   identity, CPU refresh/pruning, numeric UID rendering and `N/A` fallback,
   display-cell-safe narrow rendering, preselection retry after a failed initial

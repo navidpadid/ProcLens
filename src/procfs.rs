@@ -241,6 +241,32 @@ pub fn read_cmdline(pid: &str) -> String {
 
 // ── Process summaries ──
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecFileIdentity {
+    pub dev: u64,
+    pub ino: u64,
+    pub size: u64,
+    pub mtime: i64,
+    pub mtime_nsec: i64,
+    pub ctime: i64,
+    pub ctime_nsec: i64,
+}
+
+pub fn read_exec_identity(pid: &str) -> Option<ExecFileIdentity> {
+    use std::os::unix::fs::MetadataExt;
+
+    let metadata = std::fs::metadata(proc_file(pid, "exe")).ok()?;
+    Some(ExecFileIdentity {
+        dev: metadata.dev(),
+        ino: metadata.ino(),
+        size: metadata.size(),
+        mtime: metadata.mtime(),
+        mtime_nsec: metadata.mtime_nsec(),
+        ctime: metadata.ctime(),
+        ctime_nsec: metadata.ctime_nsec(),
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessSummary {
     pub pid: u32,
     pub uid: Option<u32>,
@@ -285,9 +311,13 @@ fn read_process_summary_with_probe(
     let stat = read_stat(&pid_string).ok()?;
     let status = read_status(&pid_string).ok()?;
     let cmdline = read_cmdline(&pid_string);
+    let exec_identity = read_exec_identity(&pid_string);
     before_final_stat();
     let final_stat = read_stat(&pid_string).ok()?;
-    if final_stat.starttime != stat.starttime {
+    if final_stat.starttime != stat.starttime
+        || read_exec_identity(&pid_string) != exec_identity
+        || read_cmdline(&pid_string) != cmdline
+    {
         return None;
     }
     Some(ProcessSummary {
@@ -754,5 +784,31 @@ write_bytes: 6
         .unwrap();
         assert_eq!(read_uptime_secs(), None);
         std::env::remove_var("PROCLENS_PROC_DIR");
+    }
+
+    #[test]
+    fn test_process_summary_rejects_exec_during_reads() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let stat = "123 (my proc) S 1 123 123 0 -1 4194304 100 0 5 0 10 20 0 0 20 0 7 0 12345";
+        let dir = setup_fake_proc(&[
+            ("123/stat", stat),
+            ("123/status", "Name:\tmy proc\nUid:\t1234\t1235\t1236\t1237\nVmRSS:\t  1024 kB\n"),
+            ("123/cmdline", "/usr/bin/old\0"),
+        ]);
+        let old_exe = dir.path().join("old-exe");
+        let new_exe = dir.path().join("new-exe");
+        fs::write(&old_exe, b"old").unwrap();
+        fs::write(&new_exe, b"new image").unwrap();
+        std::os::unix::fs::symlink(&old_exe, dir.path().join("123/exe")).unwrap();
+        std::env::set_var("PROCLENS_PROC_DIR", dir.path().to_str().unwrap());
+
+        let summary = read_process_summary_with_probe(123, || {
+            fs::remove_file(dir.path().join("123/exe")).unwrap();
+            std::os::unix::fs::symlink(&new_exe, dir.path().join("123/exe")).unwrap();
+            fs::write(dir.path().join("123/cmdline"), "/usr/bin/new\0").unwrap();
+        });
+
+        std::env::remove_var("PROCLENS_PROC_DIR");
+        assert!(summary.is_none());
     }
 }

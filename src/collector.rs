@@ -726,6 +726,7 @@ fn capture_snapshot_inner_with_probe(
         sampler.begin_process(stat_pid(pid), stat.starttime);
     }
     let cmdline = procfs::read_cmdline(pid);
+    let exec_identity = procfs::read_exec_identity(pid);
     let clk = procfs::clk_tck().max(1);
     let uptime = procfs::read_uptime_secs();
     let total_ticks = stat.utime.saturating_add(stat.stime);
@@ -863,6 +864,12 @@ fn capture_snapshot_inner_with_probe(
         .map_err(|error| anyhow::anyhow!("failed to revalidate process identity: {error:#}"))?;
     if final_stat.starttime != stat.starttime {
         anyhow::bail!("process identity changed during capture (PID reused)");
+    }
+    if procfs::read_exec_identity(pid) != exec_identity {
+        anyhow::bail!("process executable changed during capture (exec detected)");
+    }
+    if procfs::read_cmdline(pid) != basic.cmdline {
+        anyhow::bail!("process command line changed during capture");
     }
     let capture_finished_at = crate::live::format_current_time();
 
@@ -1401,5 +1408,46 @@ mod tests {
         io.available = false;
         sampler.io_rates(&mut io);
         assert!(!io.rates_valid);
+    }
+
+    #[test]
+    fn capture_rejects_exec_during_reads() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = TempDir::new().unwrap();
+        write_capture_proc(&dir, 100);
+        let root = dir.path().to_path_buf();
+        let old_exe = root.join("old-exe");
+        let new_exe = root.join("new-exe");
+        fs::write(&old_exe, b"old image").unwrap();
+        fs::write(&new_exe, b"new image with a different size").unwrap();
+        std::os::unix::fs::symlink(&old_exe, root.join("123/exe")).unwrap();
+        std::env::set_var("PROCLENS_PROC_DIR", &root);
+
+        let result = capture_snapshot_inner_with_probe("123", View::Overview, None, || {
+            fs::remove_file(root.join("123/exe")).unwrap();
+            std::os::unix::fs::symlink(&new_exe, root.join("123/exe")).unwrap();
+        });
+
+        std::env::remove_var("PROCLENS_PROC_DIR");
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(error.contains("exec detected"), "unexpected error: {error}");
+    }
+
+    #[test]
+    fn capture_rejects_command_line_change_during_reads() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = TempDir::new().unwrap();
+        write_capture_proc(&dir, 100);
+        let root = dir.path().to_path_buf();
+        fs::write(root.join("123/cmdline"), "old-command\0").unwrap();
+        std::env::set_var("PROCLENS_PROC_DIR", &root);
+
+        let result = capture_snapshot_inner_with_probe("123", View::Overview, None, || {
+            fs::write(root.join("123/cmdline"), "new-command\0").unwrap();
+        });
+
+        std::env::remove_var("PROCLENS_PROC_DIR");
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(error.contains("command line changed"), "unexpected error: {error}");
     }
 }

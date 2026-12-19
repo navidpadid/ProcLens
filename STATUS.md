@@ -111,7 +111,7 @@ bars. No open High, Medium, or unaddressed Low issues remain.
       userspace install/uninstall scripts
 - [x] Devbox, Makefile shim, Docker E2E with optional corporate CA bundle
 - [x] CI: build, fmt, clippy `-D warnings`, test, cargo-audit, Docker E2E
-- [x] Tests: 118 unit + 21 integration + 15 PTY + 14 Docker E2E assertions
+- [x] Tests: 126 unit + 21 integration + 15 PTY + 14 Docker E2E assertions
 - [x] Benchmark: `capture_snapshot` ~0.08ms (target <20ms)
 - [x] Docs: README, TECHNICAL, TESTING, CODE_QUALITY, SCRIPTS, RELEASE,
       copilot-instructions, update-docs-agent
@@ -152,7 +152,9 @@ bars. No open High, Medium, or unaddressed Low issues remain.
    baselines and process identity (`PL-048`/`PL-049`), split VMA/network
    coherence/CLI access errors (`PL-050`–`PL-052`, `PL-054`), and picker retry,
    terminal display-cell width, and documentation (`PL-053`, `PL-055`–`PL-060`)
-   are fixed. Current inventory: 118 unit + 21 integration + 15 PTY tests.
+   are fixed. A follow-up three-phase plan tracks the remaining data,
+   interactive, and release findings. Current inventory after follow-up Phase
+   1: 126 unit + 21 integration + 15 PTY tests.
 8. **Cut the first userspace release** — apply a `release:minor` label (or
    manual dispatch) to produce `proclens-vX.Y.Z-linux.tar.gz` after the
    remediation phases are complete.

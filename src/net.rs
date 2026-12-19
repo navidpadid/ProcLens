@@ -177,6 +177,42 @@ fn unix_socket_state(value: &str) -> &'static str {
     }
 }
 
+fn unix_diag_socket_type(value: u8) -> &'static str {
+    match value {
+        value if value == libc::SOCK_STREAM as u8 => "STREAM",
+        value if value == libc::SOCK_DGRAM as u8 => "DGRAM",
+        value if value == libc::SOCK_SEQPACKET as u8 => "SEQPACKET",
+        _ => "UNKNOWN",
+    }
+}
+
+fn unix_diag_socket_state(value: u8) -> &'static str {
+    match value {
+        1 => "CONNECTED",
+        7 => "UNCONNECTED",
+        10 => "LISTEN",
+        _ => "UNKNOWN",
+    }
+}
+
+fn unix_diag_entry(entry: crate::netlink::UnixDiagEntry) -> NetEntry {
+    NetEntry {
+        family: "AF_UNIX".to_string(),
+        sock_type: unix_diag_socket_type(entry.kind).to_string(),
+        proto: "OTHER".to_string(),
+        state: unix_diag_socket_state(entry.state).to_string(),
+        local: entry.name,
+        remote: String::new(),
+        queued_rx_bytes: 0,
+        queued_tx_bytes: 0,
+        tcp_listen_backlog: 0,
+        udp_rx_alloc_bytes: 0,
+        udp_tx_alloc_bytes: 0,
+        drops: None,
+        inode: entry.inode,
+    }
+}
+
 fn parse_unix_table(path: &Path) -> Result<Vec<NetEntry>, NetworkReadError> {
     let content = std::fs::read(path).map_err(|error| NetworkReadError::from_io(&error))?;
     let mut entries = Vec::new();
@@ -429,10 +465,6 @@ fn socket_inodes(pid: &str) -> FdSocketScan {
     FdSocketScan { sockets: out, available: true, complete, error: first_error }
 }
 
-fn build_index(entries: Vec<NetEntry>) -> HashMap<u64, NetEntry> {
-    entries.into_iter().map(|e| (e.inode, e)).collect()
-}
-
 fn load_inet_table(
     net_dir: &Path,
     file: &'static str,
@@ -449,7 +481,7 @@ fn load_inet_table(
     }
 }
 
-fn load_unix_table(net_dir: &Path, errors: &mut Vec<NetworkTableError>) -> Vec<NetEntry> {
+fn load_unix_proc_table(net_dir: &Path, errors: &mut Vec<NetworkTableError>) -> Vec<NetEntry> {
     match parse_unix_table(&net_dir.join("unix")) {
         Ok(entries) => entries,
         Err(error) => {
@@ -457,6 +489,85 @@ fn load_unix_table(net_dir: &Path, errors: &mut Vec<NetworkTableError>) -> Vec<N
             Vec::new()
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn use_proc_unix_table() -> bool {
+    matches!(
+        std::env::var("PROCLENS_PROC_DIR"),
+        Ok(value) if !value.is_empty() && value != "/proc"
+    )
+}
+
+#[cfg(not(target_os = "linux"))]
+fn use_proc_unix_table() -> bool {
+    true
+}
+
+fn load_unix_table(
+    pid: &str,
+    net_dir: &Path,
+    errors: &mut Vec<NetworkTableError>,
+) -> Vec<NetEntry> {
+    if use_proc_unix_table() {
+        return load_unix_proc_table(net_dir, errors);
+    }
+    if !crate::netlink::available_for(pid) {
+        let error = std::io::Error::new(
+            std::io::ErrorKind::NotConnected,
+            "Unix sock_diag is unavailable for the target network namespace",
+        );
+        errors.push(NetworkTableError { table: "unix", error: NetworkReadError::from_io(&error) });
+        return Vec::new();
+    }
+    match crate::netlink::unix_entries() {
+        Ok(entries) => entries.into_iter().map(unix_diag_entry).collect(),
+        Err(error) => {
+            errors.push(NetworkTableError {
+                table: "unix",
+                error: NetworkReadError::from_io(&error),
+            });
+            Vec::new()
+        }
+    }
+}
+
+fn merge_table_entries(
+    tables: Vec<(&'static str, Vec<NetEntry>)>,
+    errors: &mut Vec<NetworkTableError>,
+) -> HashMap<u64, NetEntry> {
+    let mut counts: HashMap<u64, usize> = HashMap::new();
+    let mut owners: HashMap<u64, Vec<&'static str>> = HashMap::new();
+    for (table, entries) in &tables {
+        for entry in entries {
+            *counts.entry(entry.inode).or_default() += 1;
+            let table_owners = owners.entry(entry.inode).or_default();
+            if !table_owners.contains(table) {
+                table_owners.push(table);
+            }
+        }
+    }
+    for (inode, inode_owners) in &owners {
+        if counts.get(inode).copied().unwrap_or(0) < 2 {
+            continue;
+        }
+        for table in inode_owners {
+            let error = NetworkTableError { table, error: NetworkReadError::InvalidData };
+            if !errors.contains(&error) {
+                errors.push(error);
+            }
+        }
+    }
+
+    let mut index = HashMap::new();
+    for (_, entries) in tables {
+        for entry in entries {
+            if counts.get(&entry.inode).copied().unwrap_or(0) == 1 {
+                index.insert(entry.inode, entry);
+            }
+        }
+    }
+    index
 }
 
 #[cfg(target_os = "linux")]
@@ -522,26 +633,16 @@ fn table_observation(
     TableObservation { identities, errors }
 }
 
-fn load_table_index(net_dir: &Path) -> (HashMap<u64, NetEntry>, Vec<NetworkTableError>) {
+fn load_table_index(pid: &str, net_dir: &Path) -> (HashMap<u64, NetEntry>, Vec<NetworkTableError>) {
     let mut table_errors = Vec::new();
-    let mut index = HashMap::new();
-    index.extend(build_index(load_inet_table(net_dir, "tcp", "AF_INET", "TCP", &mut table_errors)));
-    index.extend(build_index(load_inet_table(
-        net_dir,
-        "tcp6",
-        "AF_INET6",
-        "TCP",
-        &mut table_errors,
-    )));
-    index.extend(build_index(load_inet_table(net_dir, "udp", "AF_INET", "UDP", &mut table_errors)));
-    index.extend(build_index(load_inet_table(
-        net_dir,
-        "udp6",
-        "AF_INET6",
-        "UDP",
-        &mut table_errors,
-    )));
-    index.extend(build_index(load_unix_table(net_dir, &mut table_errors)));
+    let tables = vec![
+        ("tcp", load_inet_table(net_dir, "tcp", "AF_INET", "TCP", &mut table_errors)),
+        ("tcp6", load_inet_table(net_dir, "tcp6", "AF_INET6", "TCP", &mut table_errors)),
+        ("udp", load_inet_table(net_dir, "udp", "AF_INET", "UDP", &mut table_errors)),
+        ("udp6", load_inet_table(net_dir, "udp6", "AF_INET6", "UDP", &mut table_errors)),
+        ("unix", load_unix_table(pid, net_dir, &mut table_errors)),
+    ];
+    let index = merge_table_entries(tables, &mut table_errors);
     (index, table_errors)
 }
 
@@ -554,7 +655,9 @@ fn required_families(
     let mut udp_ipv4 = false;
     let mut udp_ipv6 = false;
     for (_, inode) in fd_sockets {
-        let Some(entry) = index.get(inode) else { continue };
+        let Some(entry) = index.get(inode) else {
+            return (true, true, true, true);
+        };
         match (entry.proto.as_str(), entry.family.as_str()) {
             ("TCP", "AF_INET") => tcp_ipv4 = true,
             ("TCP", "AF_INET6") => tcp_ipv6 = true,
@@ -576,9 +679,9 @@ fn collect_attempt(pid: &str, attempt: usize, probe: &mut impl FnMut(usize)) -> 
     let net_dir = proc_root().join(pid).join("net");
     let fd_before = socket_inodes(pid);
     probe(attempt);
-    let (index, table_errors) = load_table_index(&net_dir);
+    let (index, table_errors) = load_table_index(pid, &net_dir);
     let first_observation = table_observation(&index, &table_errors);
-    let (second_index, second_errors) = load_table_index(&net_dir);
+    let (second_index, second_errors) = load_table_index(pid, &net_dir);
     let second_observation = table_observation(&second_index, &second_errors);
 
     let (need_ipv4, need_ipv6, _, _) = required_families(&fd_before.sockets, &index);
@@ -1267,5 +1370,86 @@ mod tests {
 
         std::env::remove_var("PROCLENS_PROC_DIR");
         assert_eq!(brief.net_devices, vec![("eth1".to_string(), 1)]);
+    }
+
+    #[test]
+    fn unmatched_fd_socket_requires_all_inet_families() {
+        let index = HashMap::new();
+        assert_eq!(required_families(&[(3, 4242)], &index), (true, true, true, true));
+    }
+
+    #[test]
+    fn unknown_socket_with_missing_ipv6_table_is_not_complete() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        write_empty_net_tables(root);
+        fs::remove_file(root.join("321/net/tcp6")).unwrap();
+        fs::create_dir_all(root.join("321/fd")).unwrap();
+        std::os::unix::fs::symlink("socket:[9999]", root.join("321/fd/3")).unwrap();
+        std::env::set_var("PROCLENS_PROC_DIR", root.to_str().unwrap());
+
+        let (_, brief) = collect("321");
+
+        std::env::remove_var("PROCLENS_PROC_DIR");
+        assert!(brief.tcp_ipv4_required);
+        assert!(brief.tcp_ipv6_required);
+        assert!(brief.udp_ipv4_required);
+        assert!(brief.udp_ipv6_required);
+        assert!(!brief.tcp_counts_complete());
+        assert!(!brief.inventory_complete);
+    }
+
+    #[test]
+    fn newline_forged_unix_row_cannot_replace_tcp_inode() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        write_empty_net_tables(root);
+        write(
+            &root.join("321/net/tcp"),
+            "  sl local_address rem_address st tx_queue:rx_queue tr tm->when retrnsmt uid timeout inode\n   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 4242 1 0000000000000000 0 0 0 0 0\n",
+        );
+        let mut unix = b"Num       RefCount Protocol Flags    Type St Inode Path\n".to_vec();
+        unix.extend_from_slice(
+            b"0000000000000000: 00000002 00000000 00000000 0001 01 6262 /tmp/attacker.sock\n",
+        );
+        unix.extend_from_slice(
+            b"0000000000000000: 00000002 00000000 00010000 0001 01 4242 /tmp/forged.sock\n",
+        );
+        fs::write(root.join("321/net/unix"), unix).unwrap();
+        std::env::set_var("PROCLENS_PROC_DIR", root.to_str().unwrap());
+
+        let (index, errors) = load_table_index("321", &root.join("321/net"));
+
+        std::env::remove_var("PROCLENS_PROC_DIR");
+        assert!(!index.contains_key(&4242));
+        assert!(index.contains_key(&6262));
+        assert!(errors
+            .contains(&NetworkTableError { table: "tcp", error: NetworkReadError::InvalidData }));
+        assert!(errors
+            .contains(&NetworkTableError { table: "unix", error: NetworkReadError::InvalidData }));
+    }
+
+    #[test]
+    fn duplicate_unix_inodes_are_rejected_regardless_of_row_order() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        write_empty_net_tables(root);
+        write(
+            &root.join("321/net/unix"),
+            "Num       RefCount Protocol Flags    Type St Inode Path\n\
+             0000000000000000: 00000002 00000000 00000000 0001 01 6262 /tmp/first.sock\n\
+             0000000000000000: 00000002 00000000 00010000 0001 01 6262 /tmp/second.sock\n",
+        );
+        std::env::set_var("PROCLENS_PROC_DIR", root.to_str().unwrap());
+
+        let (index, errors) = load_table_index("321", &root.join("321/net"));
+
+        std::env::remove_var("PROCLENS_PROC_DIR");
+        assert!(!index.contains_key(&6262));
+        assert!(errors
+            .contains(&NetworkTableError { table: "unix", error: NetworkReadError::InvalidData }));
     }
 }
