@@ -5,7 +5,8 @@
 ProcPrism is a pure userspace Rust CLI that inspects running processes through
 Linux procfs. It supports one-shot reports (`procprism <PID>`) and an interactive
 live dashboard (`procprism`). It reports memory pressure/layout, network and
-socket statistics, I/O, ELF regions, and thread information. There is no kernel
+socket statistics, I/O, ELF regions, thread information, system CPU/memory/PSI,
+PSS, descriptor inventories, and live health timelines. There is no kernel
 module and no requirement for kernel headers, QEMU, or privileged containers.
 
 The userspace migration and planned correctness remediation are complete. No
@@ -17,10 +18,15 @@ first userspace release.
 | File | Purpose |
 |------|---------|
 | `src/main.rs` | CLI entry and argument parsing via `clap` |
-| `src/collector.rs` | Snapshot assembly from all data sources |
+| `src/collector.rs` | Standard/extended snapshot assembly and reusable sampling state |
 | `src/procfs.rs` | Procfs readers and parsers |
-| `src/live.rs` | Interactive live event loop, history navigation, and picker handoff |
-| `src/dashboard.rs` | Responsive live-view metric cards, trends, tables, and detail panels |
+| `src/system.rs` | System CPU, memory, load, vmstat, and PSI sampling |
+| `src/process_extra.rs` | Extended process memory, scheduling, isolation, security, and paths |
+| `src/fd.rs` | Bounded file-descriptor inventory and limit reporting |
+| `src/insights.rs` | Health findings, visibility notes, and timeline events |
+| `src/xray.rs` | X-Ray screens, baseline comparison, command palette, and help |
+| `src/live.rs` | Interactive classic/X-Ray event loop, history navigation, and picker handoff |
+| `src/dashboard.rs` | Responsive classic-view metric cards, trends, tables, and detail panels |
 | `src/chooser.rs`, `src/process_picker.rs` | Startup chooser and process selection |
 | `src/render.rs` | One-shot output formatting and section filtering |
 | `src/net.rs` | Socket inode mapping and `/proc/net` parsing |

@@ -31,7 +31,7 @@ fn add_fake_process(root: &Path, pid: u32) {
     let pid = pid.to_string();
     write(
         &root.join(format!("{pid}/status")),
-        "Name:\tfoo\nUid:\t1000\t1000\t1000\t1000\nVmRSS:\t  1024 kB\nVmSize:\t  2048 kB\nVmSwap:\t    64 kB\nRssAnon:\t   512 kB\nRssFile:\t   256 kB\nRssShmem:\t   128 kB\n",
+        "Name:\tfoo\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\nVmPeak:\t  4096 kB\nVmHWM:\t  1024 kB\nVmRSS:\t  1024 kB\nVmSize:\t  2048 kB\nVmSwap:\t    64 kB\nRssAnon:\t   512 kB\nRssFile:\t   256 kB\nRssShmem:\t   128 kB\nThreads:\t1\nvoluntary_ctxt_switches:\t10\nnonvoluntary_ctxt_switches:\t2\nNoNewPrivs:\t1\nSeccomp:\t2\n",
     );
     write(
         &root.join(format!("{pid}/stat")),
@@ -74,11 +74,47 @@ fn add_fake_process(root: &Path, pid: u32) {
     );
     fs::create_dir_all(root.join(format!("{pid}/fd"))).unwrap();
     std::os::unix::fs::symlink("socket:[4242]", root.join(format!("{pid}/fd/3"))).unwrap();
+    write(&root.join(format!("{pid}/fdinfo/3")), "pos:\t0\nflags:\t02\nino:\t4242\n");
+    write(
+        &root.join(format!("{pid}/limits")),
+        "Max open files            1024                 4096                 files\n",
+    );
+    write(&root.join(format!("{pid}/schedstat")), "1000000 2000000 42\n");
+    write(&root.join(format!("{pid}/cgroup")), "0::/user.slice/demo.scope\n");
+    write(
+        &root.join(format!("{pid}/smaps_rollup")),
+        "00400000-00412000 ---p 00000000 00:00 0 [rollup]\nRss: 1024 kB\nPss: 768 kB\nPrivate_Dirty: 512 kB\n",
+    );
 }
 
 fn fake_proc(pids: &[u32]) -> TempDir {
     let dir = TempDir::new().unwrap();
     write(&dir.path().join("uptime"), "1000.00 0.00\n");
+    write(
+        &dir.path().join("stat"),
+        "cpu  100 0 50 1000 10 0 5 0 0 0\ncpu0 50 0 25 500 5 0 2 0 0 0\ncpu1 50 0 25 500 5 0 3 0 0 0\nctxt 12345\nprocesses 100\nprocs_running 1\nprocs_blocked 0\nbtime 1700000000\n",
+    );
+    write(
+        &dir.path().join("meminfo"),
+        "MemTotal:       16000000 kB\nMemAvailable:    8000000 kB\nMemFree:         4000000 kB\nBuffers:         100000 kB\nCached:         2000000 kB\nSwapTotal:       1000000 kB\nSwapFree:         900000 kB\n",
+    );
+    write(&dir.path().join("loadavg"), "0.50 0.40 0.30 1/100 123\n");
+    write(
+        &dir.path().join("vmstat"),
+        "pgfault 100\npgmajfault 2\npswpin 0\npswpout 0\noom_kill 0\n",
+    );
+    write(
+        &dir.path().join("pressure/cpu"),
+        "some avg10=1.00 avg60=2.00 avg300=3.00 total=10\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+    );
+    write(
+        &dir.path().join("pressure/memory"),
+        "some avg10=0.50 avg60=1.00 avg300=2.00 total=10\nfull avg10=0.25 avg60=0.50 avg300=1.00 total=5\n",
+    );
+    write(
+        &dir.path().join("pressure/io"),
+        "some avg10=0.25 avg60=0.50 avg300=1.00 total=10\nfull avg10=0.10 avg60=0.20 avg300=0.30 total=5\n",
+    );
     for &pid in pids {
         add_fake_process(dir.path(), pid);
     }
@@ -381,6 +417,98 @@ fn overview_first_frame_has_scaled_lanes_and_gaps() {
     assert!(text.contains("N/A (no TCP lifetime counters)"));
     assert!(text.contains("CPU Usage (lifetime avg):"));
     assert!(!text.contains("CPU Usage:       N/A"));
+    child.send(b"q");
+    let status = child
+        .wait_with_output(&mut output, Duration::from_secs(5))
+        .expect("child did not exit after q");
+    assert!(libc::WIFEXITED(status), "child did not exit normally: {status}");
+    assert_eq!(libc::WEXITSTATUS(status), 0);
+}
+
+#[test]
+fn xray_screens_show_extended_data_and_baseline_comparison() {
+    let proc = fake_proc(&[123]);
+    let mut child = spawn_pty(proc.path(), None);
+    child.set_winsize(100, 132);
+    let mut output = Vec::new();
+    open_process_list(&mut child, &mut output);
+    child.send(b"\r");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
+        output,
+        b"Mode: live follow"
+    )));
+
+    child.send(b"6");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
+        contains(output, b"PROC PRISM - X-RAY") && contains(output, b"Health overview")
+    }));
+    child.send(b"7");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
+        contains(output, b"CPU cores") && contains(output, b"Pressure stall information")
+    }));
+    child.send(b"8");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
+        contains(output, b"File descriptors") && contains(output, b"socket:[4242]")
+    }));
+    child.send(b"9");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
+        contains(output, b"Event timeline")
+    }));
+
+    child.send(b"p");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
+        contains(output, b"Pinned comparison")
+    }));
+    child.send(b"x");
+    let classic_start = output.len();
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
+        contains(&output[classic_start..], b"PROC PRISM - LIVE VIEW")
+            && contains(&output[classic_start..], b"Current section: Overview")
+    }));
+    child.send(b"q");
+    let status = child
+        .wait_with_output(&mut output, Duration::from_secs(5))
+        .expect("child did not exit after q");
+    assert!(libc::WIFEXITED(status), "child did not exit normally: {status}");
+    assert_eq!(libc::WEXITSTATUS(status), 0);
+}
+
+#[test]
+fn xray_command_palette_and_help_navigation() {
+    let proc = fake_proc(&[123]);
+    let mut child = spawn_pty(proc.path(), None);
+    let mut output = Vec::new();
+    open_process_list(&mut child, &mut output);
+    child.send(b"\r");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
+        output,
+        b"Mode: live follow"
+    )));
+    child.send(b"7");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
+        contains(output, b"CPU cores")
+    }));
+
+    child.send(b":");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
+        contains(output, "Enter run · Esc cancel".as_bytes())
+    }));
+    child.send(b"files\r");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
+        contains(output, b"File descriptors") && contains(output, b"RLIMIT_NOFILE")
+    }));
+
+    child.send(b"?");
+    let help_start = output.len();
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
+        contains(&output[help_start..], b"Keyboard")
+            && contains(&output[help_start..], b"Command palette")
+    }));
+    child.send(b"\x1b");
+    let files_start = output.len();
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
+        contains(&output[files_start..], b"File descriptors")
+    }));
     child.send(b"q");
     let status = child
         .wait_with_output(&mut output, Duration::from_secs(5))

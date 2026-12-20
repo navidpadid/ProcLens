@@ -1,6 +1,7 @@
 use crate::chooser::{self, ChooserOutcome};
 use crate::collector::{
-    capture_snapshot, capture_snapshot_with_sampler, Sampler, Snapshot, ThreadInfo, View,
+    capture_snapshot, capture_snapshot_with_sampler_mode, CaptureMode, Sampler, Snapshot,
+    ThreadInfo, View,
 };
 use crate::config::{
     color_code, C_BLUE, C_CYAN, C_GREEN, C_MAGENTA, C_RESET, C_YELLOW, MAX_SNAPSHOTS,
@@ -12,6 +13,7 @@ use crate::render;
 use crate::tui::{self, TerminalGuard};
 use crate::ui::{self, Line, Style, Tone};
 use crate::util;
+use crate::xray::{self, XrayState, XrayView};
 use anyhow::{anyhow, Result};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::collections::VecDeque;
@@ -129,6 +131,20 @@ fn reset_view_history(ring: &mut RingBuffer, sampler: &mut Sampler, force_captur
         *sampler = Sampler::new();
     }
     *force_capture = true;
+}
+
+fn enter_xray(
+    view: XrayView,
+    xray_state: &mut XrayState,
+    ring: &mut RingBuffer,
+    force_capture: &mut bool,
+) {
+    xray_state.enter(view);
+    let needs_extended = ring.get_by_offset(0).map_or(true, |snapshot| !snapshot.extended);
+    ring.browse_offset = 0;
+    if needs_extended {
+        *force_capture = true;
+    }
 }
 
 pub struct RingBuffer {
@@ -352,6 +368,29 @@ fn render_live_frame(
     }
     body.push_str(&dashboard::render(snap, &history, width));
     let content = format!("{header}{body}");
+    tui::draw_frame(&content, scroll, page_lines);
+}
+
+fn render_xray_frame(
+    snap: &Snapshot,
+    ring: &RingBuffer,
+    xray_state: &XrayState,
+    capture_error: Option<&str>,
+    scroll: &mut usize,
+    page_lines: &mut usize,
+) {
+    let width = tui::terminal_size().map(|(_, width)| width).unwrap_or(80);
+    let history_end = ring.len().saturating_sub(ring.browse_offset);
+    let history: Vec<&Snapshot> = ring.buf.iter().take(history_end).collect();
+    let content = xray::render(
+        snap,
+        &history,
+        xray_state,
+        width,
+        ring.browse_offset,
+        ring.len(),
+        capture_error,
+    );
     tui::draw_frame(&content, scroll, page_lines);
 }
 
@@ -1020,6 +1059,7 @@ pub fn run_live() -> Result<()> {
 
     let mut ring = RingBuffer::new();
     let mut sampler = Sampler::new();
+    let mut xray_state = XrayState::default();
     let mut capture_error: Option<String> = None;
     let mut process_start_time: Option<u64> = None;
     let mut handoff_identity = initial_start_time;
@@ -1038,7 +1078,9 @@ pub fn run_live() -> Result<()> {
             if ring.browse_offset == 0
                 && (force_capture || last_capture.map_or(true, |last| last.elapsed() >= refresh))
             {
-                match capture_snapshot_with_sampler(&pid, view, &mut sampler) {
+                let capture_mode =
+                    if xray_state.active { CaptureMode::Extended } else { CaptureMode::Standard };
+                match capture_snapshot_with_sampler_mode(&pid, view, &mut sampler, capture_mode) {
                     Ok(snap) => {
                         if !handoff_matches(handoff_identity, snap.basic.start_time_ticks) {
                             capture_error =
@@ -1049,6 +1091,7 @@ pub fn run_live() -> Result<()> {
                                 && process_start_time != Some(snap.basic.start_time_ticks)
                             {
                                 ring.clear();
+                                xray_state.baseline = None;
                                 content_scroll = 0;
                             }
                             process_start_time = Some(snap.basic.start_time_ticks);
@@ -1068,13 +1111,24 @@ pub fn run_live() -> Result<()> {
 
             if dirty {
                 if let Some(current) = ring.get_by_offset(ring.browse_offset) {
-                    render_live_frame(
-                        current,
-                        &ring,
-                        capture_error.as_deref(),
-                        &mut content_scroll,
-                        &mut scroll_page,
-                    );
+                    if xray_state.active {
+                        render_xray_frame(
+                            current,
+                            &ring,
+                            &xray_state,
+                            capture_error.as_deref(),
+                            &mut content_scroll,
+                            &mut scroll_page,
+                        );
+                    } else {
+                        render_live_frame(
+                            current,
+                            &ring,
+                            capture_error.as_deref(),
+                            &mut content_scroll,
+                            &mut scroll_page,
+                        );
+                    }
                 } else if let Some(error) = &capture_error {
                     render_live_error(&pid, view, error, &mut content_scroll, &mut scroll_page);
                 }
@@ -1118,7 +1172,114 @@ pub fn run_live() -> Result<()> {
             };
             dirty = true;
 
+            if xray_state.command_open {
+                match key {
+                    KeyCode::Esc => {
+                        xray_state.command_open = false;
+                        xray_state.command_input.clear();
+                    }
+                    KeyCode::Enter => {
+                        let action = xray::parse_command(&xray_state.command_input);
+                        xray_state.command_open = false;
+                        xray_state.command_input.clear();
+                        match action {
+                            xray::CommandAction::None => {
+                                xray_state.message = Some("Unknown command".to_string());
+                            }
+                            xray::CommandAction::Close => {}
+                            xray::CommandAction::Xray(view) => {
+                                enter_xray(view, &mut xray_state, &mut ring, &mut force_capture);
+                            }
+                            xray::CommandAction::Classic(new_view) => {
+                                view = new_view;
+                                xray_state.active = false;
+                                reset_view_history(&mut ring, &mut sampler, &mut force_capture);
+                                content_scroll = 0;
+                            }
+                            xray::CommandAction::ToggleBaseline => {
+                                if let Some(snapshot) = ring.get_by_offset(ring.browse_offset) {
+                                    xray_state.toggle_baseline(snapshot);
+                                }
+                            }
+                            xray::CommandAction::Follow => {
+                                resume_follow(&mut ring, &mut sampler, &mut force_capture);
+                                force_capture = true;
+                            }
+                            xray::CommandAction::Refresh => {
+                                force_capture = true;
+                            }
+                            xray::CommandAction::Help => {
+                                xray_state.help_open = true;
+                            }
+                            xray::CommandAction::Quit => break,
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        xray_state.command_input.pop();
+                    }
+                    KeyCode::Char(ch) => {
+                        xray_state.command_input.push(ch);
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+
+            if xray_state.help_open {
+                if matches!(key, KeyCode::Esc | KeyCode::Char('?' | 'q') | KeyCode::F(1)) {
+                    xray_state.help_open = false;
+                }
+                continue;
+            }
+
             match key {
+                KeyCode::Char('6') => {
+                    enter_xray(XrayView::Insights, &mut xray_state, &mut ring, &mut force_capture);
+                    content_scroll = 0;
+                }
+                KeyCode::Char('7') => {
+                    enter_xray(XrayView::System, &mut xray_state, &mut ring, &mut force_capture);
+                    content_scroll = 0;
+                }
+                KeyCode::Char('8') => {
+                    enter_xray(XrayView::Files, &mut xray_state, &mut ring, &mut force_capture);
+                    content_scroll = 0;
+                }
+                KeyCode::Char('9') => {
+                    enter_xray(XrayView::Timeline, &mut xray_state, &mut ring, &mut force_capture);
+                    content_scroll = 0;
+                }
+                KeyCode::Tab if xray_state.active => {
+                    xray_state.view = xray_state.view.next();
+                    xray_state.message = None;
+                    content_scroll = 0;
+                }
+                KeyCode::BackTab if xray_state.active => {
+                    xray_state.view = xray_state.view.previous();
+                    xray_state.message = None;
+                    content_scroll = 0;
+                }
+                KeyCode::Char('x') if xray_state.active => {
+                    xray_state.active = false;
+                    xray_state.help_open = false;
+                    xray_state.command_open = false;
+                    xray_state.message = None;
+                    content_scroll = 0;
+                }
+                KeyCode::Char('p') if xray_state.active => {
+                    if let Some(snapshot) = ring.get_by_offset(ring.browse_offset) {
+                        xray_state.toggle_baseline(snapshot);
+                    }
+                }
+                KeyCode::Char(':') if xray_state.active => {
+                    xray_state.command_open = true;
+                    xray_state.command_input.clear();
+                    xray_state.message = None;
+                }
+                KeyCode::Char('?') | KeyCode::F(1) if xray_state.active => {
+                    xray_state.help_open = true;
+                    xray_state.message = None;
+                }
                 KeyCode::PageUp => {
                     content_scroll = content_scroll.saturating_sub(scroll_page);
                 }
@@ -1127,26 +1288,46 @@ pub fn run_live() -> Result<()> {
                 }
                 KeyCode::Char('1') => {
                     view = View::Memory;
+                    xray_state.active = false;
+                    xray_state.help_open = false;
+                    xray_state.command_open = false;
+                    xray_state.message = None;
                     reset_view_history(&mut ring, &mut sampler, &mut force_capture);
                     content_scroll = 0;
                 }
                 KeyCode::Char('2') => {
                     view = View::Network;
+                    xray_state.active = false;
+                    xray_state.help_open = false;
+                    xray_state.command_open = false;
+                    xray_state.message = None;
                     reset_view_history(&mut ring, &mut sampler, &mut force_capture);
                     content_scroll = 0;
                 }
                 KeyCode::Char('3') => {
                     view = View::Threads;
+                    xray_state.active = false;
+                    xray_state.help_open = false;
+                    xray_state.command_open = false;
+                    xray_state.message = None;
                     reset_view_history(&mut ring, &mut sampler, &mut force_capture);
                     content_scroll = 0;
                 }
                 KeyCode::Char('4') => {
                     view = View::Io;
+                    xray_state.active = false;
+                    xray_state.help_open = false;
+                    xray_state.command_open = false;
+                    xray_state.message = None;
                     reset_view_history(&mut ring, &mut sampler, &mut force_capture);
                     content_scroll = 0;
                 }
                 KeyCode::Char('5') => {
                     view = View::Overview;
+                    xray_state.active = false;
+                    xray_state.help_open = false;
+                    xray_state.command_open = false;
+                    xray_state.message = None;
                     reset_view_history(&mut ring, &mut sampler, &mut force_capture);
                     content_scroll = 0;
                 }
@@ -1184,7 +1365,17 @@ pub fn run_live() -> Result<()> {
                                 continue;
                             }
                             let mut new_sampler = Sampler::new();
-                            match capture_snapshot_with_sampler(&new_pid, view, &mut new_sampler) {
+                            let capture_mode = if xray_state.active {
+                                CaptureMode::Extended
+                            } else {
+                                CaptureMode::Standard
+                            };
+                            match capture_snapshot_with_sampler_mode(
+                                &new_pid,
+                                view,
+                                &mut new_sampler,
+                                capture_mode,
+                            ) {
                                 Ok(snap) => {
                                     if !handoff_matches(new_start_time, snap.basic.start_time_ticks)
                                     {
@@ -1198,6 +1389,7 @@ pub fn run_live() -> Result<()> {
                                         sampler = new_sampler;
                                         process_start_time = Some(snap.basic.start_time_ticks);
                                         handoff_identity = None;
+                                        xray_state.baseline = None;
                                         ring.clear();
                                         content_scroll = 0;
                                         ring.push(snap);
@@ -1262,6 +1454,7 @@ mod tests {
             io_stats: Default::default(),
             threads: Vec::new(),
             thread_count: 0,
+            ..Snapshot::default()
         }
     }
 

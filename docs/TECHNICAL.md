@@ -15,6 +15,10 @@ ProcPrism is a pure userspace Rust application. It reads directly from standard 
 - `NETLINK_SOCK_DIAG` — lifetime TCP bytes/packets/retransmits, interface indices, and trusted Unix socket records
 - `/proc/<pid>/net/unix` — Unix socket fixture input only; real Linux uses length-delimited netlink names
 - `/proc/<pid>/exe` — ELF `.text`/`.data`/`.bss` sections, `PT_LOAD` fallback ranges and load bias, with `.bss` bounds read via `goblin`
+- `/proc/stat`, `/proc/meminfo`, `/proc/loadavg`, `/proc/vmstat` — system CPU, memory, load, and VM activity
+- `/proc/pressure/{cpu,memory,io}` — system-wide PSI stall averages
+- `/proc/<pid>/smaps_rollup` — PSS and proportional memory accounting
+- `/proc/<pid>/{schedstat,cgroup,ns/*,limits,fdinfo/*}` — scheduling, isolation, descriptor limits, and FD metadata
 
 No kernel module is required. No `insmod`/`rmmod`. No kernel headers at build time.
 
@@ -24,14 +28,19 @@ No kernel module is required. No `insmod`/`rmmod`. No kernel headers at build ti
 |--------|---------|
 | `main.rs` | CLI entry, arg parsing via `clap` |
 | `chooser.rs` | Startup target chooser for the process list, direct PID entry, or quit |
-| `collector.rs` | Snapshot assembly and reusable per-ID CPU tick sampling |
+| `collector.rs` | Snapshot assembly, standard/extended capture modes, and reusable per-ID CPU/system tick sampling |
 | `procfs.rs` | `/proc` filesystem readers, process enumeration, and numeric UID parsing |
+| `system.rs` | System CPU/core rates, load, memory, swap, vmstat counters/rates, and PSI |
+| `process_extra.rs` | Extended status, schedstat, smaps-rollup PSS, cgroups, namespaces, credentials, capabilities, security, and paths |
+| `fd.rs` | Bounded FD inventory, target classification, fdinfo flags/positions, and RLIMIT_NOFILE |
+| `insights.rs` | Rule-based health findings, visibility notes, and timeline event detection |
+| `xray.rs` | X-Ray Insights, System, Files, Timeline, baseline comparison, help, and command palette rendering |
 | `net.rs` | Socket inode mapping, `/proc/net` parsing, route lookup, and metric separation |
 | `netlink.rs` | Linux `NETLINK_SOCK_DIAG` TCP counters and trusted Unix socket diagnostics |
 | `elf.rs` | ELF section/program-header layout and exact `.bss` bounds via `goblin` |
-| `render.rs` | Output formatting and section filtering |
-| `live.rs` | Live dashboard event loop, history navigation, picker handoff, terminal-sized viewport, and synchronized frame output |
-| `dashboard.rs` | Responsive live-view composition: metric cards, trends, gauges, process/thread summaries, socket tables, and detail panels |
+| `render.rs` | One-shot output formatting and section filtering |
+| `live.rs` | Live dashboard and X-Ray event loop, history navigation, picker handoff, terminal-sized viewport, and synchronized frame output |
+| `dashboard.rs` | Responsive classic live-view composition: metric cards, trends, gauges, process/thread summaries, socket tables, and detail panels |
 | `process_picker.rs` | Interactive process list, filtering/sorting/selection state, CPU refresh, and handoff |
 | `tui.rs` | Shared alternate-screen terminal ownership and fixed-header/body frame rendering |
 | `ui.rs` | Semantic colors, styled spans, top bars, tabs, badges, panels, cards, gauges, key hints, and legacy live-output section polishing |
@@ -250,6 +259,39 @@ to C0/C1 controls, the escaping covers Unicode bidi overrides/isolates,
 zero-width/BOM formatting, and tag characters while preserving printable
 Unicode.
 
+## X-Ray Live Diagnostics
+
+X-Ray is a live-only extension of the classic dashboard. `CaptureMode::Standard`
+keeps the existing one-shot and classic capture path; `CaptureMode::Extended`
+adds `system`, `process_extra`, and `fd_inventory` fields to the same snapshot.
+The system collectors run in both modes so system baselines stay valid across
+process changes, while expensive process-extra and FD reads occur only for
+X-Ray screens. The sampler owns independent system CPU and vmstat baselines, so
+PID changes reset process rates without invalidating system rates.
+
+The four X-Ray views are intentionally separate from the one-shot `View` enum:
+
+- **Insights** applies documented thresholds to live samples: CPU/PSI pressure,
+  available memory, swap, D-state threads, run-queue wait, descriptor-limit use,
+  retransmits, and visibility gaps. Missing sources produce informational
+  `Visibility notes`; they do not produce a fabricated healthy state.
+- **System** renders load/uptime, aggregate and per-core CPU rates, memory and
+  swap, vmstat event rates, and PSI some/full averages. Rates require two valid
+  samples; counters that reset or disappear invalidate the affected rate.
+- **Files** shows process paths, cwd/root/exe, cgroup and namespace membership,
+  UID/GID/capabilities/seccomp/LSM context, scheduling counters, memory peaks,
+  PSS breakdown, and descriptor details. Descriptor details keep the lowest
+  512 FDs in deterministic order while counts include all discovered entries.
+- **Timeline** correlates retained samples, CPU/RSS/system/network trends, and
+  state transitions. A pinned snapshot supports deltas; unavailable metrics are
+  labelled instead of being compared as zero.
+
+X-Ray `health` is a heuristic triage label, not a security or leak verdict.
+`smaps_rollup` PSS is proportional accounting and must not be added to RSS.
+RLIMIT_NOFILE percentages use only a finite soft limit. The command palette and
+help are part of the same live frame renderer, so they preserve width bounds,
+synchronized updates, and terminal restoration behavior.
+
 ## Build and Release Integrity
 
 `build.rs` accepts a `PROCPRISM_VERSION` override and strips one leading `v`, so
@@ -281,3 +323,8 @@ and existing GitHub releases fail the workflow, and assets are not overwritten.
 - Unix socket names come from a same-network-namespace netlink dump on real Linux; if that dump is unavailable, Unix data is explicitly incomplete instead of trusting forgeable procfs text
 - UDP interface association uses target route-table lookup and is reported as `unknown` when no safe route exists
 - Connected-socket interface inference uses `/proc/net/route`/`ipv6_route`, not a full `RTM_GETROUTE` policy-routing implementation
+- PSI depends on kernel configuration and may be unavailable; X-Ray reports this rather than synthesizing pressure values
+- X-Ray extended inventory can add procfs reads for `smaps_rollup`, descriptors, namespaces, and fdinfo; hidepid/container permissions may make individual sources unavailable
+- X-Ray descriptor details are capped at 512 entries even though totals count all discovered FDs
+- Health findings are threshold-based triage, not proof of a memory leak, intrusion, or root cause
+- PSS and RSS answer different accounting questions and must not be added together

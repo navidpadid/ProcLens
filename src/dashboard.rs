@@ -1619,6 +1619,7 @@ mod tests {
                 },
             ],
             thread_count: 2,
+            ..Snapshot::default()
         }
     }
 

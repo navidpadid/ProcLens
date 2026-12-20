@@ -7,7 +7,7 @@ make test
 ```
 
 Tests pure helpers and procfs parsing with fake `/proc` fixtures via `PROCPRISM_PROC_DIR`.
-Current suite inventory: 145 unit + 21 integration + 16 PTY + 6 release-pipeline
+Current suite inventory: 181 unit + 21 integration + 18 PTY + 6 release-pipeline
 tests, plus 14 Docker E2E assertions.
 
 ## Manual Testing
@@ -21,6 +21,8 @@ tests, plus 14 Docker E2E assertions.
 
 # Chooser shortcuts: 1/p/l process list, 2/i/m PID, 3/q/Esc quit
 # Picker shortcuts: / filter, s sort, r refresh, m manual PID, Enter select
+# Live X-Ray: 6 insights, 7 system, 8 files, 9 timeline, x classic, p pin
+# X-Ray palette/help: ':' commands, ? or F1 help, Tab/BackTab screen cycle
 
 # With fake proc for deterministic testing
 PROCPRISM_PROC_DIR=/tmp/fake_proc ./target/release/procprism 123
@@ -108,8 +110,22 @@ behavior, and `status: unavailable` handling.
 - `collector.rs` — reusable per-ID CPU sampling, validity-aware
   CPU/IO/network/per-socket rates, fresh-session lifetime-average fallback,
   counter resets, membership changes, family-scoped coverage reasons, split
-  heap/stack aggregation, sampling resets, PID/exec-generation validation, and
-  ELF cache lifecycle
+  heap/stack aggregation, sampling resets, PID/exec-generation validation,
+  standard versus extended capture, system sampler baselines, and ELF cache
+  lifecycle
+- `system.rs` — CPU/core, load, memory, vmstat, and PSI parsing plus rate
+  validity and unavailable-counter behavior
+- `process_extra.rs` — extended status/security parsing, schedstat, smaps
+  rollup PSS, cgroups with colon-containing paths, namespace identity, LSM
+  context, paths, and malformed/missing data handling
+- `fd.rs` — target classification, fdinfo flags/positions, limits and
+  utilization, deterministic ordering, missing directories, and the 512-detail
+  cap versus full counts
+- `insights.rs` — CPU/PSI/memory/FD/network/scheduling heuristics, RSS growth
+  thresholds, explicit visibility gaps, health summaries, and timeline events
+- `xray.rs` — bounded rendering at 24/48/80/132/180 columns, all four X-Ray
+  views, health content, baseline comparison, UTF-8-safe wrapping, command
+  parsing, and help/palette rendering
 - `process_picker.rs` — filter/sort/selection reconciliation, start-time
   identity, CPU refresh/pruning, preservation of last-good rows/selection/scroll
   across a failed scan, numeric UID rendering and `N/A` fallback,
@@ -134,7 +150,9 @@ behavior, and `status: unavailable` handling.
   list refresh, chooser scrolling at 80×6, picker cancellation and `0`
   switching, terminal restore, type-ahead/history behavior, first-frame lifetime
   CPU fallback, scaled overview lanes with middle-dot gaps, synchronized bounded
-  frames with resize and `PgUp`/`PgDn` viewport support, and `NO_COLOR=1`
+  frames with resize and `PgUp`/`PgDn` viewport support, X-Ray screens,
+  descriptor/system/security data, baseline pinning, command palette, help, and
+  `NO_COLOR=1`
 - `tests/release_pipeline.rs` — local tag-collision failure, release archive
   contents/checksum smoke tests, installer `--arch` validation, explicit
   CA-bundle Docker build branches, serialized main-only release workflow
@@ -170,3 +188,10 @@ the visible list against `ps -e -o pid,uid,comm,args`, confirm the numeric UID
 column (or `N/A`), confirm the first CPU value is a labelled lifetime average
 when available and later samples are plausible, check short-lived and
 permission-limited processes, and exercise `0` switching plus cancellation.
+For X-Ray, compare system CPU/memory/PSI with `/proc/stat`, `/proc/meminfo`,
+and `/proc/pressure`, compare PSS with `smaps_rollup`, and verify descriptor
+counts/targets/flags against `ls -l /proc/<pid>/fd` and `fdinfo`. Exercise
+missing/permission-denied sources, finite/unlimited RLIMIT_NOFILE, baseline
+pinning across process changes, command-palette navigation, and scrolling of
+long System/Files/Timeline screens. Confirm unavailable sources never turn into
+zero-valued healthy findings.

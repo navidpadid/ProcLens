@@ -44,6 +44,7 @@
 - **ELF Section Analysis**: Binary base address and section boundaries
 - **Pure Userspace**: No kernel module — reads directly from `/proc` (status, stat, maps, io, task, fd, net)
 - **Live Dashboard Mode**: No-arg mode samples on a monotonic 1s timer with per-second network/I/O rates, recent trend plots, and switchable Memory, Network, Threads, and I/O sections. A semantic color theme, section tabs, framed panels, key hints, and a status bar keep dense metrics readable. Alternate-screen synchronized rendering avoids full-screen flicker, and oversized views scroll with `PgUp`/`PgDn`.
+- **X-Ray Live Diagnostics**: Press `6`-`9` for automated health insights, system-wide CPU/memory/PSI/vmstat, file-descriptor and security inventories, and a timeline with pinned baselines. Press `:` for a command palette, `?` for help, and `p` to pin a comparison snapshot.
 - **Interactive Process Picker**: No-argument startup offers a chooser for a live, sortable/filterable process list or direct PID entry; CPU rates appear after two samples and PID reuse is guarded by process start time.
 - **Comprehensive Testing**: Unit tests with Devbox
 - **Code Quality**: `make check` runs formatting, clippy, and tests with CI enforcement
@@ -202,6 +203,35 @@ but sampling baselines are re-established immediately so rates never average
 the time spent in the picker. The first dashboard frame after selection shows
 the labelled lifetime average until a fresh live rate is ready.
 
+## Live X-Ray Diagnostics
+
+The classic views remain on `1`-`5`. X-Ray adds four screens without changing
+one-shot output:
+
+| Key | Screen | Contents |
+|-----|--------|----------|
+| `6` | Insights | Health summary, process CPU/memory/thread/FD cards, PSS and memory peaks, and rule-based findings with explicit visibility notes |
+| `7` | System | Load, per-core CPU rates, memory and swap, PSI stalls, vmstat activity, uptime, and source errors |
+| `8` | Files | Bounded descriptor inventory, open targets and flags, RLIMIT_NOFILE use, cwd/root/exe, cgroups, namespaces, credentials, capabilities, seccomp, and scheduler counters |
+| `9` | Timeline | Retained CPU/RSS/system/network trends, process state-change events, and delta comparison against a pinned baseline |
+
+X-Ray captures use an extended mode so expensive descriptor and process-extra
+reads happen only when these screens need them. Classic live sampling keeps its
+standard mode. Descriptor details are capped at the lowest 512 FDs while totals
+still count every discovered descriptor. Missing `smaps_rollup`, PSI, permissions,
+or other sources are reported as `N/A`/partial rather than filled with zeroes.
+
+| Key | Action |
+|-----|--------|
+| `6`-`9` | Open an X-Ray screen |
+| `Tab` / `BackTab` | Cycle X-Ray screens |
+| `x` | Return to the last classic view |
+| `p` | Pin or clear the baseline snapshot |
+| `:` | Open the command palette (`system`, `files`, `timeline`, `memory`, `pin`, `follow`, `refresh`, `help`, `quit`) |
+| `?` / `F1` | Open keyboard help |
+| `Up`/`Down`, `PgUp`/`PgDn` | Browse retained snapshots or scroll the current view |
+| `f` | Resume live follow after history browsing |
+
 ## Release Binaries
 
 Download prebuilt binaries from GitHub Releases:
@@ -352,7 +382,10 @@ flowchart TB
 ProcPrism/
 ├── .github/            # CI/CD workflows (GitHub Actions)
 ├── docs/               # Detailed documentation
-├── src/                # Rust source (main, collector, procfs, dashboard, live, ui, util, config)
+├── src/                # Rust source (collector, procfs, dashboard, xray, insights, live, ui)
+│   ├── system.rs       # System CPU, memory, vmstat, load, and PSI sampling
+│   ├── process_extra.rs # Extended status, smaps rollup, cgroups, namespaces, security
+│   ├── fd.rs           # Bounded file-descriptor inventory and limits
 │   └── bin/test_multithread.rs  # Rust helper for multi-thread testing
 ├── Cargo.toml          # Rust manifest
 ├── devbox.json         # Devbox toolchain environment
@@ -378,6 +411,7 @@ ProcPrism/
 - KPRIO: Raw kernel priority from `stat`; normal threads commonly show `nice + 20` (nice 0 appears as 20). NICE is the separate nice value (-20 to 19).
 - CPU_AFFINITY: Shows which CPUs the thread can run on. The full thread table remains TID-ordered; only the live hotspot list sorts valid CPU samples first and invalid samples last. Thread/hotspot CPU bars share a zero-based 100% scale; per-thread samples cap at one CPU, tiny nonzero bars keep a one-cell marker, and invalid samples show `N/A` without a bar. Live frames use synchronized alternate-screen updates and `PgUp`/`PgDn` scrolling when content exceeds the terminal height.
 - Overview sparklines are zero-based, with explicit scale labels and `·` gaps for invalid samples. Their ceilings use the full retained history, so constant nonzero data is not rendered as unlabeled full scale.
+- X-Ray PSS comes from `smaps_rollup` and is proportional accounting, not an extra value to add to RSS. X-Ray health findings are threshold/heuristic diagnostics, not security or leak verdicts. Descriptor detail is bounded at the lowest 512 FDs; all discovered FDs still contribute to counts.
 
 ## Code Quality
 

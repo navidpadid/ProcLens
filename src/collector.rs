@@ -1,11 +1,14 @@
 use crate::config::proc_root;
+use crate::fd::FdInventory;
+use crate::process_extra::ProcessExtra;
 use crate::procfs;
+use crate::system::{CpuSample as SystemCpuSample, SystemSnapshot, VmSample};
 use crate::util;
 use anyhow::Result;
 use std::collections::HashMap;
 use std::time::Instant;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Snapshot {
     pub pid: String,
     pub view: View,
@@ -19,15 +22,27 @@ pub struct Snapshot {
     pub io_stats: IoStats,
     pub threads: Vec<ThreadInfo>,
     pub thread_count: u64,
+    pub system: SystemSnapshot,
+    pub process_extra: ProcessExtra,
+    pub fd_inventory: FdInventory,
+    pub extended: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum View {
     Memory = 1,
     Network = 2,
     Threads = 3,
     Io = 4,
+    #[default]
     Overview = 5,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CaptureMode {
+    #[default]
+    Standard,
+    Extended,
 }
 
 impl View {
@@ -360,6 +375,8 @@ pub struct Sampler {
     network: HashMap<u64, CounterSample>,
     network_initialized: bool,
     io: Option<IoSample>,
+    system_cpu: Option<SystemCpuSample>,
+    system_vm: Option<VmSample>,
     executable: crate::elf::ExecutableCache,
 }
 
@@ -699,7 +716,11 @@ fn stat_pid(pid: &str) -> u32 {
 }
 
 pub fn capture_snapshot(pid: &str, view: View) -> Result<Snapshot> {
-    capture_snapshot_inner(pid, view, None)
+    capture_snapshot_inner(pid, view, None, CaptureMode::Standard)
+}
+
+pub fn capture_snapshot_with_mode(pid: &str, view: View, mode: CaptureMode) -> Result<Snapshot> {
+    capture_snapshot_inner(pid, view, None, mode)
 }
 
 pub fn capture_snapshot_with_sampler(
@@ -707,24 +728,57 @@ pub fn capture_snapshot_with_sampler(
     view: View,
     sampler: &mut Sampler,
 ) -> Result<Snapshot> {
-    capture_snapshot_inner(pid, view, Some(sampler))
+    capture_snapshot_inner(pid, view, Some(sampler), CaptureMode::Standard)
+}
+
+pub fn capture_snapshot_with_sampler_mode(
+    pid: &str,
+    view: View,
+    sampler: &mut Sampler,
+    mode: CaptureMode,
+) -> Result<Snapshot> {
+    capture_snapshot_inner(pid, view, Some(sampler), mode)
 }
 
 fn capture_snapshot_inner(
     pid: &str,
     view: View,
     sampler: Option<&mut Sampler>,
+    mode: CaptureMode,
 ) -> Result<Snapshot> {
-    capture_snapshot_inner_with_probe(pid, view, sampler, || {})
+    capture_snapshot_inner_with_probe_mode(pid, view, sampler, mode, || {})
 }
 
+#[cfg(test)]
 fn capture_snapshot_inner_with_probe(
     pid: &str,
     view: View,
+    sampler: Option<&mut Sampler>,
+    before_final_identity_check: impl FnOnce(),
+) -> Result<Snapshot> {
+    capture_snapshot_inner_with_probe_mode(
+        pid,
+        view,
+        sampler,
+        CaptureMode::Standard,
+        before_final_identity_check,
+    )
+}
+
+fn capture_snapshot_inner_with_probe_mode(
+    pid: &str,
+    view: View,
     mut sampler: Option<&mut Sampler>,
+    mode: CaptureMode,
     before_final_identity_check: impl FnOnce(),
 ) -> Result<Snapshot> {
     let captured_at = crate::live::format_current_time();
+    let mut system = SystemSnapshot::collect();
+    if let Some(sampler) = sampler.as_mut() {
+        let now = Instant::now();
+        system.sample_cpu(&mut sampler.system_cpu, now);
+        system.sample_vmstat(&mut sampler.system_vm, now);
+    }
     let fresh_sampling_session = sampler.as_ref().is_some_and(|sampler| sampler.process.is_none());
 
     // Basic
@@ -875,6 +929,10 @@ fn capture_snapshot_inner_with_probe(
 
     // Threads
     let threads = collect_threads(pid, &stat, clk, uptime, fresh_sampling_session, sampler);
+    let (process_extra, fd_inventory) = match mode {
+        CaptureMode::Standard => (ProcessExtra::default(), FdInventory::default()),
+        CaptureMode::Extended => (ProcessExtra::collect(pid), FdInventory::collect(pid)),
+    };
     before_final_identity_check();
     let final_stat = procfs::read_stat(pid)
         .map_err(|error| anyhow::anyhow!("failed to revalidate process identity: {error:#}"))?;
@@ -902,6 +960,10 @@ fn capture_snapshot_inner_with_probe(
         io_stats,
         thread_count: stat.num_threads.max(threads.len() as u64),
         threads,
+        system,
+        process_extra,
+        fd_inventory,
+        extended: mode == CaptureMode::Extended,
     })
 }
 
@@ -999,11 +1061,12 @@ fn collect_threads(
 #[cfg(test)]
 mod tests {
     use super::{
-        capture_snapshot_inner_with_probe, capture_snapshot_with_sampler, initialize_socket_rates,
+        capture_snapshot_inner_with_probe, capture_snapshot_with_mode,
+        capture_snapshot_with_sampler, capture_snapshot_with_sampler_mode, initialize_socket_rates,
         lifetime_cpu, network_coverage_reason, rate_per_second, sample_cpu_at,
-        sample_thread_cpu_at, sampled_permyriad, CounterSample, CpuSample, CpuTracker, IoSample,
-        IoStats, NetworkBrief, NetworkRateReason, NetworkReadError, NetworkTableError, Sampler,
-        SocketInfo, TrafficSource, View,
+        sample_thread_cpu_at, sampled_permyriad, CaptureMode, CounterSample, CpuSample, CpuTracker,
+        IoSample, IoStats, NetworkBrief, NetworkRateReason, NetworkReadError, NetworkTableError,
+        Sampler, SocketInfo, TrafficSource, View,
     };
     use std::fs;
     use std::time::{Duration, Instant};
@@ -1291,6 +1354,94 @@ mod tests {
         assert_eq!(snapshot.memory_layout.heap_end, 0x0180_2000);
         assert_eq!(snapshot.memory_layout.stack_start, 0x7ffe_0000_2000);
         assert_eq!(snapshot.memory_layout.stack_end, 0x7ffd_0000_0000);
+    }
+
+    #[test]
+    fn extended_capture_adds_system_and_process_inventories() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = TempDir::new().unwrap();
+        write_capture_proc(&dir, 100);
+        fs::write(
+            dir.path().join("stat"),
+            "cpu  100 20 30 1000 40 5 6 7 0 0\n\
+             cpu0 50 10 15 500 20 2 3 4 0 0\n\
+             ctxt 12345\nprocesses 99\nprocs_running 2\nprocs_blocked 1\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("meminfo"),
+            "MemTotal:       16000 kB\nMemAvailable:    8000 kB\nMemFree:         4000 kB\n",
+        )
+        .unwrap();
+        fs::write(dir.path().join("loadavg"), "0.50 0.40 0.30 1/100 123\n").unwrap();
+        fs::create_dir_all(dir.path().join("pressure")).unwrap();
+        fs::write(
+            dir.path().join("pressure/cpu"),
+            "some avg10=1.00 avg60=2.00 avg300=3.00 total=10\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("123/limits"),
+            "Max open files            64                   128                    files\n",
+        )
+        .unwrap();
+        std::env::set_var("PROCPRISM_PROC_DIR", dir.path());
+
+        let standard = capture_snapshot_with_mode("123", View::Overview, CaptureMode::Standard)
+            .expect("standard capture");
+        assert!(!standard.extended);
+        assert!(!standard.fd_inventory.available);
+        assert!(standard.system.cpu.available);
+        assert_eq!(standard.system.memory.total_kb, Some(16_000));
+        assert_eq!(standard.system.pressure.cpu.some.map(|line| line.avg10), Some(100));
+
+        let extended = capture_snapshot_with_mode("123", View::Overview, CaptureMode::Extended)
+            .expect("extended capture");
+        std::env::remove_var("PROCPRISM_PROC_DIR");
+
+        assert!(extended.extended);
+        assert_eq!(extended.process_extra.status.threads, None);
+        assert_eq!(extended.fd_inventory.nofile.soft, crate::fd::LimitValue::Value(64));
+        assert!(!extended.fd_inventory.available);
+    }
+
+    #[test]
+    fn sampler_keeps_system_rates_independent_of_process_resets() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = TempDir::new().unwrap();
+        write_capture_proc(&dir, 100);
+        fs::write(
+            dir.path().join("stat"),
+            "cpu  100 0 0 1000 0 0 0 0 0 0\ncpu0 100 0 0 1000 0 0 0 0 0 0\n",
+        )
+        .unwrap();
+        std::env::set_var("PROCPRISM_PROC_DIR", dir.path());
+        let mut sampler = Sampler::new();
+        let first = capture_snapshot_with_sampler_mode(
+            "123",
+            View::Overview,
+            &mut sampler,
+            CaptureMode::Extended,
+        )
+        .unwrap();
+        assert!(first.system.cpu.usage.is_none());
+
+        fs::write(
+            dir.path().join("stat"),
+            "cpu  200 0 0 1100 0 0 0 0 0 0\ncpu0 200 0 0 1100 0 0 0 0 0 0\n",
+        )
+        .unwrap();
+        let second = capture_snapshot_with_sampler_mode(
+            "123",
+            View::Overview,
+            &mut sampler,
+            CaptureMode::Extended,
+        )
+        .unwrap();
+        std::env::remove_var("PROCPRISM_PROC_DIR");
+
+        assert!(second.system.cpu.usage.is_some());
+        assert!(sampler.system_cpu.is_some());
     }
 
     #[test]
