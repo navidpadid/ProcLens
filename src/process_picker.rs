@@ -356,7 +356,12 @@ impl PickerState {
 fn compare_rows(left: &PickerRow, right: &PickerRow, sort: SortMode) -> Ordering {
     let ordering = match sort {
         SortMode::Cpu => right.cpu_permyriad.cmp(&left.cpu_permyriad),
-        SortMode::Rss => right.summary.rss_kb.cmp(&left.summary.rss_kb),
+        SortMode::Rss => match (left.summary.rss_kb, right.summary.rss_kb) {
+            (Some(left), Some(right)) => right.cmp(&left),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        },
         SortMode::Pid => left.summary.pid.cmp(&right.summary.pid),
         SortMode::Name => left.summary.name.to_lowercase().cmp(&right.summary.name.to_lowercase()),
     };
@@ -438,7 +443,11 @@ fn format_process_row(layout: PickerLayout, row: &PickerRow, selected: bool) -> 
         line.push_str(&format!(" {:>7}", cpu));
     }
     if layout.rss {
-        let rss = util::format_compact_size(row.summary.rss_kb.saturating_mul(1024), None);
+        let rss = row
+            .summary
+            .rss_kb
+            .map(|rss_kb| util::format_compact_size(rss_kb.saturating_mul(1024), None))
+            .unwrap_or_else(|| "N/A".to_string());
         line.push_str(&format!(" {:>10}", rss));
     }
     if layout.threads {
@@ -470,7 +479,11 @@ fn process_row_line(layout: PickerLayout, row: &PickerRow) -> Line {
         line = line.styled(format!(" {:>7}", cpu), cpu_style(row.cpu_permyriad));
     }
     if layout.rss {
-        let rss = util::format_compact_size(row.summary.rss_kb.saturating_mul(1024), None);
+        let rss = row
+            .summary
+            .rss_kb
+            .map(|rss_kb| util::format_compact_size(rss_kb.saturating_mul(1024), None))
+            .unwrap_or_else(|| "N/A".to_string());
         line = line.styled(format!(" {:>10}", rss), Style::new().tone(Tone::Info));
     }
     if layout.threads {
@@ -497,21 +510,34 @@ fn render_picker(
 
     let filter = util::terminal_safe(state.filter());
     let filter = if editing_filter { format!("{filter}_") } else { filter };
-    let filter_line = ui::split(
-        Line::new().styled("Filter: ", Style::new().tone(Tone::Muted)).styled(
-            format!("[{filter}]"),
-            Style::new().tone(if editing_filter { Tone::Warning } else { Tone::Plain }),
-        ),
-        Line::new()
-            .styled("Sort: ", Style::new().tone(Tone::Muted))
-            .styled(state.sort().label(), Style::new().tone(Tone::Accent).bold()),
-        width.saturating_sub(4).max(1),
+    let sort = Line::new()
+        .styled("Sort: ", Style::new().tone(Tone::Muted))
+        .styled(state.sort().label(), Style::new().tone(Tone::Accent).bold());
+    let available = width.saturating_sub(4).max(1);
+    let filter_label_width = util::display_width("Filter: []");
+    let side_by_side = available >= sort.width() + 1 + filter_label_width + 8;
+    let filter_capacity = if side_by_side {
+        available.saturating_sub(sort.width() + 1 + filter_label_width)
+    } else {
+        available.saturating_sub(filter_label_width)
+    }
+    .max(1);
+    let filter = util::tail_display_width(&filter, filter_capacity);
+    let filter_line = Line::new().styled("Filter: ", Style::new().tone(Tone::Muted)).styled(
+        format!("[{filter}]"),
+        Style::new().tone(if editing_filter { Tone::Warning } else { Tone::Plain }),
     );
+    let mut panel_content = Vec::new();
+    if side_by_side {
+        panel_content.push(ui::split(filter_line, sort, available));
+    } else {
+        panel_content.push(filter_line.truncate(available));
+        panel_content.push(sort.truncate(available));
+    }
     let layout = picker_layout(width);
     let column_line = Line::new()
         .styled(column_header(layout, state.sort()), Style::new().tone(Tone::Warning).bold())
         .truncate(width.saturating_sub(4).max(1));
-    let mut panel_content = vec![filter_line];
     if state.cpu_lifetime_average() {
         panel_content.push(Line::new().styled("● ", Style::new().tone(Tone::Warning)).styled(
             "CPU values are lifetime averages until the next refresh",
@@ -526,13 +552,19 @@ fn render_picker(
         ui::panel_with_right("PROCESS EXPLORER", &panel_right, &panel_content, width);
     header.extend(filter_panel.iter().map(Line::render));
     let help = if editing_filter {
-        Line::new()
-            .styled("Type to filter  ", Style::new().tone(Tone::Muted))
-            .append(ui::key_hints(
-                &[("Backspace", "delete"), ("Enter", "apply"), ("Esc", "stop editing")],
-                width,
-            ))
-            .truncate(width)
+        if width < 36 {
+            ui::key_hints(&[("Enter", "apply"), ("Esc", "stop")], width)
+        } else {
+            Line::new()
+                .styled("Type to filter  ", Style::new().tone(Tone::Muted))
+                .append(ui::key_hints(
+                    &[("Backspace", "delete"), ("Enter", "apply"), ("Esc", "stop editing")],
+                    width,
+                ))
+                .truncate(width)
+        }
+    } else if width < 36 {
+        ui::key_hints(&[("m", "PID"), ("Enter", "sel"), ("q", "quit")], width)
     } else {
         ui::key_hints(
             &[
@@ -584,15 +616,21 @@ fn render_picker(
         }
     }
     if body.is_empty() {
-        body.push(
-            Line::new()
-                .styled(
-                    "No matching processes. Press m for manual PID entry.",
-                    Style::new().tone(Tone::Muted),
-                )
-                .truncate(width)
-                .render(),
-        );
+        let message = if scan_error.is_some() {
+            "No matching processes can be shown because the scan failed. Press r to retry, m for manual PID entry, or q to quit."
+                .to_string()
+        } else if !state.filter().is_empty() {
+            format!(
+                "No matching processes for filter \"{}\". Press / to edit it, Esc to clear it, or m for manual PID entry.",
+                util::terminal_safe(state.filter())
+            )
+        } else {
+            "No matching processes are visible. Press r to refresh, m for manual PID entry, or q to quit."
+                .to_string()
+        };
+        for line in ui::wrap_text(&message, width.saturating_sub(2).max(1)) {
+            body.push(Line::new().styled(line, Style::new().tone(Tone::Muted)).render());
+        }
     }
     (header.join("\n"), body.join("\n"))
 }
@@ -631,8 +669,10 @@ fn handle_key(state: &mut PickerState, editing_filter: &mut bool, key: KeyEvent)
             }
             KeyCode::Char(ch) => {
                 let mut filter = state.filter().to_string();
-                filter.push(ch);
-                state.set_filter(filter);
+                if filter.chars().count() < 128 {
+                    filter.push(ch);
+                    state.set_filter(filter);
+                }
                 PickerAction::Redraw
             }
             _ => PickerAction::None,
@@ -651,7 +691,15 @@ fn handle_key(state: &mut PickerState, editing_filter: &mut bool, key: KeyEvent)
             *editing_filter = true;
             PickerAction::Redraw
         }
-        KeyCode::Char('q') | KeyCode::Esc => PickerAction::Exit(PickerOutcome::Cancelled),
+        KeyCode::Char('q') => PickerAction::Exit(PickerOutcome::Cancelled),
+        KeyCode::Esc => {
+            if state.filter().is_empty() {
+                PickerAction::Exit(PickerOutcome::Cancelled)
+            } else {
+                state.set_filter(String::new());
+                PickerAction::Redraw
+            }
+        }
         KeyCode::Char('m') => PickerAction::Exit(PickerOutcome::ManualPid),
         KeyCode::Char('r') => PickerAction::Refresh,
         KeyCode::Char('s') => {
@@ -865,7 +913,7 @@ mod tests {
             start_time_ticks: start,
             name: name.to_string(),
             cmdline: cmdline.to_string(),
-            rss_kb,
+            rss_kb: Some(rss_kb),
             thread_count: 1,
             cpu_ticks: 0,
         }
@@ -1244,10 +1292,14 @@ mod tests {
         assert!(!narrow_header.contains("UID"));
         assert!(!narrow_body.contains("1000"));
 
-        state.set_rows(vec![ProcessSummary { uid: None, ..summary(8, 1, "unknown", "", 1) }]);
-        let (_, missing_uid_body) = render_picker(&state, false, 80, None);
-        let row = missing_uid_body.lines().next().unwrap();
-        assert!(row.contains("N/A"));
+        state.set_rows(vec![ProcessSummary {
+            uid: None,
+            rss_kb: None,
+            ..summary(8, 1, "unknown", "", 1)
+        }]);
+        let (_, missing_data_body) = render_picker(&state, false, 80, None);
+        let row = missing_data_body.lines().next().unwrap();
+        assert!(row.matches("N/A").count() >= 2, "{row:?}");
     }
 
     #[test]
@@ -1315,6 +1367,54 @@ mod tests {
                 &mut editing,
                 KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)
             ),
+            PickerAction::Exit(PickerOutcome::Cancelled)
+        );
+    }
+
+    #[test]
+    fn empty_picker_states_explain_scan_failure_and_filter_misses() {
+        let mut state = PickerState::new();
+        let (failed_header, failed_body) = render_picker(&state, false, 48, Some("scan failed"));
+        let failed_body = failed_body.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(failed_header.contains("scan failed"));
+        assert!(failed_body.contains("scan failed"));
+        assert!(failed_body.contains("manual PID"));
+
+        state.set_filter("demo".to_string());
+        let (_, filter_body) = render_picker(&state, true, 24, None);
+        assert!(filter_body.contains("No matching processes"));
+        assert!(filter_body.contains("demo"));
+        assert!(filter_body.contains("Esc"));
+    }
+
+    #[test]
+    fn narrow_filter_hints_keep_manual_pid_and_show_the_active_tail() {
+        let mut state = PickerState::new();
+        state.set_filter(format!("{}needle", "x".repeat(100)));
+        let (header, _) = render_picker(&state, true, 24, None);
+        for line in header.lines() {
+            assert!(util::display_width(line) <= 24, "line too wide: {line:?}");
+        }
+        assert!(header.contains("needle"));
+        assert!(header.contains("apply"));
+
+        let (hints, _) = render_picker(&state, false, 24, None);
+        assert!(hints.contains("m"));
+        assert!(hints.contains("PID"));
+    }
+
+    #[test]
+    fn escape_clears_filter_before_cancelling() {
+        let mut state = PickerState::new();
+        state.set_filter("demo".to_string());
+        let mut editing = false;
+        assert_eq!(
+            handle_key(&mut state, &mut editing, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            PickerAction::Redraw
+        );
+        assert_eq!(state.filter(), "");
+        assert_eq!(
+            handle_key(&mut state, &mut editing, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
             PickerAction::Exit(PickerOutcome::Cancelled)
         );
     }

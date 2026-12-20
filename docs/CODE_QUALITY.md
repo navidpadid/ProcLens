@@ -48,5 +48,6 @@ GitHub Actions uses the same Make targets:
 - `make format-check` — formatting
 - `make lint` — clippy with warnings denied
 - `make test` — unit, integration, PTY, and release-pipeline tests
+- `make test-msrv` — the same suite with Rust 1.75
 - `make audit` — RustSec advisory scan
 - `make e2e` — Docker release-binary checks on Linux

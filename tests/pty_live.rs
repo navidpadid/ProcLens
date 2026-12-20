@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use libc::{c_char, c_int, pid_t};
 use std::ffi::{CStr, CString};
 use std::fs::{self, File, OpenOptions};
@@ -361,7 +363,8 @@ fn redirected_live_with_controlling_tty_exits_after_one_snapshot() {
         String::from_utf8_lossy(&pty_output)
     );
     let output = fs::read_to_string(output_path).unwrap();
-    assert_eq!(output.matches("PROC PRISM - LIVE VIEW").count(), 1);
+    assert!(!output.contains("PROC PRISM - LIVE VIEW"));
+    assert!(output.contains("PROCESS INFORMATION"));
     assert!(!output.contains("\u{1b}[H\u{1b}[2J"));
 }
 
@@ -528,6 +531,23 @@ fn xray_command_palette_and_help_navigation() {
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
         contains(&output[files_start..], b"File descriptors")
     }));
+
+    child.send(b"?");
+    let help_again = output.len();
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
+        contains(&output[help_again..], b"Keyboard")
+    }));
+    child.send(b"q");
+    let files_after_help = output.len();
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
+        contains(&output[files_after_help..], b"File descriptors")
+    }));
+    let files_after_help = output.len();
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
+        contains(&output[files_after_help..], b"File descriptors")
+            && !contains(&output[files_after_help..], b"Keyboard")
+    }));
+
     child.send(b"q");
     let status = child
         .wait_with_output(&mut output, Duration::from_secs(5))
@@ -818,6 +838,32 @@ fn startup_chooser_enters_pid_directly() {
         b"Enter process ID"
     )));
     child.send(b"123\n");
+    assert!(child
+        .pump_until(&mut output, Duration::from_secs(5), |output| contains(output, b"PID: 123")));
+    child.send(b"q");
+    let status = child
+        .wait_with_output(&mut output, Duration::from_secs(5))
+        .expect("child did not exit after q");
+    assert!(libc::WIFEXITED(status), "child did not exit normally: {status}");
+    assert_eq!(libc::WEXITSTATUS(status), 0);
+}
+
+#[test]
+fn startup_manual_pid_rejects_invalid_input_without_closing_prompt() {
+    let proc = fake_proc(&[123]);
+    let mut child = spawn_pty(proc.path(), None);
+    let mut output = Vec::new();
+    wait_for_startup_chooser(&mut child, &mut output);
+    child.send(b"2");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
+        output,
+        b"Enter process ID"
+    )));
+    child.send(b"not-a-pid\n");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
+        contains(output, b"error:") && contains(output, b"numeric PID")
+    }));
+    child.send(b"\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f123\n");
     assert!(child
         .pump_until(&mut output, Duration::from_secs(5), |output| contains(output, b"PID: 123")));
     child.send(b"q");

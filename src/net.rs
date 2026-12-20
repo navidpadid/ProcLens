@@ -313,74 +313,125 @@ fn ipv6_network_addr(hex: &str) -> Option<Ipv6Addr> {
     Some(Ipv6Addr::from(bytes))
 }
 
-fn route_interface(pid: &str, ip: IpAddr) -> Option<String> {
-    let net_dir = proc_root().join(pid).join("net");
-    match ip {
-        IpAddr::V4(ip) => {
-            let content = std::fs::read_to_string(net_dir.join("route")).ok()?;
-            let address = u32::from(ip);
-            let mut best: Option<(u32, u32, String)> = None;
-            for line in content.lines().skip(1) {
-                let fields: Vec<&str> = line.split_whitespace().collect();
-                if fields.len() < 8 {
-                    continue;
+#[derive(Debug, Clone)]
+struct Ipv4Route {
+    destination: u32,
+    mask: u32,
+    metric: u32,
+    name: String,
+}
+
+#[derive(Debug, Clone)]
+struct Ipv6Route {
+    destination: u128,
+    prefix: u8,
+    metric: u32,
+    name: String,
+}
+
+#[derive(Debug, Default)]
+struct RouteCache {
+    ipv4: Option<Vec<Ipv4Route>>,
+    ipv6: Option<Vec<Ipv6Route>>,
+}
+
+impl RouteCache {
+    fn interface(&mut self, pid: &str, ip: IpAddr) -> Option<String> {
+        match ip {
+            IpAddr::V4(ip) => {
+                if self.ipv4.is_none() {
+                    self.ipv4 = Some(read_ipv4_routes(pid));
                 }
-                let flags = u32::from_str_radix(fields[3], 16).unwrap_or(0);
-                if flags & 0x1 == 0 {
-                    continue;
-                }
-                let destination = u32::from_str_radix(fields[1], 16).unwrap_or(0);
-                let destination = u32::from(Ipv4Addr::from(destination.to_le_bytes()));
-                let mask = u32::from_str_radix(fields[7], 16).unwrap_or(0);
-                let mask = u32::from(Ipv4Addr::from(mask.to_le_bytes()));
-                if address & mask != destination & mask {
-                    continue;
-                }
-                let prefix = mask.count_ones();
-                let metric = fields[6].parse().unwrap_or(u32::MAX);
-                if best.as_ref().map_or(true, |(best_prefix, best_metric, _)| {
-                    prefix > *best_prefix || (prefix == *best_prefix && metric < *best_metric)
-                }) {
-                    best = Some((prefix, metric, fields[0].to_string()));
-                }
+                let address = u32::from(ip);
+                self.ipv4
+                    .as_ref()
+                    .into_iter()
+                    .flatten()
+                    .filter(|route| address & route.mask == route.destination & route.mask)
+                    .min_by_key(|route| (std::cmp::Reverse(route.mask.count_ones()), route.metric))
+                    .map(|route| route.name.clone())
             }
-            best.map(|(_, _, name)| name)
-        }
-        IpAddr::V6(ip) => {
-            let content = std::fs::read_to_string(net_dir.join("ipv6_route")).ok()?;
-            let address = u128::from(ip);
-            let mut best: Option<(u8, u32, String)> = None;
-            for line in content.lines() {
-                let fields: Vec<&str> = line.split_whitespace().collect();
-                if fields.len() < 10 {
-                    continue;
+            IpAddr::V6(ip) => {
+                if self.ipv6.is_none() {
+                    self.ipv6 = Some(read_ipv6_routes(pid));
                 }
-                let flags = u32::from_str_radix(fields[8], 16).unwrap_or(0);
-                if flags & 0x1 == 0 {
-                    continue;
-                }
-                let destination = match ipv6_network_addr(fields[0]) {
-                    Some(destination) => u128::from(destination),
-                    None => continue,
-                };
-                let prefix = u8::from_str_radix(fields[1], 16).unwrap_or(u8::MAX);
-                if prefix > 128 {
-                    continue;
-                }
-                let mask = if prefix == 0 { 0 } else { u128::MAX << (128 - prefix) };
-                if address & mask != destination & mask {
-                    continue;
-                }
-                let metric = u32::from_str_radix(fields[5], 16).unwrap_or(u32::MAX);
-                if best.as_ref().map_or(true, |(best_prefix, best_metric, _)| {
-                    prefix > *best_prefix || (prefix == *best_prefix && metric < *best_metric)
-                }) {
-                    best = Some((prefix, metric, fields[9].to_string()));
-                }
+                let address = u128::from(ip);
+                self.ipv6
+                    .as_ref()
+                    .into_iter()
+                    .flatten()
+                    .filter(|route| {
+                        let mask =
+                            if route.prefix == 0 { 0 } else { u128::MAX << (128 - route.prefix) };
+                        address & mask == route.destination & mask
+                    })
+                    .min_by_key(|route| (std::cmp::Reverse(route.prefix), route.metric))
+                    .map(|route| route.name.clone())
             }
-            best.map(|(_, _, name)| name)
         }
     }
+}
+
+fn read_ipv4_routes(pid: &str) -> Vec<Ipv4Route> {
+    let path = proc_root().join(pid).join("net/route");
+    let Ok(content) = std::fs::read_to_string(path) else { return Vec::new() };
+    let mut routes = Vec::new();
+    for line in content.lines().skip(1) {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 8 {
+            continue;
+        }
+        let flags = u32::from_str_radix(fields[3], 16).unwrap_or(0);
+        if flags & 0x1 == 0 {
+            continue;
+        }
+        let destination = u32::from_str_radix(fields[1], 16).unwrap_or(0);
+        let destination = u32::from(Ipv4Addr::from(destination.to_le_bytes()));
+        let mask = u32::from_str_radix(fields[7], 16).unwrap_or(0);
+        let mask = u32::from(Ipv4Addr::from(mask.to_le_bytes()));
+        routes.push(Ipv4Route {
+            destination,
+            mask,
+            metric: fields[6].parse().unwrap_or(u32::MAX),
+            name: fields[0].to_string(),
+        });
+    }
+    routes
+}
+
+fn read_ipv6_routes(pid: &str) -> Vec<Ipv6Route> {
+    let path = proc_root().join(pid).join("net/ipv6_route");
+    let Ok(content) = std::fs::read_to_string(path) else { return Vec::new() };
+    let mut routes = Vec::new();
+    for line in content.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 10 {
+            continue;
+        }
+        let flags = u32::from_str_radix(fields[8], 16).unwrap_or(0);
+        if flags & 0x1 == 0 {
+            continue;
+        }
+        let Some(destination) = ipv6_network_addr(fields[0]).map(u128::from) else {
+            continue;
+        };
+        let prefix = u8::from_str_radix(fields[1], 16).unwrap_or(u8::MAX);
+        if prefix > 128 {
+            continue;
+        }
+        routes.push(Ipv6Route {
+            destination,
+            prefix,
+            metric: u32::from_str_radix(fields[5], 16).unwrap_or(u32::MAX),
+            name: fields[9].to_string(),
+        });
+    }
+    routes
+}
+
+#[cfg(test)]
+fn route_interface(pid: &str, ip: IpAddr) -> Option<String> {
+    RouteCache::default().interface(pid, ip)
 }
 
 fn normalized_ip(ip: IpAddr) -> IpAddr {
@@ -401,9 +452,16 @@ fn route_ip_for_socket(local: &str, remote: &str, family: &str, state: &str) -> 
     }
 }
 
-fn inferred_interface(pid: &str, local: &str, remote: &str, family: &str, state: &str) -> String {
+fn inferred_interface(
+    pid: &str,
+    local: &str,
+    remote: &str,
+    family: &str,
+    state: &str,
+    routes: &mut RouteCache,
+) -> String {
     match route_ip_for_socket(local, remote, family, state) {
-        Some(ip) => classify_interface(ip, route_interface(pid, ip)),
+        Some(ip) => classify_interface(ip, routes.interface(pid, ip)),
         None => "unknown".to_string(),
     }
 }
@@ -800,6 +858,7 @@ fn collect_attempt(pid: &str, attempt: usize, probe: &mut impl FnMut(usize)) -> 
 
     let mut netdevs = Vec::new();
     let mut talkers = Vec::new();
+    let mut routes = RouteCache::default();
 
     for socket in &unique_sockets {
         match socket.proto.as_str() {
@@ -864,6 +923,7 @@ fn collect_attempt(pid: &str, attempt: usize, probe: &mut impl FnMut(usize)) -> 
                         &socket.remote,
                         &socket.family,
                         &socket.state,
+                        &mut routes,
                     )
                 });
             add_netdev(&mut netdevs, device);

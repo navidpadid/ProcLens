@@ -19,7 +19,7 @@ build:
 
 install: build
 	@echo "Installing procprism to /usr/local/bin (requires sudo)..."
-	sudo install -m 755 $(BUILD_DIR)/procprism /usr/local/bin/procprism
+	@sudo sh -eu -c 'tmp=$$(mktemp /usr/local/bin/.procprism.XXXXXX); trap "rm -f -- \"$$tmp\"" EXIT HUP INT TERM; install -m 755 "$$1" "$$tmp"; mv -f "$$tmp" /usr/local/bin/procprism' sh "$(CURDIR)/$(BUILD_DIR)/procprism"
 	@echo "Installed."
 
 uninstall:

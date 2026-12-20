@@ -14,7 +14,7 @@ pub fn print_logo() {
     emitln!("#       #     # #######  #####  #       #     # ###  #####  #     #");
     emitln!();
     emitln!(
-        "latest release:{} https://github.com/navidpadid/ProcPrism/releases/latest",
+        "latest release:{} https://github.com/navidpadid/ProcLens/releases/latest",
         color_code(C_RESET)
     );
     emitln!("version:{} {}", color_code(C_RESET), env!("PROCPRISM_VERSION"));
@@ -76,12 +76,12 @@ fn print_memory_pressure(snap: &Snapshot) {
     emitln!();
     emitln!("Memory Pressure Statistics:");
     emitln!("-----------------------------------------------------------------");
-    emitln!("  RSS (Resident):  {} KB", mp.rss_kb);
-    emitln!("    - Anonymous:   {} KB", mp.anon_kb);
-    emitln!("    - File-backed: {} KB", mp.file_kb);
-    emitln!("    - Shared Mem:  {} KB", mp.shmem_kb);
-    emitln!("  VSZ (Virtual):   {} KB", mp.vsz_kb);
-    emitln!("  Swap Usage:      {} KB", mp.swap_kb);
+    emitln!("  RSS (Resident):  {}", optional_kb(mp.rss_kb));
+    emitln!("    - Anonymous:   {}", optional_kb(mp.anon_kb));
+    emitln!("    - File-backed: {}", optional_kb(mp.file_kb));
+    emitln!("    - Shared Mem:  {}", optional_kb(mp.shmem_kb));
+    emitln!("  VSZ (Virtual):   {}", optional_kb(mp.vsz_kb));
+    emitln!("  Swap Usage:      {}", optional_kb(mp.swap_kb));
     emitln!("  Page Faults:");
     emitln!("    - Major:       {}", mp.major_faults);
     emitln!("    - Minor:       {}", mp.minor_faults);
@@ -94,6 +94,10 @@ fn print_memory_pressure(snap: &Snapshot) {
         None => emitln!("  OOM Score Adj:   unavailable"),
     }
     emitln!("-----------------------------------------------------------------");
+}
+
+fn optional_kb(value: Option<u64>) -> String {
+    value.map(|value| format!("{value} KB")).unwrap_or_else(|| "N/A".to_string())
 }
 
 fn print_layout_line(label: &str, start: u64, end: u64) {

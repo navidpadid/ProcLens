@@ -105,8 +105,9 @@ pub(crate) fn draw_fixed_frame(
         if header_lines.len() >= rows {
             *scroll = 0;
             *page_lines = 1;
-            visible_header = &header_lines[..rows];
+            visible_header = &header_lines[..rows.saturating_sub(1)];
             visible_body = &[];
+            status = Some("-- terminal too small; enlarge to view content --".to_string());
         } else {
             let remaining = rows - header_lines.len();
             if body_lines.len() > remaining {

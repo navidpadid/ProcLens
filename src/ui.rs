@@ -365,7 +365,7 @@ pub(crate) fn tabs(prefix: &str, labels: &[(&str, &str)], active: usize, width: 
         let text = format!("[{key}] {label}");
         line = if index == active {
             line.styled(
-                format!(" {text} "),
+                format!(">{text}<"),
                 Style::new().tone(Tone::Base).background(Tone::Accent).bold(),
             )
         } else {
@@ -401,11 +401,16 @@ pub(crate) fn split(left: Line, right: Line, width: usize) -> Line {
 }
 
 pub(crate) fn key_value(label: &str, value: &str, width: usize, tone: Tone) -> Line {
-    split(
-        Line::new().styled(label.to_string(), Style::new().tone(Tone::Muted)),
-        Line::new().styled(value.to_string(), Style::new().tone(tone).bold()),
-        width,
-    )
+    let width = width.max(1);
+    let label_width = util::display_width(label);
+    let reserve = label_width.min(6).min((width / 4).max(1));
+    let value_width = width.saturating_sub(reserve + 1).max(1);
+    let value =
+        Line::new().styled(value.to_string(), Style::new().tone(tone).bold()).truncate(value_width);
+    let label_width = width.saturating_sub(value.width() + 1);
+    let label =
+        Line::new().styled(label.to_string(), Style::new().tone(Tone::Muted)).truncate(label_width);
+    split(label, value, width)
 }
 
 pub(crate) fn gauge(value: u64, ceiling: u64, width: usize, tone: Tone) -> Line {
@@ -468,8 +473,49 @@ pub(crate) fn surface(mut line: Line, width: usize, tone: Tone) -> Line {
 }
 
 pub(crate) fn notice(title: &str, message: &str, width: usize, tone: Tone) -> Vec<Line> {
-    let content = vec![Line::new().styled(message.to_string(), Style::new().tone(tone))];
-    panel_with_right(title, "", &content, width)
+    let title = util::terminal_safe(title);
+    let message = util::terminal_safe(message);
+    let content = wrap_text(&message, width.saturating_sub(4).max(1))
+        .into_iter()
+        .map(|line| Line::new().styled(line, Style::new().tone(tone)))
+        .collect::<Vec<_>>();
+    panel_with_right(&title, "", &content, width)
+}
+
+pub(crate) fn wrap_text(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    for word in text.split_whitespace() {
+        let separator = usize::from(!current.is_empty());
+        if util::display_width(&current) + separator + util::display_width(word) <= width {
+            if separator == 1 {
+                current.push(' ');
+            }
+            current.push_str(word);
+            continue;
+        }
+        if !current.is_empty() {
+            lines.push(std::mem::take(&mut current));
+        }
+        let mut remainder = word;
+        while util::display_width(remainder) > width {
+            let prefix = util::truncate_display_width(remainder, width);
+            if prefix.is_empty() {
+                let ch = remainder.chars().next().unwrap_or_default();
+                lines.push("?".to_string());
+                remainder = &remainder[ch.len_utf8()..];
+            } else {
+                lines.push(prefix.clone());
+                remainder = &remainder[prefix.len()..];
+            }
+        }
+        current.push_str(remainder);
+    }
+    if !current.is_empty() || lines.is_empty() {
+        lines.push(current);
+    }
+    lines
 }
 
 pub(crate) fn strip_ansi(text: &str) -> String {
@@ -701,6 +747,12 @@ mod tests {
         let notice = notice("I/O", "unavailable", 36, Tone::Warning);
         assert!(notice.iter().all(|line| line.width() <= 36));
         assert!(strip_ansi(&notice[1].render()).contains("unavailable"));
+
+        let key_value = key_value("PSS shared memory: ", "2.00 MB", 24, Tone::Plain);
+        let plain = strip_ansi(&key_value.render());
+        assert!(key_value.width() <= 24);
+        assert!(plain.contains("PSS"), "{plain:?}");
+        assert!(plain.contains("2.00 MB"), "{plain:?}");
     }
 
     #[test]
@@ -750,5 +802,15 @@ mod tests {
         assert_eq!(selected_row("> 123 proc", 24).width(), 24);
         assert_eq!(top_bar("界界", 3).width(), 3);
         assert_eq!(top_bar_with_status("PROC", "LIVE", Tone::Success, 24).width(), 24);
+    }
+
+    #[test]
+    fn wrap_text_stays_bounded_for_long_and_wide_words() {
+        for width in 1..8 {
+            let lines = wrap_text("abcdef 界界 x", width);
+            assert!(lines.iter().all(|line| util::display_width(line) <= width));
+        }
+        assert_eq!(wrap_text("abcdef", 3), ["abc", "def"]);
+        assert_eq!(wrap_text("界界", 1), ["?", "?"]);
     }
 }

@@ -248,25 +248,26 @@ fn analyze_memory(snapshot: &Snapshot, history: &[&Snapshot], insights: &mut Vec
         }
     }
 
-    if snapshot.memory_pressure.swap_kb > 0 {
-        insights.push(Insight::new(
-            InsightSeverity::Info,
-            "Process has swapped memory",
-            "Some process pages are in swap; latency may rise if they are faulted back.",
-            Some(crate::util::format_compact_size(
-                snapshot.memory_pressure.swap_kb.saturating_mul(1024),
-                None,
-            )),
-        ));
+    if let Some(swap_kb) = snapshot.memory_pressure.swap_kb {
+        if swap_kb > 0 {
+            insights.push(Insight::new(
+                InsightSeverity::Info,
+                "Process has swapped memory",
+                "Some process pages are in swap; latency may rise if they are faulted back.",
+                Some(crate::util::format_compact_size(swap_kb.saturating_mul(1024), None)),
+            ));
+        }
     }
 
-    let mut samples = history.iter().filter_map(|snapshot| {
-        (snapshot.memory_pressure.rss_kb > 0).then_some(snapshot.memory_pressure.rss_kb)
-    });
-    if let (Some(first), Some(current)) = (samples.next(), samples.next_back()) {
+    let samples = history
+        .iter()
+        .filter_map(|snapshot| snapshot.memory_pressure.rss_kb.filter(|rss_kb| *rss_kb > 0))
+        .collect::<Vec<_>>();
+    if let (Some(first), Some(current)) = (samples.first().copied(), samples.last().copied()) {
         let growth = current.saturating_sub(first);
-        if history.len() >= 5
+        if samples.len() >= 5
             && growth > 16 * 1024
+            && first > 0
             && current.saturating_mul(100) >= first.saturating_mul(120)
         {
             insights.push(Insight::new(
@@ -401,9 +402,11 @@ fn analyze_network(snapshot: &Snapshot, insights: &mut Vec<Insight>) {
             None,
         ));
     }
+    let mut seen_inodes = std::collections::HashSet::new();
     let retransmits: u64 = snapshot
         .sockets
         .iter()
+        .filter(|socket| seen_inodes.insert(socket.inode))
         .map(|socket| socket.retransmits_per_second)
         .fold(0u64, u64::saturating_add);
     if retransmits > 0 {
@@ -449,14 +452,22 @@ fn analyze_files(snapshot: &Snapshot, insights: &mut Vec<Insight>) {
                 InsightSeverity::Critical,
                 "File descriptor limit nearly reached",
                 "Open descriptors exceed 90% of the soft RLIMIT_NOFILE.",
-                Some(format!("{:.1}% used", utilization * 100.0)),
+                Some(if utilization.is_finite() {
+                    format!("{:.1}% used", utilization * 100.0)
+                } else {
+                    "soft limit 0 exceeded".to_string()
+                }),
             ));
         } else if utilization >= 0.7 {
             insights.push(Insight::new(
                 InsightSeverity::Warning,
                 "File descriptor usage is high",
                 "Open descriptors exceed 70% of the soft RLIMIT_NOFILE.",
-                Some(format!("{:.1}% used", utilization * 100.0)),
+                Some(if utilization.is_finite() {
+                    format!("{:.1}% used", utilization * 100.0)
+                } else {
+                    "soft limit 0 exceeded".to_string()
+                }),
             ));
         }
     }
@@ -530,30 +541,32 @@ fn analyze_security(snapshot: &Snapshot, insights: &mut Vec<Insight>) {
 }
 
 fn analyze_baseline(snapshot: &Snapshot, baseline: &Snapshot, insights: &mut Vec<Insight>) {
-    let rss_delta =
-        snapshot.memory_pressure.rss_kb as i128 - baseline.memory_pressure.rss_kb as i128;
-    if rss_delta.unsigned_abs() >= 16 * 1024 {
-        insights.push(Insight::new(
-            InsightSeverity::Info,
-            "RSS changed from pinned baseline",
-            format!(
-                "Baseline {} at {}, current {}.",
-                crate::util::format_compact_size(
-                    baseline.memory_pressure.rss_kb.saturating_mul(1024),
-                    None
+    if let (Some(current_rss), Some(baseline_rss)) =
+        (snapshot.memory_pressure.rss_kb, baseline.memory_pressure.rss_kb)
+    {
+        let rss_delta = current_rss as i128 - baseline_rss as i128;
+        if rss_delta.unsigned_abs() >= 16 * 1024 {
+            insights.push(Insight::new(
+                InsightSeverity::Info,
+                "RSS changed from pinned baseline",
+                format!(
+                    "Baseline {} at {}, current {}.",
+                    crate::util::format_compact_size(baseline_rss.saturating_mul(1024), None),
+                    baseline.capture_finished_at,
+                    crate::util::format_compact_size(current_rss.saturating_mul(1024), None)
                 ),
-                baseline.capture_finished_at,
-                crate::util::format_compact_size(
-                    snapshot.memory_pressure.rss_kb.saturating_mul(1024),
-                    None
-                )
-            ),
-            Some(format!(
-                "{}{} ",
-                if rss_delta >= 0 { "+" } else { "-" },
-                crate::util::format_compact_size(rss_delta.unsigned_abs() as u64 * 1024, None)
-            )),
-        ));
+                Some(format!(
+                    "{}{} ",
+                    if rss_delta >= 0 { "+" } else { "-" },
+                    crate::util::format_compact_size(
+                        u64::try_from(rss_delta.unsigned_abs())
+                            .unwrap_or(u64::MAX)
+                            .saturating_mul(1024),
+                        None
+                    )
+                )),
+            ));
+        }
     }
     if snapshot.thread_count != baseline.thread_count {
         insights.push(Insight::new(
@@ -570,26 +583,58 @@ fn analyze_baseline(snapshot: &Snapshot, baseline: &Snapshot, insights: &mut Vec
 
 fn visibility_gaps(snapshot: &Snapshot) -> Vec<String> {
     let mut gaps = Vec::new();
+    if !snapshot.basic.cpu_valid {
+        gaps.push("process CPU rate unavailable".to_string());
+    }
+    if [
+        snapshot.memory_pressure.rss_kb,
+        snapshot.memory_pressure.anon_kb,
+        snapshot.memory_pressure.file_kb,
+        snapshot.memory_pressure.shmem_kb,
+        snapshot.memory_pressure.vsz_kb,
+        snapshot.memory_pressure.swap_kb,
+    ]
+    .into_iter()
+    .any(|value| value.is_none())
+    {
+        gaps.push("process memory counters unavailable".to_string());
+    }
+    if !snapshot.io_stats.available {
+        gaps.push("process I/O statistics unavailable".to_string());
+    }
+    if !snapshot.network_brief.rates_valid {
+        gaps.push("process network rates unavailable".to_string());
+    }
     if !snapshot.system.cpu.available {
         gaps.push("system CPU statistics unavailable".to_string());
+    } else if snapshot.system.cpu.usage.is_none() {
+        gaps.push("system CPU rate unavailable".to_string());
     }
     if !snapshot.system.memory.available {
         gaps.push("system memory unavailable".to_string());
+    } else if snapshot.system.memory.total_kb.is_none()
+        || snapshot.system.memory.available_kb.is_none()
+    {
+        gaps.push("system memory availability counters incomplete".to_string());
     }
-    if !snapshot.system.pressure.cpu.available {
-        gaps.push("CPU PSI unavailable".to_string());
-    }
-    if !snapshot.system.pressure.memory.available {
-        gaps.push("memory PSI unavailable".to_string());
-    }
-    if !snapshot.system.pressure.io.available {
-        gaps.push("I/O PSI unavailable".to_string());
+    for (label, resource) in [
+        ("CPU", &snapshot.system.pressure.cpu),
+        ("memory", &snapshot.system.pressure.memory),
+        ("I/O", &snapshot.system.pressure.io),
+    ] {
+        if !resource.available {
+            gaps.push(format!("{label} PSI unavailable"));
+        } else if resource.some.is_none() {
+            gaps.push(format!("{label} PSI has no current sample"));
+        }
     }
     if snapshot.process_extra.smaps_rollup.is_none() {
         gaps.push("PSS/smaps_rollup unavailable".to_string());
     }
     if !snapshot.fd_inventory.available {
         gaps.push("descriptor inventory unavailable".to_string());
+    } else if !snapshot.fd_inventory.complete {
+        gaps.push("descriptor inventory partial".to_string());
     }
     gaps
 }
@@ -686,25 +731,22 @@ pub fn timeline_events(history: &[&Snapshot]) -> Vec<TimelineEvent> {
                 ),
             );
         }
-        if current.memory_pressure.rss_kb > previous.memory_pressure.rss_kb.saturating_mul(2)
-            && current.memory_pressure.rss_kb.saturating_sub(previous.memory_pressure.rss_kb)
-                > 64 * 1024
+        if let (Some(current_rss), Some(previous_rss)) =
+            (current.memory_pressure.rss_kb, previous.memory_pressure.rss_kb)
         {
-            push(
-                InsightSeverity::Warning,
-                "RSS doubled".to_string(),
-                format!(
-                    "{} -> {}",
-                    crate::util::format_compact_size(
-                        previous.memory_pressure.rss_kb.saturating_mul(1024),
-                        None
+            if current_rss > previous_rss.saturating_mul(2)
+                && current_rss.saturating_sub(previous_rss) > 64 * 1024
+            {
+                push(
+                    InsightSeverity::Warning,
+                    "RSS doubled".to_string(),
+                    format!(
+                        "{} -> {}",
+                        crate::util::format_compact_size(previous_rss.saturating_mul(1024), None),
+                        crate::util::format_compact_size(current_rss.saturating_mul(1024), None)
                     ),
-                    crate::util::format_compact_size(
-                        current.memory_pressure.rss_kb.saturating_mul(1024),
-                        None
-                    )
-                ),
-            );
+                );
+            }
         }
     }
     if events.len() > 80 {
@@ -744,9 +786,113 @@ mod tests {
                 cpu_permyriad: 9_500,
                 ..BasicInfo::default()
             },
-            memory_pressure: MemoryPressure { rss_kb: 2048, ..MemoryPressure::default() },
+            memory_pressure: MemoryPressure { rss_kb: Some(2048), ..MemoryPressure::default() },
             thread_count: 2,
             ..Snapshot::default()
+        }
+    }
+
+    fn fully_observed_snapshot() -> Snapshot {
+        let mut snapshot = snapshot();
+        snapshot.basic.cpu_permyriad = 1_000;
+        snapshot.memory_pressure = MemoryPressure {
+            rss_kb: Some(2_048),
+            anon_kb: Some(1_024),
+            file_kb: Some(768),
+            shmem_kb: Some(256),
+            vsz_kb: Some(8_192),
+            swap_kb: Some(0),
+            ..MemoryPressure::default()
+        };
+        snapshot.io_stats.available = true;
+        snapshot.network_brief.inventory_complete = true;
+        snapshot.network_brief.rates_valid = true;
+        snapshot.system.cpu.available = true;
+        snapshot.system.cpu.usage = Some(crate::system::CpuUsage::default());
+        snapshot.system.memory.available = true;
+        snapshot.system.memory.total_kb = Some(1_000);
+        snapshot.system.memory.available_kb = Some(900);
+        for resource in [
+            &mut snapshot.system.pressure.cpu,
+            &mut snapshot.system.pressure.memory,
+            &mut snapshot.system.pressure.io,
+        ] {
+            resource.available = true;
+            resource.some = Some(crate::system::PsiLine::default());
+        }
+        snapshot.process_extra.smaps_rollup = Some(crate::process_extra::SmapsRollup::default());
+        snapshot.fd_inventory.available = true;
+        snapshot.fd_inventory.complete = true;
+        snapshot
+    }
+
+    #[test]
+    fn fully_observed_snapshots_can_be_healthy() {
+        let snapshot = fully_observed_snapshot();
+        let insights = analyze(&snapshot, &[&snapshot], None);
+        assert_eq!(health(&insights).severity, InsightSeverity::Good, "{insights:?}");
+    }
+
+    #[test]
+    fn each_missing_source_prevents_a_healthy_verdict() {
+        let complete = fully_observed_snapshot();
+        let mut cases = Vec::new();
+
+        let mut snapshot = complete.clone();
+        snapshot.basic.cpu_valid = false;
+        cases.push(("process CPU", snapshot));
+        let mut snapshot = complete.clone();
+        snapshot.memory_pressure.anon_kb = None;
+        cases.push(("process memory", snapshot));
+        let mut snapshot = complete.clone();
+        snapshot.io_stats.available = false;
+        cases.push(("process I/O", snapshot));
+        let mut snapshot = complete.clone();
+        snapshot.network_brief.rates_valid = false;
+        cases.push(("network rates", snapshot));
+        let mut snapshot = complete.clone();
+        snapshot.system.cpu.available = false;
+        cases.push(("system CPU", snapshot));
+        let mut snapshot = complete.clone();
+        snapshot.system.cpu.usage = None;
+        cases.push(("system CPU rate", snapshot));
+        let mut snapshot = complete.clone();
+        snapshot.system.memory.available = false;
+        cases.push(("system memory", snapshot));
+        let mut snapshot = complete.clone();
+        snapshot.system.memory.available_kb = None;
+        cases.push(("system memory availability", snapshot));
+        let mut snapshot = complete.clone();
+        snapshot.system.pressure.cpu.some = None;
+        cases.push(("CPU PSI", snapshot));
+        let mut snapshot = complete.clone();
+        snapshot.system.pressure.memory.available = false;
+        cases.push(("memory PSI", snapshot));
+        let mut snapshot = complete.clone();
+        snapshot.system.pressure.io.some = None;
+        cases.push(("I/O PSI", snapshot));
+        let mut snapshot = complete.clone();
+        snapshot.process_extra.smaps_rollup = None;
+        cases.push(("smaps", snapshot));
+        let mut snapshot = complete.clone();
+        snapshot.fd_inventory.complete = false;
+        cases.push(("descriptor inventory partial", snapshot));
+        let mut snapshot = complete;
+        snapshot.fd_inventory.available = false;
+        cases.push(("descriptor", snapshot));
+
+        for (name, snapshot) in cases {
+            let insights = analyze(&snapshot, &[&snapshot], None);
+            assert_ne!(health(&insights).severity, InsightSeverity::Good, "{name}");
+            let visibility = insights
+                .iter()
+                .find(|insight| insight.title == "Visibility notes")
+                .unwrap_or_else(|| panic!("missing visibility note for {name}: {insights:?}"));
+            assert!(
+                visibility.detail.to_ascii_lowercase().contains(&name.to_ascii_lowercase()),
+                "{name} missing from {:?}",
+                visibility.detail
+            );
         }
     }
 
@@ -781,12 +927,15 @@ mod tests {
     fn memory_growth_needs_enough_history_and_threshold() {
         let first = snapshot();
         let mut second = snapshot();
-        second.memory_pressure.rss_kb = 40 * 1024;
+        second.memory_pressure.rss_kb = Some(40 * 1024);
         assert!(!analyze(&second, &[&first, &second], None)
             .iter()
             .any(|insight| insight.title == "RSS is trending upward"));
         let third = Snapshot {
-            memory_pressure: MemoryPressure { rss_kb: 50 * 1024, ..MemoryPressure::default() },
+            memory_pressure: MemoryPressure {
+                rss_kb: Some(50 * 1024),
+                ..MemoryPressure::default()
+            },
             ..snapshot()
         };
         let history = [&first, &second, &third, &second, &third];

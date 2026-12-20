@@ -1,11 +1,13 @@
 use crate::chooser::{self, ChooserOutcome};
+#[cfg(test)]
+use crate::collector::ThreadInfo;
 use crate::collector::{
-    capture_snapshot, capture_snapshot_with_sampler_mode, CaptureMode, Sampler, Snapshot,
-    ThreadInfo, View,
+    capture_snapshot, capture_snapshot_with_sampler_mode, CaptureMode, Sampler, Snapshot, View,
 };
+use crate::config::MAX_SNAPSHOTS;
+#[cfg(test)]
 use crate::config::{
-    color_code, C_BLUE, C_CYAN, C_GREEN, C_MAGENTA, C_RESET, C_YELLOW, MAX_SNAPSHOTS,
-    OVERVIEW_PLOT_WIDTH,
+    color_code, C_BLUE, C_CYAN, C_GREEN, C_MAGENTA, C_RESET, C_YELLOW, OVERVIEW_PLOT_WIDTH,
 };
 use crate::dashboard;
 use crate::process_picker::{self, PickerOutcome, ProcessIdentity};
@@ -120,7 +122,7 @@ fn resume_follow(ring: &mut RingBuffer, sampler: &mut Sampler, force_capture: &m
 }
 
 fn reset_sampling_after_picker(sampler: &mut Sampler, force_capture: &mut bool) {
-    sampler.reset_samples();
+    *sampler = Sampler::new();
     *force_capture = true;
 }
 
@@ -137,12 +139,18 @@ fn enter_xray(
     view: XrayView,
     xray_state: &mut XrayState,
     ring: &mut RingBuffer,
+    sampler: &mut Sampler,
     force_capture: &mut bool,
 ) {
+    let was_active = xray_state.active;
+    let was_browsing = ring.browse_offset > 0;
     xray_state.enter(view);
     let needs_extended = ring.get_by_offset(0).map_or(true, |snapshot| !snapshot.extended);
     ring.browse_offset = 0;
-    if needs_extended {
+    if was_browsing {
+        *sampler = Sampler::new();
+    }
+    if !was_active || was_browsing || needs_extended {
         *force_capture = true;
     }
 }
@@ -221,7 +229,12 @@ fn live_key_hints(items: &[(&str, &str)], width: usize) -> Line {
     ui::key_hints(items, width)
 }
 
+#[cfg(test)]
 fn print_live_header(snap: &Snapshot, ring: &RingBuffer) {
+    print_live_header_status(snap, ring, false);
+}
+
+fn print_live_header_status(snap: &Snapshot, ring: &RingBuffer, stale: bool) {
     let (height, width) = tui::terminal_size().unwrap_or((24, 80));
     let compact = height <= 14;
     let label = Style::new().tone(Tone::Muted);
@@ -229,8 +242,17 @@ fn print_live_header(snap: &Snapshot, ring: &RingBuffer) {
     let (section_name, section_tone) = dashboard::section_title(snap.view);
     let mode_style = if ring.browse_offset > 0 {
         Style::new().tone(Tone::Warning).bold()
+    } else if stale {
+        Style::new().tone(Tone::Danger).bold()
     } else {
         Style::new().tone(Tone::Success).bold()
+    };
+    let mode_short = if ring.browse_offset > 0 {
+        "HISTORY"
+    } else if stale {
+        "STALE"
+    } else {
+        "LIVE"
     };
     let process_name = if snap.basic.comm.is_empty() {
         "N/A".to_string()
@@ -238,15 +260,25 @@ fn print_live_header(snap: &Snapshot, ring: &RingBuffer) {
         util::terminal_safe(&snap.basic.comm)
     };
 
-    let metadata = Line::new()
-        .styled("PID: ", label)
-        .styled(snap.pid.to_string(), value)
-        .styled("   Name: ", label)
-        .styled(process_name, Style::new().tone(Tone::Rosewater))
-        .styled("   Current section: ", label)
-        .styled(section_name, Style::new().tone(section_tone).bold())
-        .styled("   Snapshot index: ", label)
-        .styled(format!("{}/{}", ring.len() - ring.browse_offset, ring.len()), value);
+    let metadata = if width < 70 {
+        Line::new()
+            .styled(section_name, Style::new().tone(section_tone).bold())
+            .styled(" · ", label)
+            .styled(mode_short, mode_style)
+            .styled(format!(" · PID {}", snap.pid), value)
+    } else {
+        Line::new()
+            .styled("PID: ", label)
+            .styled(snap.pid.to_string(), value)
+            .styled("   Name: ", label)
+            .styled(process_name, Style::new().tone(Tone::Rosewater))
+            .styled("   Current section: ", label)
+            .styled(section_name, Style::new().tone(section_tone).bold())
+            .styled("   Snapshot index: ", label)
+            .styled(format!("{}/{}", ring.len() - ring.browse_offset, ring.len()), value)
+            .styled("   Mode: ", label)
+            .styled(mode_short, mode_style)
+    };
 
     let tab_labels: &[(&str, &str)] = if compact || width < 70 {
         &[("1", "Mem"), ("2", "Net"), ("3", "Threads"), ("4", "I/O"), ("5", "Overview")]
@@ -257,6 +289,8 @@ fn print_live_header(snap: &Snapshot, ring: &RingBuffer) {
     let xray_tabs_line = ui::tabs("Advanced: ", &[("x", "X-Ray")], usize::MAX, width);
     let mode = if ring.browse_offset > 0 {
         "Mode: browsing history (auto-refresh paused)"
+    } else if stale {
+        "Mode: STALE (last capture failed; showing retained data)"
     } else {
         "Mode: live follow"
     };
@@ -300,6 +334,7 @@ fn print_live_header(snap: &Snapshot, ring: &RingBuffer) {
     }
 }
 
+#[cfg(test)]
 fn print_live_footer(captured_at: &str) {
     emitln!(
         "{}",
@@ -360,7 +395,8 @@ fn render_live_frame(
     scroll: &mut usize,
     page_lines: &mut usize,
 ) {
-    let header = crate::frame::capture(|| print_live_header(snap, ring));
+    let header =
+        crate::frame::capture(|| print_live_header_status(snap, ring, capture_error.is_some()));
     let width = tui::terminal_size().map(|(_, width)| width).unwrap_or(80);
     let history_end = ring.len().saturating_sub(ring.browse_offset);
     let history: Vec<&Snapshot> = ring.buf.iter().take(history_end).collect();
@@ -369,7 +405,7 @@ fn render_live_frame(
         body.push_str(&dashboard::render_error_banner(&util::terminal_safe(error), width));
         body.push('\n');
     }
-    body.push_str(&dashboard::render(snap, &history, width));
+    body.push_str(&dashboard::render_live(snap, &history, width, capture_error.is_some()));
     let content = format!("{header}{body}");
     tui::draw_frame(&content, scroll, page_lines);
 }
@@ -410,6 +446,7 @@ fn render_live_error(
     tui::draw_frame(&content, scroll, page_lines);
 }
 
+#[cfg(test)]
 fn print_live_snapshot(snap: &Snapshot, ring: &RingBuffer) {
     emitln!(
         "{}===============================================================",
@@ -463,6 +500,7 @@ fn print_live_snapshot(snap: &Snapshot, ring: &RingBuffer) {
     }
 }
 
+#[cfg(test)]
 fn sort_hotspots(threads: &mut [ThreadInfo]) {
     threads.sort_by(|left, right| match (left.cpu_valid, right.cpu_valid) {
         (true, true) => {
@@ -474,6 +512,7 @@ fn sort_hotspots(threads: &mut [ThreadInfo]) {
     });
 }
 
+#[cfg(test)]
 struct OverviewScales {
     cpu: u64,
     rss_kb: u64,
@@ -483,6 +522,12 @@ struct OverviewScales {
     write_bps: u64,
 }
 
+#[cfg(test)]
+fn optional_kb(value: Option<u64>) -> Option<String> {
+    value.map(|value| format!("{value} KB"))
+}
+
+#[cfg(test)]
 fn collect_overview_scales(ring: &RingBuffer) -> OverviewScales {
     let end = ring.len().saturating_sub(ring.browse_offset);
     let mut cpu_max = 0u64;
@@ -495,7 +540,9 @@ fn collect_overview_scales(ring: &RingBuffer) -> OverviewScales {
         if snap.basic.cpu_valid {
             cpu_max = cpu_max.max(snap.basic.cpu_permyriad);
         }
-        rss_max = rss_max.max(snap.memory_pressure.rss_kb);
+        if let Some(rss_kb) = snap.memory_pressure.rss_kb {
+            rss_max = rss_max.max(rss_kb);
+        }
         if snap.network_brief.rates_valid {
             rx_max = rx_max.max(snap.network_brief.rx_bps);
             tx_max = tx_max.max(snap.network_brief.tx_bps);
@@ -515,10 +562,12 @@ fn collect_overview_scales(ring: &RingBuffer) -> OverviewScales {
     }
 }
 
+#[cfg(test)]
 fn percent_label(permyriad: u64) -> String {
     format!("{}.{:02}%", permyriad / 100, permyriad % 100)
 }
 
+#[cfg(test)]
 fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
     let (cpu_vals, rss_vals, rx_vals, tx_vals, rd_vals, wr_vals) = collect_overview_series(ring);
     let scales = collect_overview_scales(ring);
@@ -530,8 +579,7 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
     let rd_plot = util::render_optional_sparkline_scaled(&rd_vals, scales.read_bps);
     let wr_plot = util::render_optional_sparkline_scaled(&wr_vals, scales.write_bps);
 
-    let rss_label =
-        util::format_compact_size(snap.memory_pressure.rss_kb.saturating_mul(1024), None);
+    let rss_label = optional_kb(snap.memory_pressure.rss_kb).unwrap_or_else(|| "N/A".to_string());
     let cpu_label = if !snap.basic.cpu_valid {
         "N/A".to_string()
     } else if snap.basic.cpu_lifetime_average {
@@ -637,19 +685,19 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
     emitln!(
         "{}  RSS (Resident):  {} KB{}",
         color_code(C_YELLOW),
-        snap.memory_pressure.rss_kb,
+        optional_kb(snap.memory_pressure.rss_kb).unwrap_or_else(|| "N/A".to_string()),
         color_code(C_RESET)
     );
     emitln!(
-        "{}  VSZ (Virtual):   {} KB{}",
+        "{}  VSZ (Virtual):   {}{}",
         color_code(C_YELLOW),
-        snap.memory_pressure.vsz_kb,
+        optional_kb(snap.memory_pressure.vsz_kb).unwrap_or_else(|| "N/A".to_string()),
         color_code(C_RESET)
     );
     emitln!(
-        "{}  Swap Usage:      {} KB{}",
+        "{}  Swap Usage:      {}{}",
         color_code(C_YELLOW),
-        snap.memory_pressure.swap_kb,
+        optional_kb(snap.memory_pressure.swap_kb).unwrap_or_else(|| "N/A".to_string()),
         color_code(C_RESET)
     );
     emitln!("  Page Faults:");
@@ -827,10 +875,13 @@ fn print_overview(snap: &Snapshot, ring: &RingBuffer) {
     }
 }
 
+#[cfg(test)]
 type TrendSeries = Vec<Option<u64>>;
+#[cfg(test)]
 type OverviewSeries =
     (TrendSeries, TrendSeries, TrendSeries, TrendSeries, TrendSeries, TrendSeries);
 
+#[cfg(test)]
 fn collect_overview_series(ring: &RingBuffer) -> OverviewSeries {
     let mut cpu = Vec::new();
     let mut rss = Vec::new();
@@ -846,7 +897,7 @@ fn collect_overview_series(ring: &RingBuffer) -> OverviewSeries {
 
     for snap in &snaps[start..] {
         cpu.push(snap.basic.cpu_valid.then_some(snap.basic.cpu_permyriad));
-        rss.push(Some(snap.memory_pressure.rss_kb));
+        rss.push(snap.memory_pressure.rss_kb);
         rx_rate.push(snap.network_brief.rates_valid.then_some(snap.network_brief.rx_bps));
         tx_rate.push(snap.network_brief.rates_valid.then_some(snap.network_brief.tx_bps));
         rd_rate.push(snap.io_stats.rates_valid.then_some(snap.io_stats.read_bps));
@@ -876,8 +927,12 @@ fn prompt_for_pid_stdin() -> Result<Option<String>, String> {
     }
 }
 
-fn redraw_pid_prompt(line: &str) {
-    emit!("\r\x1b[2K>> Enter process ID: {}", util::terminal_safe(line));
+fn redraw_pid_prompt(line: &str, error: Option<&str>) {
+    emit!("\x1b[H\x1b[J>> Enter process ID: {}", util::terminal_safe(line));
+    if let Some(error) = error {
+        emit!("\n\rerror: {}", util::terminal_safe(error));
+        emit!("\n\rhint: enter a numeric PID, or press Esc to cancel");
+    }
     let _ = io::stdout().flush();
 }
 
@@ -890,8 +945,9 @@ fn drain_pending_events() {
 }
 
 fn prompt_for_pid_events() -> Result<Option<String>, String> {
-    redraw_pid_prompt("");
+    redraw_pid_prompt("", None);
     let mut line = String::new();
+    let mut error: Option<String> = None;
     loop {
         if requested_termination_signal().is_some() {
             emitln!();
@@ -914,38 +970,52 @@ fn prompt_for_pid_events() -> Result<Option<String>, String> {
         if key.kind == KeyEventKind::Release {
             continue;
         }
-        match key.code {
-            KeyCode::Enter => break,
-            KeyCode::Char('j' | 'm') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
-            KeyCode::Esc => {
+        let submit = key.code == KeyCode::Enter
+            || (key.modifiers.contains(KeyModifiers::CONTROL)
+                && matches!(key.code, KeyCode::Char('j' | 'm')));
+        if submit {
+            let pid = line.trim();
+            if pid.is_empty() {
                 emitln!();
                 drain_pending_events();
                 return Ok(None);
             }
-            KeyCode::Backspace => {
-                line.pop();
+            match crate::config::parse_pid(pid) {
+                Ok(pid) => {
+                    emitln!();
+                    drain_pending_events();
+                    return Ok(Some(pid));
+                }
+                Err(message) => error = Some(message),
             }
-            KeyCode::Char('c' | 'C') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                emitln!();
-                drain_pending_events();
-                return Ok(None);
+        } else {
+            match key.code {
+                KeyCode::Esc => {
+                    emitln!();
+                    drain_pending_events();
+                    return Ok(None);
+                }
+                KeyCode::Backspace => {
+                    line.pop();
+                    error = None;
+                }
+                KeyCode::Char('c' | 'C') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    emitln!();
+                    drain_pending_events();
+                    return Ok(None);
+                }
+                KeyCode::Char(ch)
+                    if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    if line.chars().count() < 32 {
+                        line.push(ch);
+                        error = None;
+                    }
+                }
+                _ => continue,
             }
-            KeyCode::Char(ch)
-                if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-            {
-                line.push(ch);
-            }
-            _ => continue,
         }
-        redraw_pid_prompt(&line);
-    }
-    emitln!();
-    drain_pending_events();
-    let pid = line.trim();
-    if pid.is_empty() {
-        Ok(None)
-    } else {
-        crate::config::parse_pid(pid).map(Some)
+        redraw_pid_prompt(&line, error.as_deref());
     }
 }
 
@@ -989,21 +1059,13 @@ fn pick_pid_from_startup_menu() -> Result<Option<(String, Option<u64>)>, String>
     }
 }
 
-fn capture_once(pid: &str, view: View) -> Result<()> {
-    let mut ring = RingBuffer::new();
-    match capture_snapshot(pid, view) {
+fn capture_once(pid: &str, _view: View) -> Result<()> {
+    match capture_snapshot(pid, View::Overview) {
         Ok(snap) => {
-            ring.push(snap);
-            if let Some(current) = ring.get_by_offset(0) {
-                let header = crate::frame::capture(|| print_live_header(current, &ring));
-                let body = crate::frame::capture(|| print_live_snapshot(current, &ring));
-                if crossterm::tty::IsTty::is_tty(&io::stdout()) {
-                    emit!("\x1b[H\x1b[2J");
-                }
-                let width = tui::terminal_size().map(|(_, width)| width).unwrap_or(80);
-                let body = ui::polish_legacy_content(&body, width);
-                emit!("{header}{body}");
+            if crossterm::tty::IsTty::is_tty(&io::stdout()) {
+                emit!("\x1b[H\x1b[2J");
             }
+            render::print_process_info(&snap);
             Ok(())
         }
         Err(error) => Err(anyhow!("failed to capture snapshot: {error:#}")),
@@ -1191,7 +1253,13 @@ pub fn run_live() -> Result<()> {
                             }
                             xray::CommandAction::Close => {}
                             xray::CommandAction::Xray(view) => {
-                                enter_xray(view, &mut xray_state, &mut ring, &mut force_capture);
+                                enter_xray(
+                                    view,
+                                    &mut xray_state,
+                                    &mut ring,
+                                    &mut sampler,
+                                    &mut force_capture,
+                                );
                             }
                             xray::CommandAction::Classic(new_view) => {
                                 view = new_view;
@@ -1209,10 +1277,12 @@ pub fn run_live() -> Result<()> {
                                 force_capture = true;
                             }
                             xray::CommandAction::Refresh => {
+                                resume_follow(&mut ring, &mut sampler, &mut force_capture);
                                 force_capture = true;
                             }
                             xray::CommandAction::Help => {
                                 xray_state.help_open = true;
+                                content_scroll = 0;
                             }
                             xray::CommandAction::Quit => break,
                         }
@@ -1220,7 +1290,9 @@ pub fn run_live() -> Result<()> {
                     KeyCode::Backspace => {
                         xray_state.command_input.pop();
                     }
-                    KeyCode::Char(ch) => {
+                    KeyCode::Char(ch)
+                        if xray_state.command_input.chars().count() < xray::MAX_COMMAND_INPUT =>
+                    {
                         xray_state.command_input.push(ch);
                     }
                     _ => {}
@@ -1229,14 +1301,31 @@ pub fn run_live() -> Result<()> {
             }
 
             if xray_state.help_open {
-                if matches!(key, KeyCode::Esc | KeyCode::Char('?' | 'q') | KeyCode::F(1)) {
-                    xray_state.help_open = false;
-                } else if matches!(key, KeyCode::Char('x')) {
-                    xray_state.active = false;
-                    xray_state.help_open = false;
-                    xray_state.command_open = false;
-                    xray_state.message = None;
-                    content_scroll = 0;
+                match key {
+                    KeyCode::Esc | KeyCode::Char('?' | 'q') | KeyCode::F(1) => {
+                        xray_state.help_open = false;
+                        content_scroll = 0;
+                    }
+                    KeyCode::Char('x') => {
+                        xray_state.active = false;
+                        xray_state.help_open = false;
+                        xray_state.command_open = false;
+                        xray_state.message = None;
+                        content_scroll = 0;
+                    }
+                    KeyCode::PageUp => {
+                        content_scroll = content_scroll.saturating_sub(scroll_page);
+                    }
+                    KeyCode::PageDown => {
+                        content_scroll = content_scroll.saturating_add(scroll_page);
+                    }
+                    KeyCode::Char('k') | KeyCode::Up => {
+                        content_scroll = content_scroll.saturating_sub(1);
+                    }
+                    KeyCode::Char('j') | KeyCode::Down => {
+                        content_scroll = content_scroll.saturating_add(1);
+                    }
+                    _ => {}
                 }
                 continue;
             }
@@ -1250,25 +1339,55 @@ pub fn run_live() -> Result<()> {
                         xray_state.message = None;
                     } else {
                         let next = xray_state.view;
-                        enter_xray(next, &mut xray_state, &mut ring, &mut force_capture);
+                        enter_xray(
+                            next,
+                            &mut xray_state,
+                            &mut ring,
+                            &mut sampler,
+                            &mut force_capture,
+                        );
                         xray_state.message = None;
                     }
                     content_scroll = 0;
                 }
                 KeyCode::Char('6') if xray_state.active => {
-                    enter_xray(XrayView::Insights, &mut xray_state, &mut ring, &mut force_capture);
+                    enter_xray(
+                        XrayView::Insights,
+                        &mut xray_state,
+                        &mut ring,
+                        &mut sampler,
+                        &mut force_capture,
+                    );
                     content_scroll = 0;
                 }
                 KeyCode::Char('7') if xray_state.active => {
-                    enter_xray(XrayView::System, &mut xray_state, &mut ring, &mut force_capture);
+                    enter_xray(
+                        XrayView::System,
+                        &mut xray_state,
+                        &mut ring,
+                        &mut sampler,
+                        &mut force_capture,
+                    );
                     content_scroll = 0;
                 }
                 KeyCode::Char('8') if xray_state.active => {
-                    enter_xray(XrayView::Files, &mut xray_state, &mut ring, &mut force_capture);
+                    enter_xray(
+                        XrayView::Files,
+                        &mut xray_state,
+                        &mut ring,
+                        &mut sampler,
+                        &mut force_capture,
+                    );
                     content_scroll = 0;
                 }
                 KeyCode::Char('9') if xray_state.active => {
-                    enter_xray(XrayView::Timeline, &mut xray_state, &mut ring, &mut force_capture);
+                    enter_xray(
+                        XrayView::Timeline,
+                        &mut xray_state,
+                        &mut ring,
+                        &mut sampler,
+                        &mut force_capture,
+                    );
                     content_scroll = 0;
                 }
                 KeyCode::Tab if xray_state.active => {
@@ -1294,6 +1413,7 @@ pub fn run_live() -> Result<()> {
                 KeyCode::Char('?') | KeyCode::F(1) if xray_state.active => {
                     xray_state.help_open = true;
                     xray_state.message = None;
+                    content_scroll = 0;
                 }
                 KeyCode::PageUp => {
                     content_scroll = content_scroll.saturating_sub(scroll_page);
@@ -1462,7 +1582,10 @@ mod tests {
                 cpu_valid: true,
                 ..Default::default()
             },
-            memory_pressure: crate::collector::MemoryPressure { rss_kb, ..Default::default() },
+            memory_pressure: crate::collector::MemoryPressure {
+                rss_kb: Some(rss_kb),
+                ..Default::default()
+            },
             memory_layout: Default::default(),
             network_brief: Default::default(),
             sockets: Vec::new(),
@@ -1702,6 +1825,41 @@ mod tests {
         reset_sampling_after_picker(&mut sampler, &mut force_capture);
         assert!(!sampler.has_samples());
         assert!(force_capture);
+    }
+
+    #[test]
+    fn entering_xray_preserves_live_sampling_baseline() {
+        let mut ring = RingBuffer::new();
+        ring.push(Snapshot { extended: false, ..Snapshot::default() });
+        let mut sampler = Sampler::new();
+        sampler.begin_process(123, 1);
+        let mut xray_state = XrayState::default();
+        let mut force_capture = false;
+
+        enter_xray(XrayView::System, &mut xray_state, &mut ring, &mut sampler, &mut force_capture);
+
+        assert!(xray_state.active);
+        assert_eq!(xray_state.view, XrayView::System);
+        assert!(force_capture);
+        assert!(sampler.has_samples());
+    }
+
+    #[test]
+    fn entering_xray_from_history_resets_sampling_baseline() {
+        let mut ring = RingBuffer::new();
+        ring.push(Snapshot { extended: true, ..Snapshot::default() });
+        ring.browse_offset = 1;
+        let mut sampler = Sampler::new();
+        sampler.begin_process(123, 1);
+        let mut xray_state = XrayState::default();
+        xray_state.enter(XrayView::Insights);
+        let mut force_capture = false;
+
+        enter_xray(XrayView::Files, &mut xray_state, &mut ring, &mut sampler, &mut force_capture);
+
+        assert_eq!(ring.browse_offset, 0);
+        assert!(force_capture);
+        assert!(!sampler.has_samples());
     }
 
     #[test]

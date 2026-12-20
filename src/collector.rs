@@ -70,12 +70,12 @@ pub struct BasicInfo {
 
 #[derive(Debug, Clone, Default)]
 pub struct MemoryPressure {
-    pub rss_kb: u64,
-    pub anon_kb: u64,
-    pub file_kb: u64,
-    pub shmem_kb: u64,
-    pub vsz_kb: u64,
-    pub swap_kb: u64,
+    pub rss_kb: Option<u64>,
+    pub anon_kb: Option<u64>,
+    pub file_kb: Option<u64>,
+    pub shmem_kb: Option<u64>,
+    pub vsz_kb: Option<u64>,
+    pub swap_kb: Option<u64>,
     pub major_faults: u64,
     pub minor_faults: u64,
     pub oom_score_adj: Option<i32>,
@@ -1385,6 +1385,21 @@ mod tests {
             "Max open files            64                   128                    files\n",
         )
         .unwrap();
+        fs::write(
+            dir.path().join("123/status"),
+            "Name:\tfoo\nVmPeak:\t4096 kB\nVmHWM:\t2048 kB\nVmRSS:\t1024 kB\nVmSize:\t4096 kB\nVmSwap:\t64 kB\nRssAnon:\t512 kB\nRssFile:\t384 kB\nRssShmem:\t128 kB\nVmData:\t512 kB\nVmStk:\t128 kB\nVmExe:\t64 kB\nVmLib:\t256 kB\nVmPTE:\t32 kB\nVmLck:\t16 kB\nThreads:\t3\nvoluntary_ctxt_switches:\t10\nnonvoluntary_ctxt_switches:\t2\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("123/smaps_rollup"),
+            "00400000-0040b000 r--p 00000000 00:00 0 [rollup]\nRss: 1024 kB\nPss: 700 kB\nPss_Anon: 500 kB\nPss_File: 150 kB\nPss_Shmem: 50 kB\nPrivate_Dirty: 400 kB\n",
+        )
+        .unwrap();
+        fs::create_dir_all(dir.path().join("123/fd")).unwrap();
+        fs::create_dir_all(dir.path().join("123/fdinfo")).unwrap();
+        std::os::unix::fs::symlink("/tmp/demo.log", dir.path().join("123/fd/3")).unwrap();
+        fs::write(dir.path().join("123/fdinfo/3"), "pos:\t12\nflags:\t02100002\nino:\t99\n")
+            .unwrap();
         std::env::set_var("PROCPRISM_PROC_DIR", dir.path());
 
         let standard = capture_snapshot_with_mode("123", View::Overview, CaptureMode::Standard)
@@ -1400,9 +1415,18 @@ mod tests {
         std::env::remove_var("PROCPRISM_PROC_DIR");
 
         assert!(extended.extended);
-        assert_eq!(extended.process_extra.status.threads, None);
+        assert_eq!(extended.process_extra.status.threads, Some(3));
+        assert_eq!(extended.process_extra.status.vm_peak_kb, Some(4_096));
+        assert_eq!(extended.process_extra.smaps_rollup.as_ref().and_then(|r| r.pss_kb), Some(700));
+        assert_eq!(extended.system.memory.total_kb, Some(16_000));
+        assert_eq!(extended.system.memory.available_kb, Some(8_000));
         assert_eq!(extended.fd_inventory.nofile.soft, crate::fd::LimitValue::Value(64));
-        assert!(!extended.fd_inventory.available);
+        assert!(extended.fd_inventory.available);
+        assert!(extended.fd_inventory.complete);
+        assert_eq!(extended.fd_inventory.total, 1);
+        assert_eq!(extended.fd_inventory.entries[0].pos, Some(12));
+        assert_eq!(extended.fd_inventory.entries[0].inode, Some(99));
+        assert_eq!(extended.fd_inventory.entries[0].target, "/tmp/demo.log");
     }
 
     #[test]

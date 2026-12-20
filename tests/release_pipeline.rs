@@ -142,6 +142,12 @@ fn release_bundle_has_verified_archive_and_installer_validation() {
         .arg(package_dir.join("install.sh"))
         .args(["--arch", "amd64", "--help"]));
     assert!(String::from_utf8_lossy(&help.stdout).contains("Usage: sudo ./install.sh"));
+
+    let installer = fs::read_to_string(package_dir.join("install.sh")).unwrap();
+    assert!(installer.contains("tmp=\"$(mktemp /usr/local/bin/.procprism.XXXXXX)\""));
+    assert!(installer.contains("install -m 0755 \"$src_bin\" \"$tmp\""));
+    assert!(installer.contains("mv -f \"$tmp\" /usr/local/bin/procprism"));
+    assert!(!installer.contains("install -m 0755 \"$src_bin\" /usr/local/bin/procprism"));
 }
 
 #[test]
@@ -171,6 +177,12 @@ fn release_workflow_serializes_main_and_verifies_source() {
     assert!(build_job.contains("- verify"));
     let publish_job = workflow.split("publish_release:").nth(1).unwrap();
     assert!(publish_job.contains("- verify"));
+    assert!(workflow.contains("uses: dtolnay/rust-toolchain@1.75.0"));
+    assert!(workflow.contains("run: make test-msrv"));
+
+    let ci = fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).unwrap();
+    assert!(ci.contains("uses: dtolnay/rust-toolchain@1.75.0"));
+    assert!(ci.contains("run: make test-msrv"));
 }
 
 #[test]
@@ -187,6 +199,11 @@ fn makefile_targets_are_unmasked_and_ci_equivalent() {
     assert!(makefile.contains("$(CARGO) fmt --all -- --check"));
     assert!(makefile.contains("$(CARGO) clippy --all-targets -- -D warnings"));
     assert!(makefile.contains("$(CARGO) test --all-targets"));
+    assert!(makefile.contains("tmp=$$(mktemp /usr/local/bin/.procprism.XXXXXX)"));
+    assert!(makefile.contains("mv -f \"$$tmp\" /usr/local/bin/procprism"));
+    assert!(
+        !makefile.contains("sudo install -m 755 $(BUILD_DIR)/procprism /usr/local/bin/procprism")
+    );
 
     let run_target = makefile.split("run: build").nth(1).unwrap().split("\ntest:").next().unwrap();
     assert!(!run_target.contains("|| true"));

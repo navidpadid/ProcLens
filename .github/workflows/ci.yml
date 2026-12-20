@@ -72,6 +72,20 @@ jobs:
     - name: Run unit tests
       run: make test
 
+  msrv-tests:
+    name: MSRV 1.75 Tests
+    runs-on: ubuntu-24.04
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Install Rust 1.75
+      uses: dtolnay/rust-toolchain@1.75.0
+
+    - name: Run MSRV tests
+      run: make test-msrv
+
   security-audit:
     name: Security Audit
     runs-on: ubuntu-24.04

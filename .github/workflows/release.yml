@@ -144,6 +144,12 @@ jobs:
       - name: Run tests
         run: make test
 
+      - name: Install Rust 1.75
+        uses: dtolnay/rust-toolchain@1.75.0
+
+      - name: Verify MSRV 1.75
+        run: make test-msrv
+
       - name: Check shell syntax
         run: bash -n tests/e2e.sh .github/scripts/release/*.sh
 

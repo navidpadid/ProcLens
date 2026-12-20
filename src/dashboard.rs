@@ -20,6 +20,14 @@ fn kb(value: u64) -> String {
     util::format_compact_size(value.saturating_mul(1024), None)
 }
 
+fn optional_kb(value: Option<u64>) -> String {
+    value.map(kb).unwrap_or_else(|| "N/A".to_string())
+}
+
+fn optional_ratio(value: Option<u64>, ceiling: u64) -> Option<(u64, u64)> {
+    value.map(|value| (value, ceiling))
+}
+
 fn section_tone(view: View) -> Tone {
     match view {
         View::Memory => Tone::Info,
@@ -68,7 +76,7 @@ fn cpu_ceiling(history: &[&Snapshot]) -> u64 {
 }
 
 fn rss_ceiling(history: &[&Snapshot]) -> u64 {
-    util::byte_scale_ceiling(history_max(history, |snapshot| Some(snapshot.memory_pressure.rss_kb)))
+    util::byte_scale_ceiling(history_max(history, |snapshot| snapshot.memory_pressure.rss_kb))
 }
 
 fn rate_ceiling(history: &[&Snapshot], value: impl Fn(&Snapshot) -> Option<u64>) -> u64 {
@@ -176,6 +184,15 @@ fn sorted_hotspots(threads: &[ThreadInfo]) -> Vec<&ThreadInfo> {
 
 fn thread_hotspots_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
     let inner = width.saturating_sub(4).max(1);
+    let compact = inner < 60;
+    let tid_width = snapshot
+        .threads
+        .iter()
+        .map(|thread| thread.tid.to_string().len())
+        .max()
+        .unwrap_or(3)
+        .clamp(3, 7);
+    let name_width = if compact { inner.saturating_sub(tid_width + 10).max(1) } else { 18 };
     let threads = sorted_hotspots(&snapshot.threads);
     let displayed = &threads[..threads.len().min(3)];
     let mut content = Vec::new();
@@ -185,31 +202,74 @@ fn thread_hotspots_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
         );
     } else {
         for thread in displayed {
-            let name = safe(&thread.name.chars().take(18).collect::<String>());
-            content.push(
-                Line::new()
-                    .styled(format!("{:<7}", thread.tid), Style::new().tone(Tone::Info).bold())
-                    .styled(format!("  {:<18}", name), Style::new().tone(Tone::Plain))
-                    .styled(
-                        format!(
-                            "  {:>8}",
-                            if thread.cpu_valid {
-                                percent(thread.cpu_permyriad)
+            if compact {
+                let name = util::truncate_display_width(&safe(&thread.name), name_width);
+                let name_padding = name_width.saturating_sub(util::display_width(&name));
+                let cpu = if thread.cpu_valid {
+                    format!("{:.0}%", thread.cpu_permyriad as f64 / 100.0)
+                } else {
+                    "N/A".to_string()
+                };
+                content.push(
+                    Line::new()
+                        .styled(
+                            format!(
+                                "{:<tid_width$} ",
+                                util::truncate_display_width(&thread.tid.to_string(), tid_width)
+                            ),
+                            Style::new().tone(Tone::Info).bold(),
+                        )
+                        .styled(name, Style::new().tone(Tone::Plain))
+                        .styled(
+                            format!("{} ", " ".repeat(name_padding)),
+                            Style::new().tone(Tone::Plain),
+                        )
+                        .styled(
+                            format!("{cpu:>6}"),
+                            Style::new().tone(if thread.cpu_valid {
+                                cpu_tone(thread.cpu_permyriad)
                             } else {
-                                "N/A".to_string()
-                            }
-                        ),
-                        Style::new().tone(if thread.cpu_valid {
-                            cpu_tone(thread.cpu_permyriad)
-                        } else {
-                            Tone::Muted
-                        }),
-                    )
-                    .styled(
-                        format!("  {}", thread.state),
-                        Style::new().tone(state_tone(thread.state)).bold(),
-                    ),
-            );
+                                Tone::Muted
+                            }),
+                        )
+                        .styled(
+                            format!(" {}", thread.state),
+                            Style::new().tone(state_tone(thread.state)).bold(),
+                        )
+                        .truncate(inner),
+                );
+            } else {
+                let name = util::truncate_display_width(&safe(&thread.name), 18);
+                let name_padding = 18usize.saturating_sub(util::display_width(&name));
+                content.push(
+                    Line::new()
+                        .styled(format!("{:<7}", thread.tid), Style::new().tone(Tone::Info).bold())
+                        .styled(
+                            format!("  {name}{}", " ".repeat(name_padding)),
+                            Style::new().tone(Tone::Plain),
+                        )
+                        .styled(
+                            format!(
+                                "  {:>8}",
+                                if thread.cpu_valid {
+                                    percent(thread.cpu_permyriad)
+                                } else {
+                                    "N/A".to_string()
+                                }
+                            ),
+                            Style::new().tone(if thread.cpu_valid {
+                                cpu_tone(thread.cpu_permyriad)
+                            } else {
+                                Tone::Muted
+                            }),
+                        )
+                        .styled(
+                            format!("  {}", thread.state),
+                            Style::new().tone(state_tone(thread.state)).bold(),
+                        )
+                        .truncate(inner),
+                );
+            }
         }
     }
     let ceiling = util::cpu_scale_ceiling(
@@ -220,18 +280,14 @@ fn thread_hotspots_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
             .max()
             .unwrap_or(0),
     );
-    content.push(
-        Line::new()
-            .styled(
-                format!("Total threads: {}  ", snapshot.thread_count),
-                Style::new().tone(Tone::Muted),
-            )
-            .styled(
-                format!("CPU bar scale: 0..{}", percent(ceiling)),
-                Style::new().tone(Tone::Subtext),
-            )
-            .truncate(inner),
-    );
+    let full_footer =
+        format!("Total threads: {}  CPU bar scale: 0..{}", snapshot.thread_count, percent(ceiling));
+    let footer = if util::display_width(&full_footer) <= inner {
+        full_footer
+    } else {
+        format!("Threads {} · {:.0}%", snapshot.thread_count, ceiling as f64 / 100.0)
+    };
+    content.push(Line::new().styled(footer, Style::new().tone(Tone::Muted)).truncate(inner));
     while content.len() < 4 {
         content.push(Line::new());
     }
@@ -247,12 +303,12 @@ fn memory_pressure_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
         .map(|value| value.to_string())
         .unwrap_or_else(|| "unavailable".to_string());
     let content = vec![
-        ui::key_value("RSS (Resident):", &format!("{} KB", memory.rss_kb), inner, Tone::Info),
-        ui::key_value("  Anonymous:", &format!("{} KB", memory.anon_kb), inner, Tone::Plain),
-        ui::key_value("  File-backed:", &format!("{} KB", memory.file_kb), inner, Tone::Plain),
-        ui::key_value("  Shared Mem:", &format!("{} KB", memory.shmem_kb), inner, Tone::Plain),
-        ui::key_value("VSZ (Virtual):", &format!("{} KB", memory.vsz_kb), inner, Tone::Plain),
-        ui::key_value("Swap Usage:", &format!("{} KB", memory.swap_kb), inner, Tone::Plain),
+        ui::key_value("RSS (Resident):", &optional_kb(memory.rss_kb), inner, Tone::Info),
+        ui::key_value("  Anonymous:", &optional_kb(memory.anon_kb), inner, Tone::Plain),
+        ui::key_value("  File-backed:", &optional_kb(memory.file_kb), inner, Tone::Plain),
+        ui::key_value("  Shared Mem:", &optional_kb(memory.shmem_kb), inner, Tone::Plain),
+        ui::key_value("VSZ (Virtual):", &optional_kb(memory.vsz_kb), inner, Tone::Plain),
+        ui::key_value("Swap Usage:", &optional_kb(memory.swap_kb), inner, Tone::Plain),
         ui::key_value("Major faults:", &memory.major_faults.to_string(), inner, Tone::Warning),
         ui::key_value("Minor faults:", &memory.minor_faults.to_string(), inner, Tone::Subtext),
         ui::key_value("Total faults:", &total_faults.to_string(), inner, Tone::Subtext),
@@ -404,25 +460,22 @@ fn network_inventory_panel(network: &NetworkBrief, width: usize) -> Vec<Line> {
     } else {
         String::new()
     };
+    let counts = if network.fd_scan_available {
+        format!(
+            "TCP: {}  UDP: {}  Unix: {}{}",
+            network.tcp_count, network.udp_count, network.unix_count, other
+        )
+    } else {
+        "TCP: N/A  UDP: N/A  Unix: N/A".to_string()
+    };
+    let sockets = if network.fd_scan_available {
+        format!("Unique sockets: {}  Socket FDs: {}", network.sockets_total, network.socket_fds)
+    } else {
+        "Unique sockets: N/A  Socket FDs: N/A".to_string()
+    };
     let content = vec![
-        Line::new()
-            .styled(
-                format!(
-                    "TCP: {}  UDP: {}  Unix: {}{}",
-                    network.tcp_count, network.udp_count, network.unix_count, other
-                ),
-                Style::new().tone(Tone::Plain),
-            )
-            .truncate(inner),
-        Line::new()
-            .styled(
-                format!(
-                    "Unique sockets: {}  Socket FDs: {}",
-                    network.sockets_total, network.socket_fds
-                ),
-                Style::new().tone(Tone::Subtext),
-            )
-            .truncate(inner),
+        Line::new().styled(counts, Style::new().tone(Tone::Plain)).truncate(inner),
+        Line::new().styled(sockets, Style::new().tone(Tone::Subtext)).truncate(inner),
         Line::new()
             .styled(
                 format!(
@@ -848,8 +901,82 @@ fn io_details_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
     ui::panel_with_right("I/O accounting", "procfs", &content, width)
 }
 
+fn compact_thread_table_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
+    let inner = width.saturating_sub(4).max(1);
+    let tid_width = snapshot
+        .threads
+        .iter()
+        .map(|thread| thread.tid.to_string().len())
+        .max()
+        .unwrap_or(3)
+        .clamp(3, 7);
+    let name_width = inner.saturating_sub(tid_width + 10).max(1);
+    let header = Line::new()
+        .styled(
+            format!("{:<tid_width$} {:<name_width$} {:>6} {}", "TID", "NAME", "CPU%", "S"),
+            Style::new().tone(Tone::Warning).bold(),
+        )
+        .truncate(inner);
+    let mut content = vec![ui::surface(header, inner, Tone::Surface1)];
+    if snapshot.threads.is_empty() {
+        content
+            .push(Line::new().styled("Thread details unavailable", Style::new().tone(Tone::Muted)));
+    } else {
+        let mut threads: Vec<&ThreadInfo> = snapshot.threads.iter().collect();
+        threads.sort_by_key(|thread| thread.tid);
+        for (index, thread) in threads.iter().enumerate() {
+            let name = util::truncate_display_width(&safe(&thread.name), name_width);
+            let name_padding = name_width.saturating_sub(util::display_width(&name));
+            let cpu = if thread.cpu_valid {
+                format!("{:.0}%", thread.cpu_permyriad as f64 / 100.0)
+            } else {
+                "N/A".to_string()
+            };
+            let mut row = Line::new()
+                .styled(
+                    format!(
+                        "{:<tid_width$} ",
+                        util::truncate_display_width(&thread.tid.to_string(), tid_width)
+                    ),
+                    Style::new().tone(Tone::Info).bold(),
+                )
+                .styled(name, Style::new().tone(Tone::Plain))
+                .styled(format!("{} ", " ".repeat(name_padding)), Style::new().tone(Tone::Plain))
+                .styled(
+                    format!("{cpu:>6}"),
+                    Style::new().tone(if thread.cpu_valid {
+                        cpu_tone(thread.cpu_permyriad)
+                    } else {
+                        Tone::Muted
+                    }),
+                )
+                .styled(
+                    format!(" {}", thread.state),
+                    Style::new().tone(state_tone(thread.state)).bold(),
+                )
+                .truncate(inner);
+            let background = if index % 2 == 0 { Tone::Mantle } else { Tone::Base };
+            row = row.background(background);
+            row = row.pad_to(inner, Style::new().background(background));
+            content.push(row);
+        }
+    }
+    content.push(
+        Line::new()
+            .styled(
+                format!("Total threads: {}", snapshot.thread_count),
+                Style::new().tone(Tone::Muted),
+            )
+            .truncate(inner),
+    );
+    ui::panel_with_right("Thread details", "compact", &content, width)
+}
+
 fn thread_table_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
     let inner = width.saturating_sub(4).max(1);
+    if inner < 56 {
+        return compact_thread_table_panel(snapshot, width);
+    }
     let show_priority = inner >= 84;
     let show_affinity = inner >= 108;
     let mut fixed = 5 + 2 + 15 + 2 + 7 + 2 + 5;
@@ -892,10 +1019,14 @@ fn thread_table_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
         let mut threads: Vec<&ThreadInfo> = snapshot.threads.iter().collect();
         threads.sort_by_key(|thread| thread.tid);
         for (index, thread) in threads.iter().enumerate() {
-            let name = safe(&thread.name.chars().take(15).collect::<String>());
+            let name = util::truncate_display_width(&safe(&thread.name), 15);
+            let name_padding = 15usize.saturating_sub(util::display_width(&name));
             let mut row = Line::new()
                 .styled(format!("{:<5}", thread.tid), Style::new().tone(Tone::Info).bold())
-                .styled(format!("  {:<15}", name), Style::new().tone(Tone::Plain))
+                .styled(
+                    format!("  {name}{}", " ".repeat(name_padding)),
+                    Style::new().tone(Tone::Plain),
+                )
                 .styled(
                     format!(
                         "  {:>7}",
@@ -948,6 +1079,7 @@ fn thread_table_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
                 row = row.styled("N/A", Style::new().tone(Tone::Muted));
             }
             let background = if index % 2 == 0 { Tone::Mantle } else { Tone::Base };
+            row = row.truncate(inner);
             row = row.background(background);
             row = row.pad_to(inner, Style::new().background(background));
             content.push(row);
@@ -975,11 +1107,17 @@ fn thread_table_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
     ui::panel_with_right("Thread details", "TID order", &content, width)
 }
 
-fn footer(snapshot: &Snapshot, width: usize) -> Line {
-    let left = Line::new().styled(" ● ", Style::new().tone(Tone::Success)).styled(
-        format!("Snapshot end:   {}", snapshot.capture_finished_at),
-        Style::new().tone(Tone::Muted),
-    );
+fn footer(snapshot: &Snapshot, width: usize, stale: bool) -> Line {
+    let left = Line::new()
+        .styled(" ● ", Style::new().tone(if stale { Tone::Danger } else { Tone::Success }))
+        .styled(
+            format!(
+                "Snapshot end:   {}{}",
+                snapshot.capture_finished_at,
+                if stale { " (stale)" } else { "" }
+            ),
+            Style::new().tone(Tone::Muted),
+        );
     let right = Line::new().styled(
         format!("{}  •  {}", snapshot.view.name(), snapshot.capture_finished_at),
         Style::new().tone(Tone::Subtext),
@@ -993,7 +1131,7 @@ fn overview(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec<Lin
         item.basic.cpu_valid.then_some(item.basic.cpu_permyriad)
     });
     let rss_values =
-        history_series(history, OVERVIEW_PLOT_WIDTH, |item| Some(item.memory_pressure.rss_kb));
+        history_series(history, OVERVIEW_PLOT_WIDTH, |item| item.memory_pressure.rss_kb);
     let rx_values = history_series(history, OVERVIEW_PLOT_WIDTH, |item| {
         item.network_brief.rates_valid.then_some(item.network_brief.rx_bps)
     });
@@ -1052,8 +1190,8 @@ fn overview(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec<Lin
     );
 
     let memory_primary = primary_value(
-        kb(snapshot.memory_pressure.rss_kb),
-        Some((snapshot.memory_pressure.rss_kb, rss_scale)),
+        optional_kb(snapshot.memory_pressure.rss_kb),
+        optional_ratio(snapshot.memory_pressure.rss_kb, rss_scale),
         Tone::Info,
         inner,
     );
@@ -1064,11 +1202,11 @@ fn overview(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec<Lin
         sparkline(&rss_values, rss_scale, inner, Tone::Info),
         split_line(
             Line::new().styled(
-                format!("VSZ {}", kb(snapshot.memory_pressure.vsz_kb)),
+                format!("VSZ {}", optional_kb(snapshot.memory_pressure.vsz_kb)),
                 Style::new().tone(Tone::Muted),
             ),
             Line::new().styled(
-                format!("Swap {}", kb(snapshot.memory_pressure.swap_kb)),
+                format!("Swap {}", optional_kb(snapshot.memory_pressure.swap_kb)),
                 Style::new().tone(Tone::Subtext),
             ),
             inner,
@@ -1164,7 +1302,7 @@ fn overview(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec<Lin
 fn memory_view(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec<Line> {
     let rss_scale = rss_ceiling(history);
     let rss_values =
-        history_series(history, OVERVIEW_PLOT_WIDTH, |item| Some(item.memory_pressure.rss_kb));
+        history_series(history, OVERVIEW_PLOT_WIDTH, |item| item.memory_pressure.rss_kb);
     let columns = columns_for(width, 4);
     let gap = 1;
     let card_width = grid_card_width(width, columns, gap);
@@ -1173,13 +1311,22 @@ fn memory_view(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec<
     let rss_card = ui::metric_card(
         "Resident",
         "RSS",
-        primary_value(kb(memory.rss_kb), Some((memory.rss_kb, rss_scale)), Tone::Info, inner),
+        primary_value(
+            optional_kb(memory.rss_kb),
+            optional_ratio(memory.rss_kb, rss_scale),
+            Tone::Info,
+            inner,
+        ),
         sparkline(&rss_values, rss_scale, inner, Tone::Info),
         split_line(
-            Line::new()
-                .styled(format!("Anon {}", kb(memory.anon_kb)), Style::new().tone(Tone::Muted)),
-            Line::new()
-                .styled(format!("File {}", kb(memory.file_kb)), Style::new().tone(Tone::Subtext)),
+            Line::new().styled(
+                format!("Anon {}", optional_kb(memory.anon_kb)),
+                Style::new().tone(Tone::Muted),
+            ),
+            Line::new().styled(
+                format!("File {}", optional_kb(memory.file_kb)),
+                Style::new().tone(Tone::Subtext),
+            ),
             inner,
         ),
         card_width,
@@ -1187,16 +1334,18 @@ fn memory_view(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec<
     let vsz_card = ui::metric_card(
         "Virtual",
         "VSZ",
-        primary_value(kb(memory.vsz_kb), None, Tone::Sky, inner),
-        labeled("Swap ", kb(memory.swap_kb), Tone::Peach),
-        Line::new()
-            .styled(format!("Shared {}", kb(memory.shmem_kb)), Style::new().tone(Tone::Muted)),
+        primary_value(optional_kb(memory.vsz_kb), None, Tone::Sky, inner),
+        labeled("Swap ", optional_kb(memory.swap_kb), Tone::Peach),
+        Line::new().styled(
+            format!("Shared {}", optional_kb(memory.shmem_kb)),
+            Style::new().tone(Tone::Muted),
+        ),
         card_width,
     );
     let swap_card = ui::metric_card(
         "Swap",
         "used",
-        primary_value(kb(memory.swap_kb), None, Tone::Peach, inner),
+        primary_value(optional_kb(memory.swap_kb), None, Tone::Peach, inner),
         labeled(
             "OOM score adj ",
             memory
@@ -1205,7 +1354,8 @@ fn memory_view(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec<
                 .unwrap_or_else(|| "unavailable".to_string()),
             Tone::Warning,
         ),
-        Line::new().styled(format!("RSS {}", kb(memory.rss_kb)), Style::new().tone(Tone::Muted)),
+        Line::new()
+            .styled(format!("RSS {}", optional_kb(memory.rss_kb)), Style::new().tone(Tone::Muted)),
         card_width,
     );
     let total_faults = util::calculate_total_faults(memory.major_faults, memory.minor_faults);
@@ -1254,16 +1404,40 @@ fn network_view(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec
     let inner = card_width.saturating_sub(4).max(1);
     let rx_label = if network.rates_valid { rate(network.rx_bps) } else { "N/A".to_string() };
     let tx_label = if network.rates_valid { rate(network.tx_bps) } else { "N/A".to_string() };
+    let sockets_value = if network.fd_scan_available {
+        network.sockets_total.to_string()
+    } else {
+        "N/A".to_string()
+    };
+    let inventory_state = if network.inventory_complete {
+        "complete"
+    } else if network.fd_scan_available {
+        "partial"
+    } else {
+        "unavailable"
+    };
+    let tcp =
+        if network.tcp_counts_complete() { network.tcp_count.to_string() } else { "?".to_string() };
+    let udp =
+        if network.udp_counts_complete() { network.udp_count.to_string() } else { "?".to_string() };
+    let unix = if network.unix_counts_complete() {
+        network.unix_count.to_string()
+    } else {
+        "?".to_string()
+    };
+    let other =
+        if network.inventory_complete { network.other_count.to_string() } else { "?".to_string() };
     let sockets_card = ui::metric_card(
         "Sockets",
-        "inventory",
-        primary_value(network.sockets_total.to_string(), None, Tone::Accent, inner),
-        labeled("TCP ", format!("{}  UDP {}", network.tcp_count, network.udp_count), Tone::Success),
-        labeled(
-            "Unix ",
-            format!("{}  Other {}", network.unix_count, network.other_count),
-            Tone::Subtext,
+        inventory_state,
+        primary_value(
+            sockets_value,
+            None,
+            if network.fd_scan_available { Tone::Accent } else { Tone::Muted },
+            inner,
         ),
+        labeled("TCP ", format!("{tcp}  UDP {udp}"), Tone::Success),
+        labeled("Unix ", format!("{unix}  Other {other}"), Tone::Subtext),
         card_width,
     );
     let rx_card = ui::metric_card(
@@ -1296,6 +1470,11 @@ fn network_view(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec
         ),
         card_width,
     );
+    let queues_complete = network.tcp_counts_complete();
+    let queue_rx =
+        if queues_complete { network.tcp_queue_rx_bytes.to_string() } else { "N/A".to_string() };
+    let queue_tx =
+        if queues_complete { network.tcp_queue_tx_bytes.to_string() } else { "N/A".to_string() };
     let drops_card = ui::metric_card(
         "Drops",
         "UDP",
@@ -1305,8 +1484,8 @@ fn network_view(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec
             if network.drops_complete { Tone::Warning } else { Tone::Muted },
             inner,
         ),
-        labeled("Queue RX ", network.tcp_queue_rx_bytes.to_string(), Tone::Subtext),
-        labeled("Queue TX ", network.tcp_queue_tx_bytes.to_string(), Tone::Subtext),
+        labeled("Queue RX ", queue_rx, Tone::Subtext),
+        labeled("Queue TX ", queue_tx, Tone::Subtext),
         card_width,
     );
     let mut lines = card_grid(vec![sockets_card, rx_card, tx_card, drops_card], columns, gap);
@@ -1484,7 +1663,26 @@ fn threads_view(snapshot: &Snapshot, width: usize) -> Vec<Line> {
     lines
 }
 
+#[cfg(test)]
 pub(crate) fn render(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> String {
+    render_with_status(snapshot, history, width, false)
+}
+
+pub(crate) fn render_live(
+    snapshot: &Snapshot,
+    history: &[&Snapshot],
+    width: usize,
+    stale: bool,
+) -> String {
+    render_with_status(snapshot, history, width, stale)
+}
+
+fn render_with_status(
+    snapshot: &Snapshot,
+    history: &[&Snapshot],
+    width: usize,
+    stale: bool,
+) -> String {
     let width = width.max(1);
     let mut lines = match snapshot.view {
         View::Overview => overview(snapshot, history, width),
@@ -1494,7 +1692,7 @@ pub(crate) fn render(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -
         View::Threads => threads_view(snapshot, width),
     };
     lines.push(Line::new());
-    lines.push(footer(snapshot, width));
+    lines.push(footer(snapshot, width, stale));
     lines
         .iter()
         .map(|line| {
@@ -1541,12 +1739,12 @@ mod tests {
                 ..Default::default()
             },
             memory_pressure: MemoryPressure {
-                rss_kb: 2_048,
-                anon_kb: 1_024,
-                file_kb: 512,
-                shmem_kb: 512,
-                vsz_kb: 8_192,
-                swap_kb: 128,
+                rss_kb: Some(2_048),
+                anon_kb: Some(1_024),
+                file_kb: Some(512),
+                shmem_kb: Some(512),
+                vsz_kb: Some(8_192),
+                swap_kb: Some(128),
                 major_faults: 2,
                 minor_faults: 30,
                 oom_score_adj: Some(-100),
@@ -1657,6 +1855,42 @@ mod tests {
     }
 
     #[test]
+    fn wide_thread_names_keep_rows_bounded() {
+        let mut snapshot = snapshot(View::Threads);
+        for thread in &mut snapshot.threads {
+            thread.name = "界界界worker".to_string();
+        }
+        for width in [24, 32, 48, 80, 130] {
+            for panel in
+                [thread_table_panel as fn(&Snapshot, usize) -> Vec<Line>, thread_hotspots_panel]
+            {
+                let lines = panel(&snapshot, width);
+                assert!(lines.iter().all(|line| line.width() <= width));
+                let rendered = lines
+                    .iter()
+                    .map(|line| ui::strip_ansi(&line.render()))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                assert!(rendered.contains('R'), "width {width}:\n{rendered}");
+                assert!(rendered.contains('S'), "width {width}:\n{rendered}");
+            }
+        }
+    }
+
+    #[test]
+    fn unavailable_memory_fields_stay_na_in_classic_views() {
+        for view in [View::Overview, View::Memory] {
+            let mut snapshot = snapshot(view);
+            snapshot.memory_pressure = MemoryPressure::default();
+            let rendered = ui::strip_ansi(&render(&snapshot, &[&snapshot], 120));
+            assert!(rendered.contains("N/A"), "{view:?}:\n{rendered}");
+            assert!(!rendered.contains("RSS 0 B"), "{view:?}:\n{rendered}");
+            assert!(!rendered.contains("Anon 0 B"), "{view:?}:\n{rendered}");
+            assert!(!rendered.contains("Swap 0 B"), "{view:?}:\n{rendered}");
+        }
+    }
+
+    #[test]
     fn unavailable_io_stays_explicit() {
         let mut snapshot = snapshot(View::Io);
         snapshot.io_stats = IoStats::default();
@@ -1674,6 +1908,38 @@ mod tests {
         assert!(rendered.contains("CPU_AFFINITY"));
         assert!(rendered.contains("0-7"));
         assert!(rendered.contains("▰") || rendered.contains("▱"));
+    }
+
+    #[test]
+    fn compact_thread_views_keep_cpu_and_state_visible() {
+        let thread_snapshot = snapshot(View::Threads);
+        for width in [24, 32, 48] {
+            let table = thread_table_panel(&thread_snapshot, width);
+            assert!(table.iter().all(|line| line.width() <= width));
+            let table = table
+                .iter()
+                .map(|line| ui::strip_ansi(&line.render()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(table.contains("CPU%"), "width {width}:\n{table}");
+            assert!(table.contains("46%"), "width {width}:\n{table}");
+            assert!(table.contains("R"), "width {width}:\n{table}");
+            assert!(table.contains("S"), "width {width}:\n{table}");
+        }
+
+        let overview = snapshot(View::Overview);
+        for width in [24, 32, 48] {
+            let hotspots = thread_hotspots_panel(&overview, width);
+            assert!(hotspots.iter().all(|line| line.width() <= width));
+            let hotspots = hotspots
+                .iter()
+                .map(|line| ui::strip_ansi(&line.render()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(hotspots.contains("46%"), "width {width}:\n{hotspots}");
+            assert!(hotspots.contains("R"), "width {width}:\n{hotspots}");
+            assert!(hotspots.contains("S"), "width {width}:\n{hotspots}");
+        }
     }
 
     #[test]

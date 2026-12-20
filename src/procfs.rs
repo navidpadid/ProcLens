@@ -17,12 +17,12 @@ fn proc_file(pid: &str, name: &str) -> PathBuf {
 #[derive(Debug, Default, Clone)]
 pub struct Status {
     pub uid: Option<u32>,
-    pub vm_rss_kb: u64,
-    pub vm_size_kb: u64,
-    pub vm_swap_kb: u64,
-    pub rss_anon_kb: u64,
-    pub rss_file_kb: u64,
-    pub rss_shmem_kb: u64,
+    pub vm_rss_kb: Option<u64>,
+    pub vm_size_kb: Option<u64>,
+    pub vm_swap_kb: Option<u64>,
+    pub rss_anon_kb: Option<u64>,
+    pub rss_file_kb: Option<u64>,
+    pub rss_shmem_kb: Option<u64>,
 }
 
 fn parse_kb_value(line: &str) -> Option<u64> {
@@ -43,29 +43,17 @@ pub fn read_status(pid: &str) -> Result<Status> {
         if line.starts_with("Uid:") {
             s.uid = line.split_whitespace().nth(1).and_then(|value| value.parse().ok());
         } else if line.starts_with("VmRSS:") {
-            if let Some(v) = parse_kb_value(line) {
-                s.vm_rss_kb = v;
-            }
+            s.vm_rss_kb = parse_kb_value(line);
         } else if line.starts_with("VmSize:") {
-            if let Some(v) = parse_kb_value(line) {
-                s.vm_size_kb = v;
-            }
+            s.vm_size_kb = parse_kb_value(line);
         } else if line.starts_with("VmSwap:") {
-            if let Some(v) = parse_kb_value(line) {
-                s.vm_swap_kb = v;
-            }
+            s.vm_swap_kb = parse_kb_value(line);
         } else if line.starts_with("RssAnon:") {
-            if let Some(v) = parse_kb_value(line) {
-                s.rss_anon_kb = v;
-            }
+            s.rss_anon_kb = parse_kb_value(line);
         } else if line.starts_with("RssFile:") {
-            if let Some(v) = parse_kb_value(line) {
-                s.rss_file_kb = v;
-            }
+            s.rss_file_kb = parse_kb_value(line);
         } else if line.starts_with("RssShmem:") {
-            if let Some(v) = parse_kb_value(line) {
-                s.rss_shmem_kb = v;
-            }
+            s.rss_shmem_kb = parse_kb_value(line);
         }
     }
     Ok(s)
@@ -273,7 +261,7 @@ pub struct ProcessSummary {
     pub start_time_ticks: u64,
     pub name: String,
     pub cmdline: String,
-    pub rss_kb: u64,
+    pub rss_kb: Option<u64>,
     pub thread_count: u64,
     pub cpu_ticks: u64,
 }
@@ -509,10 +497,10 @@ mod tests {
         std::env::set_var("PROCPRISM_PROC_DIR", dir.path().to_str().unwrap());
         let s = read_status("123").unwrap();
         assert_eq!(s.uid, Some(1000));
-        assert_eq!(s.vm_rss_kb, 1024);
-        assert_eq!(s.vm_size_kb, 2048);
-        assert_eq!(s.vm_swap_kb, 64);
-        assert_eq!(s.rss_anon_kb, 512);
+        assert_eq!(s.vm_rss_kb, Some(1024));
+        assert_eq!(s.vm_size_kb, Some(2048));
+        assert_eq!(s.vm_swap_kb, Some(64));
+        assert_eq!(s.rss_anon_kb, Some(512));
         std::env::remove_var("PROCPRISM_PROC_DIR");
     }
 
@@ -525,7 +513,11 @@ mod tests {
         let status_path = dir.path().join("123/status");
 
         fs::write(&status_path, "Name:\tfoo\n").unwrap();
-        assert_eq!(read_status("123").unwrap().uid, None);
+        let status = read_status("123").unwrap();
+        assert_eq!(status.uid, None);
+        assert_eq!(status.vm_rss_kb, None);
+        assert_eq!(status.vm_size_kb, None);
+        assert_eq!(status.vm_swap_kb, None);
 
         fs::write(&status_path, "Uid:\t1000\t1001\t1002\t1003\n").unwrap();
         assert_eq!(read_status("123").unwrap().uid, Some(1000));
@@ -660,7 +652,7 @@ mod tests {
         assert_eq!(summary.start_time_ticks, 12345);
         assert_eq!(summary.name, "my proc");
         assert_eq!(summary.cmdline, "/usr/bin/foo --bar");
-        assert_eq!(summary.rss_kb, 1024);
+        assert_eq!(summary.rss_kb, Some(1024));
         assert_eq!(summary.thread_count, 7);
         assert_eq!(summary.cpu_ticks, 30);
         assert!(read_process_summary(999).is_none());

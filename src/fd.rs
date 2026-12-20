@@ -92,6 +92,8 @@ impl NoFileLimit {
     pub fn utilization(&self, open: usize) -> Option<f64> {
         match self.soft {
             LimitValue::Value(soft) if soft > 0 => Some(open as f64 / soft as f64),
+            LimitValue::Value(_) if open > 0 => Some(f64::INFINITY),
+            LimitValue::Value(_) => Some(0.0),
             _ => None,
         }
     }
@@ -135,7 +137,7 @@ impl FdInventory {
 
         let fdinfo_dir = proc_root().join(pid).join("fdinfo");
         let mut counts = FdCounts::default();
-        let mut entries = Vec::new();
+        let mut entries: Vec<FdEntry> = Vec::new();
         let mut complete = true;
         let mut first_error = None;
 
@@ -171,8 +173,18 @@ impl FdInventory {
             };
 
             counts.record(kind);
-            let mut entry = FdEntry { fd, kind, target, inode, ..FdEntry::default() };
-            match read_fdinfo(&fdinfo_dir.join(fd.to_string())) {
+            let needed =
+                entries.len() < MAX_FD_DETAILS || entries.last().is_some_and(|entry| fd < entry.fd);
+            if needed {
+                insert_detail(
+                    &mut entries,
+                    FdEntry { fd, kind, target, inode, ..FdEntry::default() },
+                );
+            }
+        }
+
+        for entry in &mut entries {
+            match read_fdinfo(&fdinfo_dir.join(entry.fd.to_string())) {
                 Ok(Some(info)) => {
                     entry.pos = info.pos;
                     entry.flags = info.flags;
@@ -187,13 +199,12 @@ impl FdInventory {
                     first_error.get_or_insert_with(|| {
                         format!(
                             "failed to read fdinfo for fd {} in {}: {error}",
-                            fd,
+                            entry.fd,
                             fdinfo_dir.display()
                         )
                     });
                 }
             }
-            insert_detail(&mut entries, entry);
         }
 
         let total = counts.total;
@@ -325,9 +336,10 @@ fn parse_limit_value(value: &str) -> LimitValue {
 
 #[cfg(test)]
 mod tests {
+    use super::MAX_FD_DETAILS;
     use super::{
         classify_target, flag_text, parse_fdinfo, parse_nofile_limits, parse_octal_u32,
-        FdInventory, FdKind, LimitValue,
+        FdInventory, FdKind, LimitValue, NoFileLimit,
     };
     use std::ffi::OsString;
     use std::fs;
@@ -420,6 +432,10 @@ mod tests {
         assert_eq!(malformed.hard, LimitValue::Value(0));
         assert_eq!(malformed.utilization(10), None);
 
+        let zero = NoFileLimit { soft: LimitValue::Value(0), hard: LimitValue::Value(0) };
+        assert_eq!(zero.utilization(0), Some(0.0));
+        assert_eq!(zero.utilization(1), Some(f64::INFINITY));
+
         let absent = parse_nofile_limits("Max processes             10                    20\n");
         assert_eq!(absent.soft, LimitValue::Unknown);
         assert_eq!(absent.hard, LimitValue::Unknown);
@@ -492,6 +508,33 @@ mod tests {
         assert_eq!(inventory.entries[5].kind, FdKind::MemFd);
         assert_eq!(inventory.nofile.soft, LimitValue::Value(1024));
         assert_eq!(inventory.nofile.hard, LimitValue::Unlimited);
+    }
+
+    #[test]
+    fn skips_fdinfo_for_descriptors_outside_detail_window() {
+        let _lock = env_lock();
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let fd_dir = root.join("123/fd");
+        let fdinfo_dir = root.join("123/fdinfo");
+        fs::create_dir_all(&fd_dir).unwrap();
+        fs::create_dir_all(&fdinfo_dir).unwrap();
+        for fd in 0..MAX_FD_DETAILS as u32 {
+            std::os::unix::fs::symlink("/tmp/file", fd_dir.join(fd.to_string())).unwrap();
+        }
+        std::os::unix::fs::symlink("/tmp/high", fd_dir.join("10000")).unwrap();
+        fs::create_dir(fdinfo_dir.join("10000")).unwrap();
+        let _guard = use_proc_dir(root);
+
+        let inventory = FdInventory::collect("123");
+
+        assert!(inventory.available);
+        assert!(inventory.complete);
+        assert_eq!(inventory.error, None);
+        assert_eq!(inventory.total, MAX_FD_DETAILS + 1);
+        assert_eq!(inventory.entries.len(), MAX_FD_DETAILS);
+        assert_eq!(inventory.entries.last().map(|entry| entry.fd), Some(511));
+        assert!(inventory.entries_truncated);
     }
 
     #[test]

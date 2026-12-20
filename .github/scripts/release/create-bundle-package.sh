@@ -38,7 +38,7 @@ No kernel module or kernel headers are required.
 
 Behavior:
   - Detects architecture automatically (x86_64 -> amd64, aarch64 -> arm64)
-  - Replaces a previously installed binary (update-in-place)
+  - Atomically replaces a previously installed binary
 USAGE
 }
 
@@ -90,7 +90,11 @@ if [[ "${EUID}" -ne 0 ]]; then
 	exit 1
 fi
 
-install -m 0755 "$src_bin" /usr/local/bin/procprism
+tmp="$(mktemp /usr/local/bin/.procprism.XXXXXX)"
+trap 'rm -f -- "$tmp"' EXIT HUP INT TERM
+install -m 0755 "$src_bin" "$tmp"
+mv -f "$tmp" /usr/local/bin/procprism
+trap - EXIT HUP INT TERM
 echo "Installed /usr/local/bin/procprism ($arch)"
 SCRIPT
 

@@ -2,13 +2,13 @@
 
 ![Project Banner](docs/procprism.png)
 
-[![CI](https://img.shields.io/github/actions/workflow/status/navidpadid/ProcPrism/ci.yml?branch=main&style=for-the-badge&logo=github&logoColor=white&label=Build)](https://github.com/navidpadid/ProcPrism/actions/workflows/ci.yml)
-[![Last Commit](https://img.shields.io/github/last-commit/navidpadid/ProcPrism?style=for-the-badge&logo=git&logoColor=white)](https://github.com/navidpadid/ProcPrism/commits/main)
+[![CI](https://img.shields.io/github/actions/workflow/status/navidpadid/ProcLens/ci.yml?branch=main&style=for-the-badge&logo=github&logoColor=white&label=Build)](https://github.com/navidpadid/ProcLens/actions/workflows/ci.yml)
+[![Last Commit](https://img.shields.io/github/last-commit/navidpadid/ProcLens?style=for-the-badge&logo=git&logoColor=white)](https://github.com/navidpadid/ProcLens/commits/main)
 [![License](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 
 > A pure userspace Rust process inspector — memory layout, CPU usage, network/socket activity, per-process I/O accounting, and live section-based inspection. No kernel module required.
 >
-> ProcPrism originated as the Rust userspace implementation of [ProcLens](https://github.com/navidpadid/ProcLens). ProcLens remains the original project; ProcPrism continues that work independently with its own repository, identity, and release cycle.
+> ProcPrism originated as the Rust userspace implementation of [ProcLens](https://github.com/navidpadid/ProcLens). ProcLens remains the original project; ProcPrism is the current implementation and continues that work in this repository.
 
 
 ## Live Demo
@@ -72,7 +72,7 @@ devbox shell
 # Build
 make build
 
-# Full test suite (works on macOS — uses fake /proc fixtures)
+# Platform-safe tests (Linux-only PTY/live-proc tests are skipped)
 make test
 
 # Code quality
@@ -237,8 +237,8 @@ or other sources are reported as `N/A`/partial rather than filled with zeroes.
 
 Download prebuilt binaries from GitHub Releases:
 
-- Latest release: https://github.com/navidpadid/ProcPrism/releases/latest
-- All releases: https://github.com/navidpadid/ProcPrism/releases
+- Latest release: https://github.com/navidpadid/ProcLens/releases/latest
+- All releases: https://github.com/navidpadid/ProcLens/releases
 
 > Prebuilt binaries are provided for `x86_64` and `aarch64` Linux. No kernel version restriction.
 
@@ -301,7 +301,9 @@ Cleanup Targets:
 
 ### Unit Tests
 
-Works on all platforms (macOS, Linux, WSL) — no `/proc` needed:
+Runs platform-safe tests on macOS, Linux, and WSL. PTY lifecycle tests and the
+real-`/proc` executable-layout test are Linux-only; the rest use fake `/proc`
+fixtures and need no kernel headers:
 
 ```bash
 make test
@@ -380,7 +382,7 @@ flowchart TB
 ## Project Structure
 
 ```
-ProcPrism/
+ProcLens/
 ├── .github/            # CI/CD workflows (GitHub Actions)
 ├── docs/               # Detailed documentation
 ├── src/                # Rust source (collector, procfs, dashboard, xray, insights, live, ui)

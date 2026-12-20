@@ -212,6 +212,27 @@ pub fn truncate_display_width(text: &str, width: usize) -> String {
     out
 }
 
+pub fn tail_display_width(text: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    if display_width(text) <= width {
+        return text.to_string();
+    }
+    let mut start = text.len();
+    let mut used = 0usize;
+    for (index, ch) in text.char_indices().rev() {
+        let mut encoded = [0u8; 4];
+        let ch_width = display_width(ch.encode_utf8(&mut encoded));
+        if used.saturating_add(ch_width) > width {
+            break;
+        }
+        used += ch_width;
+        start = index;
+    }
+    text[start..].to_string()
+}
+
 pub fn format_size_with_unit(size: u64) -> String {
     if size >= 1024 * 1024 * 1024 {
         format!("{} GB", size / (1024 * 1024 * 1024))
@@ -435,6 +456,16 @@ mod tests {
             u64::MAX
         )
         .is_none());
+    }
+
+    #[test]
+    fn test_tail_display_width_preserves_the_active_end() {
+        assert_eq!(tail_display_width("abcdef", 3), "def");
+        assert_eq!(tail_display_width("abcdef", 0), "");
+        assert_eq!(tail_display_width("abc", 8), "abc");
+        assert_eq!(tail_display_width("界a", 2), "a");
+        assert_eq!(tail_display_width("a界", 1), "");
+        assert_eq!(display_width(&tail_display_width("abcdef界", 5)), 5);
     }
 
     #[test]

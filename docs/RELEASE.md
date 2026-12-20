@@ -27,7 +27,7 @@ To explicitly skip releasing on a merged PR, add:
 
 The workflow will automatically:
 1. Resolve one source commit and queue the run behind any in-progress release
-2. Verify formatting, clippy with warnings denied, all-target tests, shell syntax, and Docker E2E
+2. Verify formatting, clippy with warnings denied, all-target tests on stable and Rust 1.75, shell syntax, and Docker E2E
 3. Determine the new version number
 4. Generate release notes from PR metadata (or manual dispatch context)
 5. Build binaries for `amd64` and `arm64` from the verified source commit
@@ -52,14 +52,14 @@ You can manually trigger a release from the GitHub Actions tab:
 
 ## What Happens During a Release
 
-1. **Source Resolution and Verification**: The workflow resolves one source SHA, checks out that exact SHA in every job, and runs formatting, clippy, all-target tests, shell syntax checks, and Docker E2E before building release binaries
+1. **Source Resolution and Verification**: The workflow resolves one source SHA, checks out that exact SHA in every job, and runs formatting, clippy, all-target tests on stable and Rust 1.75, shell syntax checks, and Docker E2E before building release binaries
 2. **Version Calculation**: The workflow reads the latest git tag and calculates the new version based on the bump type
 3. **Release Notes Generation**:
 	- For PR releases, notes include a `Changelog` section with PR title/body
 	- Notes include version/type metadata
 	- Notes include a `Binary package includes` section summarizing packaged contents and quick-start commands
 4. **Binary Builds**: Builds `procprism` binary for both `amd64` and `arm64` from the verified source SHA
-5. **Packaging**: Produces a bundled archive named `procprism-vX.Y.Z-linux.tar.gz` containing `amd64/procprism`, `arm64/procprism`, `install.sh`, `uninstall.sh`, `README-QUICKSTART.md`, and `LICENSE`, plus a `.sha256` checksum file. The package script verifies required archive entries, checksum, native binary `--version`, and installer argument handling before publication.
+5. **Packaging**: Produces a bundled archive named `procprism-vX.Y.Z-linux.tar.gz` containing `amd64/procprism`, `arm64/procprism`, `install.sh`, `uninstall.sh`, `README-QUICKSTART.md`, and `LICENSE`, plus a `.sha256` checksum file. The package script verifies required archive entries, checksum, native binary `--version`, and installer argument handling before publication. `make install` and the bundled installer write a temporary file on the destination filesystem and atomically rename it, so updates do not overwrite a running executable in place.
 6. **Release Guard**: An existing GitHub release fails the workflow. Assets are never overwritten.
 7. **Git Tag Creation**: Creates and pushes an annotated git tag (e.g., `v1.4.0`) only when that tag does not exist locally or on `origin`
 8. **GitHub Release**: Creates a new release on GitHub using the generated release notes and uploads the archive + checksum

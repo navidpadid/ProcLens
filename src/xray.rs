@@ -82,6 +82,8 @@ impl XrayState {
     }
 }
 
+pub(crate) const MAX_COMMAND_INPUT: usize = 256;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CommandAction {
     None,
@@ -97,27 +99,31 @@ pub(crate) enum CommandAction {
 
 pub(crate) fn parse_command(input: &str) -> CommandAction {
     let normalized = input.trim().to_ascii_lowercase();
-    let command = normalized.strip_prefix(':').unwrap_or(&normalized);
-    match command {
-        "" | "close" => CommandAction::Close,
-        "help" | "?" => CommandAction::Help,
-        "quit" | "q" | "exit" => CommandAction::Quit,
-        "follow" | "live" => CommandAction::Follow,
-        "refresh" | "r" => CommandAction::Refresh,
-        "pin" | "baseline" => CommandAction::ToggleBaseline,
-        "insights" | "xray" | "x" => CommandAction::Xray(XrayView::Insights),
-        "system" | "sys" => CommandAction::Xray(XrayView::System),
-        "files" | "fd" | "fds" => CommandAction::Xray(XrayView::Files),
-        "timeline" | "history" => CommandAction::Xray(XrayView::Timeline),
-        "classic" | "overview" => CommandAction::Classic(View::Overview),
-        "memory" | "mem" => CommandAction::Classic(View::Memory),
-        "network" | "net" => CommandAction::Classic(View::Network),
-        "threads" | "thread" => CommandAction::Classic(View::Threads),
-        "io" | "i/o" => CommandAction::Classic(View::Io),
-        _ => match command.split_once(' ') {
-            Some(("classic" | "view" | "go", target)) => parse_command(target),
-            _ => CommandAction::None,
-        },
+    let mut command = normalized.strip_prefix(':').unwrap_or(&normalized);
+    loop {
+        command = command.strip_prefix(':').unwrap_or(command);
+        let next = match command {
+            "" | "close" => return CommandAction::Close,
+            "help" | "?" => return CommandAction::Help,
+            "quit" | "q" | "exit" => return CommandAction::Quit,
+            "follow" | "live" => return CommandAction::Follow,
+            "refresh" | "r" => return CommandAction::Refresh,
+            "pin" | "baseline" => return CommandAction::ToggleBaseline,
+            "insights" | "xray" | "x" => return CommandAction::Xray(XrayView::Insights),
+            "system" | "sys" => return CommandAction::Xray(XrayView::System),
+            "files" | "fd" | "fds" => return CommandAction::Xray(XrayView::Files),
+            "timeline" | "history" => return CommandAction::Xray(XrayView::Timeline),
+            "classic" | "overview" => return CommandAction::Classic(View::Overview),
+            "memory" | "mem" => return CommandAction::Classic(View::Memory),
+            "network" | "net" => return CommandAction::Classic(View::Network),
+            "threads" | "thread" => return CommandAction::Classic(View::Threads),
+            "io" | "i/o" => return CommandAction::Classic(View::Io),
+            _ => match command.split_once(' ') {
+                Some(("classic" | "view" | "go", target)) => target,
+                _ => return CommandAction::None,
+            },
+        };
+        command = next;
     }
 }
 
@@ -131,7 +137,7 @@ pub(crate) fn render(
     capture_error: Option<&str>,
 ) -> String {
     let width = width.max(1);
-    let mut lines = header(snapshot, state, width, browse_offset, snapshot_total);
+    let mut lines = header(snapshot, state, width, browse_offset, snapshot_total, capture_error);
     if let Some(error) = capture_error {
         lines.extend(ui::notice("Capture error", &util::terminal_safe(error), width, Tone::Danger));
     }
@@ -146,7 +152,9 @@ pub(crate) fn render(
         });
     }
     if state.command_open {
-        let prompt = format!(":{}", util::terminal_safe(&state.command_input));
+        let input = util::terminal_safe(&state.command_input);
+        let prompt =
+            format!(":{}", util::tail_display_width(&input, width.saturating_sub(5).max(1)));
         lines.push(Line::new());
         lines.extend(ui::panel_with_right(
             "Command",
@@ -159,11 +167,22 @@ pub(crate) fn render(
         lines.extend(ui::notice("X-Ray", &util::terminal_safe(message), width, Tone::Info));
     }
     lines.push(Line::new());
+    let footer_tone = if capture_error.is_some() {
+        Tone::Danger
+    } else if browse_offset > 0 {
+        Tone::Warning
+    } else {
+        Tone::Success
+    };
     lines.push(
         Line::new()
-            .styled("● ", Style::new().tone(Tone::Success))
+            .styled("● ", Style::new().tone(footer_tone))
             .styled(
-                format!("Snapshot end: {}", util::terminal_safe(&snapshot.capture_finished_at)),
+                format!(
+                    "Snapshot end: {}{}",
+                    util::terminal_safe(&snapshot.capture_finished_at),
+                    if capture_error.is_some() { " (stale)" } else { "" }
+                ),
                 Style::new().tone(Tone::Muted),
             )
             .styled("   Captured: ", Style::new().tone(Tone::Muted))
@@ -178,56 +197,121 @@ fn header(
     width: usize,
     browse_offset: usize,
     snapshot_total: usize,
+    capture_error: Option<&str>,
 ) -> Vec<Line> {
-    let mode = if browse_offset > 0 { ("HISTORY", Tone::Warning) } else { ("LIVE", Tone::Success) };
+    let (mode, mode_tone) = if browse_offset > 0 {
+        ("HISTORY", Tone::Warning)
+    } else if capture_error.is_some() {
+        ("STALE", Tone::Danger)
+    } else {
+        ("LIVE", Tone::Success)
+    };
     let process = if snapshot.basic.comm.is_empty() {
         "N/A".to_string()
     } else {
         util::terminal_safe(&snapshot.basic.comm)
     };
-    let metadata = Line::new()
-        .styled("PID: ", Style::new().tone(Tone::Muted))
-        .styled(snapshot.pid.to_string(), Style::new().tone(Tone::Accent).bold())
-        .styled("   Name: ", Style::new().tone(Tone::Muted))
-        .styled(process, Style::new().tone(Tone::Rosewater))
-        .styled("   Section: ", Style::new().tone(Tone::Muted))
-        .styled(state.view.name(), Style::new().tone(Tone::Emphasis).bold())
-        .styled("   Snapshot: ", Style::new().tone(Tone::Muted))
-        .styled(
-            format!("{}/{}", snapshot_total.saturating_sub(browse_offset), snapshot_total),
-            Style::new().tone(Tone::Accent).bold(),
-        );
-    let labels =
-        [("6", "Insights"), ("7", "System"), ("8", "Files"), ("9", "Timeline"), ("x", "Classic")];
-    let tabs = ui::tabs("X-Ray: ", &labels, state.view.index(), width);
-    let hints = ui::key_hints(
-        &[
-            ("Tab", "next"),
-            ("p", "pin"),
-            (":", "command"),
-            ("?", "help"),
-            ("f", "follow"),
-            ("q", "quit"),
-        ],
-        width,
+    let metadata = if width < 60 {
+        Line::new()
+            .styled("x classic", Style::new().tone(Tone::Warning).bold())
+            .styled(" · ", Style::new().tone(Tone::Muted))
+            .styled(snapshot.pid.to_string(), Style::new().tone(Tone::Accent).bold())
+            .styled(" · ", Style::new().tone(Tone::Muted))
+            .styled(mode, Style::new().tone(mode_tone).bold())
+    } else {
+        Line::new()
+            .styled("PID: ", Style::new().tone(Tone::Muted))
+            .styled(snapshot.pid.to_string(), Style::new().tone(Tone::Accent).bold())
+            .styled("   Name: ", Style::new().tone(Tone::Muted))
+            .styled(process, Style::new().tone(Tone::Rosewater))
+            .styled("   Section: ", Style::new().tone(Tone::Muted))
+            .styled(state.view.name(), Style::new().tone(Tone::Emphasis).bold())
+            .styled("   Snapshot: ", Style::new().tone(Tone::Muted))
+            .styled(
+                format!("{}/{}", snapshot_total.saturating_sub(browse_offset), snapshot_total),
+                Style::new().tone(Tone::Accent).bold(),
+            )
+    };
+    let tabs = xray_tabs(state.view, width);
+    let hints = if width < 60 {
+        compact_key_hints(&[("x", "classic"), ("?", "help"), ("q", "quit")])
+    } else if width < 120 {
+        ui::key_hints(&[("x", "classic"), (":", "command"), ("?", "help"), ("q", "quit")], width)
+    } else {
+        ui::key_hints(
+            &[
+                ("Tab", "next"),
+                ("p", "pin"),
+                (":", "command"),
+                ("?", "help"),
+                ("f", "follow"),
+                ("q", "quit"),
+            ],
+            width,
+        )
+    };
+    let baseline = Line::new().styled(
+        if state.baseline.is_some() { "pinned baseline" } else { "no baseline" },
+        Style::new().tone(if state.baseline.is_some() { Tone::Accent } else { Tone::Muted }),
     );
+    let hint_line = if width < 60 { hints } else { ui::split(hints, baseline, width) };
     vec![
-        ui::top_bar_with_status("PROC PRISM - X-RAY (refresh: 1s)", mode.0, mode.1, width),
+        ui::top_bar_with_status("PROC PRISM - X-RAY (refresh: 1s)", mode, mode_tone, width),
         metadata.truncate(width),
         tabs,
-        ui::split(
-            hints,
-            Line::new().styled(
-                if state.baseline.is_some() { "pinned baseline" } else { "no baseline" },
-                Style::new().tone(if state.baseline.is_some() {
-                    Tone::Accent
-                } else {
-                    Tone::Muted
-                }),
-            ),
-            width,
-        ),
+        hint_line,
     ]
+}
+
+fn xray_tabs(view: XrayView, width: usize) -> Line {
+    let labels = if width < 60 {
+        &[("6", ""), ("7", ""), ("8", ""), ("9", ""), ("x", "")][..]
+    } else if width < 80 {
+        &[("6", "Info"), ("7", "Sys"), ("8", "FD"), ("9", "Time"), ("x", "Classic")][..]
+    } else {
+        &[("6", "Insights"), ("7", "System"), ("8", "Files"), ("9", "Timeline"), ("x", "Classic")][..]
+    };
+    let mut line = Line::new()
+        .styled(if width < 60 { "X-Ray " } else { "X-Ray: " }, Style::new().tone(Tone::Muted));
+    for (index, (key, label)) in labels.iter().enumerate() {
+        if width >= 60 && index > 0 {
+            line = line.styled(" ", Style::new().tone(Tone::Muted));
+        }
+        let active = index == view.index();
+        let text = if label.is_empty() {
+            if active {
+                format!(">{key}<")
+            } else {
+                format!("[{key}]")
+            }
+        } else if active {
+            format!(">[{key}] {label}<")
+        } else {
+            format!("[{key}] {label}")
+        };
+        line = line.styled(
+            text,
+            if active {
+                Style::new().tone(Tone::Base).background(Tone::Accent).bold()
+            } else {
+                Style::new().tone(Tone::Muted)
+            },
+        );
+    }
+    line.truncate(width.max(1))
+}
+
+fn compact_key_hints(items: &[(&str, &str)]) -> Line {
+    let key = Style::new().tone(Tone::Warning).bold();
+    let text = Style::new().tone(Tone::Muted);
+    let mut line = Line::new();
+    for (index, (binding, label)) in items.iter().enumerate() {
+        if index > 0 {
+            line = line.styled(" ", text);
+        }
+        line = line.styled(*binding, key).styled(format!(" {label}"), text);
+    }
+    line
 }
 
 fn insights_view(
@@ -278,12 +362,16 @@ fn summary_cards(snapshot: &Snapshot, width: usize) -> Vec<Line> {
     } else {
         "N/A".to_string()
     };
-    let system_cpu = snapshot
-        .system
-        .cpu
-        .usage
-        .map(|usage| format!("system busy {:.2}%", usage.busy as f64 / 100.0))
-        .unwrap_or_else(|| "system CPU sampling".to_string());
+    let system_cpu = if !snapshot.system.cpu.available {
+        "system CPU N/A (unavailable)".to_string()
+    } else {
+        snapshot
+            .system
+            .cpu
+            .usage
+            .map(|usage| format!("system busy {:.2}%", usage.busy as f64 / 100.0))
+            .unwrap_or_else(|| "system CPU sampling".to_string())
+    };
     let load = snapshot
         .system
         .load
@@ -312,17 +400,17 @@ fn summary_cards(snapshot: &Snapshot, width: usize) -> Vec<Line> {
         .as_ref()
         .and_then(|rollup| rollup.pss_kb)
         .map(|value| format!("PSS {}", format_kb(value)))
-        .unwrap_or_else(|| format!("VSZ {}", format_kb(snapshot.memory_pressure.vsz_kb)));
+        .unwrap_or_else(|| format!("VSZ {}", option_kb(snapshot.memory_pressure.vsz_kb)));
     let memory_card = ui::metric_card(
         "Memory",
         "RSS",
         Line::new().styled(
-            format_kb(snapshot.memory_pressure.rss_kb),
+            option_kb(snapshot.memory_pressure.rss_kb),
             Style::new().tone(Tone::Info).bold(),
         ),
         Line::new().styled(pss, Style::new().tone(Tone::Subtext)),
         Line::new().styled(
-            format!("swap {}", format_kb(snapshot.memory_pressure.swap_kb)),
+            format!("swap {}", option_kb(snapshot.memory_pressure.swap_kb)),
             Style::new().tone(Tone::Muted),
         ),
         card_width(width),
@@ -361,11 +449,15 @@ fn summary_cards(snapshot: &Snapshot, width: usize) -> Vec<Line> {
     } else {
         "descriptor scan unavailable".to_string()
     };
-    let fd_footer = inventory
-        .nofile
-        .utilization(inventory.total)
-        .map(|value| format!("{:.1}% of soft limit", value * 100.0))
-        .unwrap_or_else(|| "soft limit N/A".to_string());
+    let fd_footer = if inventory.available {
+        inventory
+            .nofile
+            .utilization(inventory.total)
+            .map(|value| format_limit_utilization(value * 100.0))
+            .unwrap_or_else(|| "soft limit N/A".to_string())
+    } else {
+        "utilization N/A (inventory unavailable)".to_string()
+    };
     let fd_card = ui::metric_card(
         "Descriptors",
         "open",
@@ -447,11 +539,15 @@ fn system_view(system: &SystemSnapshot, width: usize) -> Vec<Line> {
 }
 
 fn system_cards(system: &SystemSnapshot, width: usize) -> Vec<Line> {
-    let cpu = system
-        .cpu
-        .usage
-        .map(|usage| format!("{:.2}%", usage.busy as f64 / 100.0))
-        .unwrap_or_else(|| "sampling".to_string());
+    let cpu = if !system.cpu.available {
+        "N/A (unavailable)".to_string()
+    } else {
+        system
+            .cpu
+            .usage
+            .map(|usage| format!("{:.2}%", usage.busy as f64 / 100.0))
+            .unwrap_or_else(|| "sampling".to_string())
+    };
     let load = match (system.load.one, system.load.five, system.load.fifteen) {
         (Some(one), Some(five), Some(fifteen)) => {
             format!("{one:.2} / {five:.2} / {fifteen:.2}")
@@ -621,7 +717,13 @@ fn cpu_panel(system: &SystemSnapshot, width: usize) -> Vec<Line> {
                         " {}",
                         core.usage
                             .map(|usage| format!("{:.2}%", usage.busy as f64 / 100.0))
-                            .unwrap_or_else(|| "sampling".to_string())
+                            .unwrap_or_else(|| {
+                                if system.cpu.available {
+                                    "sampling".to_string()
+                                } else {
+                                    "N/A (unavailable)".to_string()
+                                }
+                            })
                     ),
                     Style::new().tone(Tone::Subtext),
                 );
@@ -738,10 +840,14 @@ fn fd_cards(inventory: &FdInventory, width: usize) -> Vec<Line> {
         LimitValue::Unlimited => "unlimited".to_string(),
         LimitValue::Unknown => "N/A".to_string(),
     };
-    let utilization = inventory.nofile.utilization(inventory.total).map(|value| value * 100.0);
+    let utilization = inventory
+        .available
+        .then(|| inventory.nofile.utilization(inventory.total))
+        .flatten()
+        .map(|value| value * 100.0);
     let mut primary = Line::new().styled(
         if inventory.available { inventory.total.to_string() } else { "N/A".to_string() },
-        Style::new().tone(Tone::Success).bold(),
+        Style::new().tone(if inventory.available { Tone::Success } else { Tone::Muted }).bold(),
     );
     if let Some(utilization) = utilization.filter(|_| card_width >= 24) {
         primary = ui::split(
@@ -768,7 +874,7 @@ fn fd_cards(inventory: &FdInventory, width: usize) -> Vec<Line> {
         Line::new().styled(format!("soft limit {limit}"), Style::new().tone(Tone::Subtext)),
         Line::new().styled(
             utilization
-                .map(|value| format!("{value:.1}% of soft limit"))
+                .map(format_limit_utilization)
                 .unwrap_or_else(|| "utilization N/A".to_string()),
             Style::new().tone(Tone::Muted),
         ),
@@ -778,38 +884,68 @@ fn fd_cards(inventory: &FdInventory, width: usize) -> Vec<Line> {
         "Descriptor mix",
         "classified",
         Line::new().styled(
-            format!("{} regular files", inventory.counts.files),
-            Style::new().tone(Tone::Info).bold(),
+            if inventory.available {
+                format!("{} regular files", inventory.counts.files)
+            } else {
+                "N/A".to_string()
+            },
+            Style::new().tone(if inventory.available { Tone::Info } else { Tone::Muted }).bold(),
         ),
         Line::new().styled(
-            format!(
-                "{} sockets · {} pipes · {} memfd",
-                inventory.counts.sockets, inventory.counts.pipes, inventory.counts.memfds
-            ),
+            if inventory.available {
+                format!(
+                    "{} sockets · {} pipes · {} memfd",
+                    inventory.counts.sockets, inventory.counts.pipes, inventory.counts.memfds
+                )
+            } else {
+                "descriptor scan unavailable".to_string()
+            },
             Style::new().tone(Tone::Subtext),
         ),
         Line::new().styled(
-            format!(
-                "{} deleted · {} anon · {} other",
-                inventory.counts.deleted_files,
-                inventory.counts.anon_inodes,
-                inventory.counts.other
-            ),
+            if inventory.available {
+                format!(
+                    "{} deleted · {} anon · {} other",
+                    inventory.counts.deleted_files,
+                    inventory.counts.anon_inodes,
+                    inventory.counts.other
+                )
+            } else {
+                "counts unavailable".to_string()
+            },
             Style::new().tone(Tone::Muted),
         ),
         card_width,
     );
     let coverage_card = ui::metric_card(
         "Coverage",
-        if inventory.complete { "complete" } else { "partial" },
+        if !inventory.available {
+            "unavailable"
+        } else if inventory.complete {
+            "complete"
+        } else {
+            "partial"
+        },
         Line::new().styled(
-            format!("{} detailed", inventory.entries.len()),
+            if inventory.available {
+                format!("{} detailed", inventory.entries.len())
+            } else {
+                "N/A".to_string()
+            },
             Style::new()
-                .tone(if inventory.complete { Tone::Success } else { Tone::Warning })
+                .tone(if !inventory.available {
+                    Tone::Muted
+                } else if inventory.complete {
+                    Tone::Success
+                } else {
+                    Tone::Warning
+                })
                 .bold(),
         ),
         Line::new().styled(
-            if inventory.entries_truncated {
+            if !inventory.available {
+                "descriptor details unavailable"
+            } else if inventory.entries_truncated {
                 "detail truncated to lowest FDs"
             } else {
                 "all discovered FDs represented"
@@ -817,11 +953,13 @@ fn fd_cards(inventory: &FdInventory, width: usize) -> Vec<Line> {
             Style::new().tone(Tone::Subtext),
         ),
         Line::new().styled(
-            inventory
-                .error
-                .as_deref()
-                .map(util::terminal_safe)
-                .unwrap_or_else(|| "no collection errors".to_string()),
+            inventory.error.as_deref().map(util::terminal_safe).unwrap_or_else(|| {
+                if inventory.available {
+                    "no collection errors".to_string()
+                } else {
+                    "descriptor inventory unavailable".to_string()
+                }
+            }),
             Style::new().tone(Tone::Muted),
         ),
         card_width,
@@ -887,20 +1025,25 @@ fn path_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
 }
 
 fn fd_table(inventory: &FdInventory, width: usize) -> Vec<Line> {
+    let inner = width.saturating_sub(4).max(1);
     let mut content = Vec::new();
     if inventory.entries.is_empty() {
         content.push(Line::new().styled(
             if inventory.available { "No open descriptors found" } else { "N/A" },
             Style::new().tone(Tone::Muted),
         ));
-    } else {
-        content.push(Line::new().styled(
-            format!(
-                "{:>5}  {:<12}  {:>10}  {:>10}  {:<20}  TARGET",
-                "FD", "KIND", "INODE", "POS", "FLAGS"
-            ),
-            Style::new().tone(Tone::Info).bold(),
-        ));
+    } else if inner >= 80 {
+        content.push(
+            Line::new()
+                .styled(
+                    format!(
+                        "{:>5}  {:<12}  {:>10}  {:>10}  {:<20}  TARGET",
+                        "FD", "KIND", "INODE", "POS", "FLAGS"
+                    ),
+                    Style::new().tone(Tone::Info).bold(),
+                )
+                .truncate(inner),
+        );
         for entry in &inventory.entries {
             content.push(
                 Line::new()
@@ -930,7 +1073,50 @@ fn fd_table(inventory: &FdInventory, width: usize) -> Vec<Line> {
                             util::terminal_safe(&entry.target)
                         },
                         Style::new().tone(Tone::Plain),
-                    ),
+                    )
+                    .truncate(inner),
+            );
+        }
+    } else {
+        let short_kind = inner < 32;
+        let kind_width = if short_kind { 1 } else { 12 };
+        let target_width = inner.saturating_sub(5 + 2 + kind_width + 2).max(1);
+        let header = if short_kind { "K" } else { "KIND" };
+        content.push(
+            Line::new()
+                .styled(
+                    format!("{:>5}  {:<kind_width$}  {:<target_width$}", "FD", header, "TARGET"),
+                    Style::new().tone(Tone::Info).bold(),
+                )
+                .truncate(inner),
+        );
+        for entry in &inventory.entries {
+            let kind = if short_kind {
+                match entry.kind {
+                    crate::fd::FdKind::File => "f",
+                    crate::fd::FdKind::DeletedFile => "d",
+                    crate::fd::FdKind::Socket => "s",
+                    crate::fd::FdKind::Pipe => "p",
+                    crate::fd::FdKind::AnonInode => "a",
+                    crate::fd::FdKind::MemFd => "m",
+                    crate::fd::FdKind::Other => "o",
+                }
+                .to_string()
+            } else {
+                util::truncate_display_width(entry.kind.label(), kind_width)
+            };
+            let target = if entry.target.is_empty() {
+                "N/A".to_string()
+            } else {
+                util::terminal_safe(&entry.target)
+            };
+            let target = util::truncate_display_width(&target, target_width);
+            content.push(
+                Line::new()
+                    .styled(format!("{:>5}  ", entry.fd), Style::new().tone(Tone::Accent).bold())
+                    .styled(format!("{kind:<kind_width$}  "), Style::new().tone(Tone::Subtext))
+                    .styled(target, Style::new().tone(Tone::Plain))
+                    .truncate(inner),
             );
         }
     }
@@ -962,7 +1148,7 @@ fn isolation_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
                 format!(
                     "{}:{}:{}",
                     cgroup.id,
-                    cgroup.controllers.join(","),
+                    util::terminal_safe(&cgroup.controllers.join(",")),
                     util::terminal_safe(&cgroup.path)
                 ),
                 Style::new().tone(Tone::Subtext),
@@ -1167,8 +1353,7 @@ fn timeline_trends(history: &[&Snapshot], width: usize) -> Vec<Line> {
         .iter()
         .map(|snapshot| snapshot.basic.cpu_valid.then_some(snapshot.basic.cpu_permyriad))
         .collect::<Vec<_>>();
-    let rss =
-        history.iter().map(|snapshot| Some(snapshot.memory_pressure.rss_kb)).collect::<Vec<_>>();
+    let rss = history.iter().map(|snapshot| snapshot.memory_pressure.rss_kb).collect::<Vec<_>>();
     let system_cpu = history
         .iter()
         .map(|snapshot| snapshot.system.cpu.usage.map(|usage| usage.busy as u64))
@@ -1184,18 +1369,25 @@ fn timeline_trends(history: &[&Snapshot], width: usize) -> Vec<Line> {
             10_000,
             plot_width,
             Tone::Accent,
+            if history.is_empty() { "collecting samples..." } else { "process CPU unavailable" },
         )),
         Line::new().styled("RSS      ", Style::new().tone(Tone::Muted)).append(trend_line(
             &rss,
-            history.iter().map(|snapshot| snapshot.memory_pressure.rss_kb).max().unwrap_or(1),
+            history
+                .iter()
+                .filter_map(|snapshot| snapshot.memory_pressure.rss_kb)
+                .max()
+                .unwrap_or(1),
             plot_width,
             Tone::Info,
+            if history.is_empty() { "collecting samples..." } else { "RSS unavailable" },
         )),
         Line::new().styled("SYS CPU  ", Style::new().tone(Tone::Muted)).append(trend_line(
             &system_cpu,
             10_000,
             plot_width,
             Tone::Warning,
+            if history.len() < 2 { "collecting samples..." } else { "system CPU unavailable" },
         )),
         Line::new().styled("TCP RX/s ", Style::new().tone(Tone::Muted)).append(trend_line(
             &rx,
@@ -1207,6 +1399,7 @@ fn timeline_trends(history: &[&Snapshot], width: usize) -> Vec<Line> {
                 .unwrap_or(1),
             plot_width,
             Tone::Success,
+            if history.len() < 2 { "collecting samples..." } else { "network rates unavailable" },
         )),
     ];
     ui::panel_with_right(
@@ -1232,27 +1425,35 @@ fn baseline_panel(snapshot: &Snapshot, baseline: Option<&Snapshot>, width: usize
         comparison_percent(
             "Process CPU",
             snapshot.basic.cpu_permyriad as i128 - baseline.basic.cpu_permyriad as i128,
+            width,
         )
     } else {
-        comparison_unavailable("Process CPU")
+        comparison_unavailable("Process CPU", width)
     };
     let fds = if baseline.fd_inventory.available && snapshot.fd_inventory.available {
         comparison_line(
             "Open FDs",
             snapshot.fd_inventory.total as i128 - baseline.fd_inventory.total as i128,
             "",
+            width,
         )
     } else {
-        comparison_unavailable("Open FDs")
+        comparison_unavailable("Open FDs", width)
     };
     let pss = match (
         baseline.process_extra.smaps_rollup.as_ref().and_then(|rollup| rollup.pss_kb),
         snapshot.process_extra.smaps_rollup.as_ref().and_then(|rollup| rollup.pss_kb),
     ) {
         (Some(baseline), Some(current)) => {
-            comparison_line("PSS KiB", current as i128 - baseline as i128, " KiB")
+            comparison_line("PSS KiB", current as i128 - baseline as i128, " KiB", width)
         }
-        _ => comparison_unavailable("PSS"),
+        _ => comparison_unavailable("PSS", width),
+    };
+    let rss = match (baseline.memory_pressure.rss_kb, snapshot.memory_pressure.rss_kb) {
+        (Some(baseline), Some(current)) => {
+            comparison_line("RSS KiB", current as i128 - baseline as i128, " KiB", width)
+        }
+        _ => comparison_unavailable("RSS", width),
     };
     let content = vec![
         Line::new().styled(
@@ -1264,24 +1465,30 @@ fn baseline_panel(snapshot: &Snapshot, baseline: Option<&Snapshot>, width: usize
             Style::new().tone(if identity_changed { Tone::Warning } else { Tone::Subtext }),
         ),
         cpu,
-        comparison_line(
-            "RSS KiB",
-            snapshot.memory_pressure.rss_kb as i128 - baseline.memory_pressure.rss_kb as i128,
-            " KiB",
-        ),
+        rss,
         pss,
         comparison_line(
             "Threads",
             snapshot.thread_count as i128 - baseline.thread_count as i128,
             "",
+            width,
         ),
         fds,
-        comparison_line(
-            "Sockets",
-            snapshot.network_brief.sockets_total as i128
-                - baseline.network_brief.sockets_total as i128,
-            "",
-        ),
+        if baseline.network_brief.fd_scan_available
+            && snapshot.network_brief.fd_scan_available
+            && baseline.network_brief.inventory_complete
+            && snapshot.network_brief.inventory_complete
+        {
+            comparison_line(
+                "Sockets",
+                snapshot.network_brief.sockets_total as i128
+                    - baseline.network_brief.sockets_total as i128,
+                "",
+                width,
+            )
+        } else {
+            comparison_unavailable("Sockets", width)
+        },
     ];
     ui::panel_with_right(
         "Pinned comparison",
@@ -1337,7 +1544,7 @@ fn help_view(width: usize) -> Vec<Line> {
         ("0", "choose another process"),
         (":", "open command palette"),
         ("? / F1 / Esc", "close help"),
-        ("q", "quit ProcPrism"),
+        ("q", "close help (quit from the dashboard)"),
     ];
     let mut keys = Vec::new();
     for (key, description) in bindings {
@@ -1406,11 +1613,17 @@ fn card_grid(cards: Vec<Vec<Line>>, width: usize) -> Vec<Line> {
     lines
 }
 
-fn trend_line(values: &[Option<u64>], ceiling: u64, width: usize, tone: Tone) -> Line {
+fn trend_line(
+    values: &[Option<u64>],
+    ceiling: u64,
+    width: usize,
+    tone: Tone,
+    empty_message: &str,
+) -> Line {
     let start = values.len().saturating_sub(width);
     let values = &values[start..];
     if values.iter().all(Option::is_none) {
-        return Line::new().styled("collecting samples...", Style::new().tone(Tone::Muted));
+        return Line::new().styled(empty_message, Style::new().tone(Tone::Muted));
     }
     Line::new().styled(
         util::render_optional_sparkline_scaled(values, ceiling.max(1)),
@@ -1418,7 +1631,7 @@ fn trend_line(values: &[Option<u64>], ceiling: u64, width: usize, tone: Tone) ->
     )
 }
 
-fn comparison_line(label: &str, delta: i128, suffix: &str) -> Line {
+fn comparison_line(label: &str, delta: i128, suffix: &str, width: usize) -> Line {
     let sign = if delta > 0 {
         "+"
     } else if delta < 0 {
@@ -1426,16 +1639,17 @@ fn comparison_line(label: &str, delta: i128, suffix: &str) -> Line {
     } else {
         "±"
     };
+    let inner = width.saturating_sub(4).max(1);
     ui::key_value(
         &format!("{label}: "),
         &format!("{sign}{}{suffix}", delta.unsigned_abs()),
-        40,
+        inner,
         if delta == 0 { Tone::Muted } else { Tone::Accent },
     )
-    .truncate(40)
+    .truncate(inner)
 }
 
-fn comparison_percent(label: &str, delta: i128) -> Line {
+fn comparison_percent(label: &str, delta: i128, width: usize) -> Line {
     let sign = if delta > 0 {
         "+"
     } else if delta < 0 {
@@ -1444,17 +1658,19 @@ fn comparison_percent(label: &str, delta: i128) -> Line {
         "±"
     };
     let magnitude = delta.unsigned_abs();
+    let inner = width.saturating_sub(4).max(1);
     ui::key_value(
         &format!("{label}: "),
         &format!("{sign}{}.{:02} percentage points", magnitude / 100, magnitude % 100),
-        40,
+        inner,
         if delta == 0 { Tone::Muted } else { Tone::Accent },
     )
-    .truncate(40)
+    .truncate(inner)
 }
 
-fn comparison_unavailable(label: &str) -> Line {
-    ui::key_value(&format!("{label}: "), "N/A (unavailable)", 40, Tone::Muted).truncate(40)
+fn comparison_unavailable(label: &str, width: usize) -> Line {
+    let inner = width.saturating_sub(4).max(1);
+    ui::key_value(&format!("{label}: "), "N/A (unavailable)", inner, Tone::Muted).truncate(inner)
 }
 
 fn psi_line(label: &str, resource: &PsiResource, width: usize) -> Line {
@@ -1497,6 +1713,14 @@ fn severity_tone(severity: InsightSeverity) -> Tone {
 
 fn format_percent(permyriad: u64) -> String {
     format!("{}.{:02}%", permyriad / 100, permyriad % 100)
+}
+
+fn format_limit_utilization(percent: f64) -> String {
+    if percent.is_finite() {
+        format!("{percent:.1}% of soft limit")
+    } else {
+        "soft limit 0 exceeded".to_string()
+    }
 }
 
 fn format_kb(value: u64) -> String {
@@ -1590,8 +1814,8 @@ mod tests {
                 ..BasicInfo::default()
             },
             memory_pressure: MemoryPressure {
-                rss_kb: 2048,
-                vsz_kb: 8192,
+                rss_kb: Some(2048),
+                vsz_kb: Some(8192),
                 ..MemoryPressure::default()
             },
             thread_count: 2,
@@ -1653,6 +1877,67 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_descriptor_inventory_never_uses_zero_or_fake_counts() {
+        let mut snapshot = snapshot(XrayView::Files);
+        snapshot.fd_inventory = FdInventory {
+            available: false,
+            complete: false,
+            total: 99,
+            counts: crate::fd::FdCounts { files: 88, ..Default::default() },
+            error: Some("permission denied".to_string()),
+            ..Default::default()
+        };
+        let cards = fd_cards(&snapshot.fd_inventory, 120)
+            .iter()
+            .map(|line| ui::strip_ansi(&line.render()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(cards.contains("N/A"));
+        assert!(cards.contains("descriptor scan unavailable"));
+        assert!(!cards.contains("99"));
+        assert!(!cards.contains("88 regular files"));
+        assert!(!cards.contains('▰'));
+
+        let table = fd_table(&snapshot.fd_inventory, 24)
+            .iter()
+            .map(|line| ui::strip_ansi(&line.render()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(table.contains("N/A"));
+    }
+
+    #[test]
+    fn fd_table_compacts_to_keep_kind_and_target_at_narrow_widths() {
+        let mut snapshot = snapshot(XrayView::Files);
+        snapshot.fd_inventory.entries = vec![
+            crate::fd::FdEntry {
+                fd: 7,
+                kind: crate::fd::FdKind::Socket,
+                target: "socket:[4242]".to_string(),
+                ..Default::default()
+            },
+            crate::fd::FdEntry {
+                fd: 12,
+                kind: crate::fd::FdKind::File,
+                target: "/tmp/demo.log".to_string(),
+                ..Default::default()
+            },
+        ];
+        for width in [24, 32, 48] {
+            let lines = fd_table(&snapshot.fd_inventory, width);
+            assert!(lines.iter().all(|line| line.width() <= width));
+            let rendered = lines
+                .iter()
+                .map(|line| ui::strip_ansi(&line.render()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(rendered.contains("TARGET"), "width {width}:\n{rendered}");
+            assert!(!rendered.contains("INODE"), "width {width}:\n{rendered}");
+            assert!(rendered.contains("/tmp"), "width {width}:\n{rendered}");
+        }
+    }
+
+    #[test]
     fn fd_limit_gauge_stays_inside_metric_cards() {
         let inventory = snapshot(XrayView::Files).fd_inventory;
         for width in [48, 80, 132, 180] {
@@ -1679,6 +1964,67 @@ mod tests {
                 ui::strip_ansi(&render(&snapshot, &[&snapshot], &state, 120, 0, 1, None));
             assert!(rendered.contains(expected), "missing {expected}:\n{rendered}");
         }
+    }
+
+    #[test]
+    fn system_source_errors_are_visible_and_escaped() {
+        let mut snapshot = snapshot(XrayView::System);
+        snapshot.system.errors = vec![
+            crate::system::SourceError {
+                source: "stat".to_string(),
+                message: "bad \u{1b}[31mdata".to_string(),
+            },
+            crate::system::SourceError {
+                source: "meminfo".to_string(),
+                message: "permission denied".to_string(),
+            },
+        ];
+        let state = XrayState { active: true, view: XrayView::System, ..XrayState::default() };
+        let rendered = ui::strip_ansi(&render(&snapshot, &[&snapshot], &state, 100, 0, 1, None));
+        assert!(rendered.contains("Source notes"));
+        assert!(rendered.contains("stat:"));
+        assert!(rendered.contains("meminfo:"));
+        assert!(rendered.contains("permission denied"));
+        assert!(rendered.contains("\\u{1b}"));
+        assert!(!rendered.contains('\u{1b}'));
+    }
+
+    #[test]
+    fn narrow_xray_chrome_preserves_stale_mode_and_navigation() {
+        let snapshot = snapshot(XrayView::Insights);
+        let state = XrayState { active: true, ..XrayState::default() };
+        for width in [24, 48, 59] {
+            let rendered = ui::strip_ansi(&render(
+                &snapshot,
+                &[&snapshot],
+                &state,
+                width,
+                0,
+                1,
+                Some("capture failed"),
+            ));
+            for line in rendered.lines() {
+                assert!(util::display_width(line) <= width, "width {width} overflowed: {line:?}");
+            }
+            assert!(rendered.contains("STALE"), "width {width}:\n{rendered}");
+            assert!(rendered.contains("x classic"), "width {width}:\n{rendered}");
+            assert!(rendered.contains("? help"), "width {width}:\n{rendered}");
+            assert!(rendered.contains("q quit"), "width {width}:\n{rendered}");
+        }
+    }
+
+    #[test]
+    fn command_prompt_tracks_the_active_input_tail() {
+        let snapshot = snapshot(XrayView::Insights);
+        let state = XrayState {
+            active: true,
+            command_open: true,
+            command_input: format!("{}needle", "x".repeat(300)),
+            ..XrayState::default()
+        };
+        let rendered = ui::strip_ansi(&render(&snapshot, &[&snapshot], &state, 32, 0, 1, None));
+        assert!(rendered.contains("needle"), "{rendered}");
+        assert!(!rendered.contains(&"x".repeat(50)), "{rendered}");
     }
 
     #[test]

@@ -7,8 +7,10 @@ make test
 ```
 
 Tests pure helpers and procfs parsing with fake `/proc` fixtures via `PROCPRISM_PROC_DIR`.
-Current suite inventory: 181 unit + 21 integration + 18 PTY + 6 release-pipeline
-tests, plus 14 Docker E2E assertions.
+Current suite inventory: 199 unit + 22 integration + 19 PTY + 6 release-pipeline
+tests, plus 14 Docker E2E assertions. PTY lifecycle tests and the real-`/proc`
+executable-layout test are gated to Linux; fake-procfs unit and integration tests
+remain platform-safe.
 
 ## Manual Testing
 
@@ -88,7 +90,8 @@ make test-integration
 ```
 
 Runs the binary against fake `/proc` fixtures and asserts output anchors, missing-PID
-behavior, and `status: unavailable` handling.
+behavior, and `status: unavailable` handling. The one test that inspects a live
+`/proc/<pid>/exe` is Linux-only.
 
 ## Test Coverage
 

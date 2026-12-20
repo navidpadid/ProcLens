@@ -113,6 +113,25 @@ fn one_shot_prints_all_sections() {
 }
 
 #[test]
+fn missing_status_memory_fields_are_na_not_zero() {
+    let proc = fake_proc();
+    write(&proc.path().join("123/status"), "Name:\tfoo\n");
+    Command::cargo_bin("procprism")
+        .unwrap()
+        .env("PROCPRISM_PROC_DIR", proc.path())
+        .arg("123")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("RSS (Resident):  N/A"))
+        .stdout(predicate::str::contains("- Anonymous:   N/A"))
+        .stdout(predicate::str::contains("- File-backed: N/A"))
+        .stdout(predicate::str::contains("- Shared Mem:  N/A"))
+        .stdout(predicate::str::contains("VSZ (Virtual):   N/A"))
+        .stdout(predicate::str::contains("Swap Usage:      N/A"))
+        .stdout(predicate::str::contains("RSS (Resident):  0 KB").not());
+}
+
+#[test]
 fn kernel_priority_and_nice_are_distinct_fields() {
     let proc = fake_proc();
     let output = Command::cargo_bin("procprism")
@@ -439,6 +458,7 @@ fn partial_io_record_is_unavailable_instead_of_zero_filled() {
         .stdout(predicate::str::contains("io_intensity").not());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn executable_layout_uses_real_kernel_maps_paths() {
     let names = [
