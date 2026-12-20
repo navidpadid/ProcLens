@@ -218,12 +218,16 @@ queue occupancy and UDP socket memory.
 Enumerated via `/proc/<pid>/task/`. Each thread shows TID, name, CPU%, state,
 raw kernel priority (`KPRIO`), nice value (`NICE`), CPU affinity, and a CPU bar.
 Normal threads commonly have kernel priority `nice + 20`, so nice 0 normally
-shows `KPRIO=20`. Full thread rows stay in deterministic TID order; live
-hotspots sort valid CPU values first by descending CPU, with invalid values
-last. Per-thread CPU samples are capped at one fully used CPU (100%) to keep
-sampling-boundary jitter from changing the bar scale. CPU bars share a
-zero-based 100% ceiling; nonzero values below one character cell retain a
-one-cell marker, and invalid rows show `N/A` without a bar.
+shows `KPRIO=20`. Live thread rows default to deterministic TID order and can
+cycle through CPU, name, and state sorting with `s`; `/` filters by TID or name.
+The socket table similarly supports observed/byte/protocol/state/endpoint sorts
+and endpoint/protocol/state filters. Both tables use 128-row pages with `n`/`N`;
+state belongs to `XrayState`, so it survives classic/X-Ray mode switches without
+resampling. Invalid CPU samples sort last, and the hotspot list independently
+keeps valid CPU values first. Per-thread CPU samples are capped at one fully
+used CPU (100%) to keep sampling-boundary jitter from changing the bar scale.
+CPU bars share a zero-based 100% ceiling; nonzero values below one character
+cell retain a one-cell marker, and invalid rows show `N/A` without a bar.
 
 ## Live Trends and Rendering
 
@@ -249,6 +253,9 @@ are clipped to a stable viewport with a `PgUp`/`PgDn` scrollable status line,
 so tall views never scroll the terminal during refresh. Classic and X-Ray
 rendering split a fixed navigation/status header from the scrollable body, so
 section tabs and time/data-quality indicators remain visible while scrolling.
+At 20 rows or fewer, classic views hide secondary metric cards automatically;
+`d` overrides the choice for the session. Table footers keep the current range,
+page, sort, and filter visible, with a compact narrow-width form.
 The picker uses the same terminal session and frame writer, with a fixed
 header/filter/help area and an independently scrollable process body. Live key dispatch uses complete
 key events: release events and Alt/Ctrl-modified shortcuts are ignored, except
@@ -298,9 +305,12 @@ The four X-Ray views are intentionally separate from the one-shot `View` enum:
 
 X-Ray `health` is a heuristic triage label, not a security or leak verdict.
 `smaps_rollup` PSS is proportional accounting and must not be added to RSS.
-RLIMIT_NOFILE percentages use only a finite soft limit. The command palette and
-help are part of the same live frame renderer, so they preserve width bounds,
-synchronized updates, and terminal restoration behavior.
+RLIMIT_NOFILE percentages use only a finite soft limit. The command palette is
+available from both modes and supports cursor editing and `Tab` completion;
+classic `:help`/`?` renders in the same fixed-header frame. `p` pins a baseline
+globally, and the banner compares only matching PID/start-time identities.
+The command palette and help preserve width bounds, synchronized updates, and
+terminal restoration behavior.
 
 ## Build and Release Integrity
 

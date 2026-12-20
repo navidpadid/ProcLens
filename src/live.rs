@@ -231,6 +231,14 @@ fn view_tab_index(view: View) -> usize {
     }
 }
 
+fn cycle_classic_view(view: View, forward: bool) -> View {
+    const ORDER: [View; 5] = [View::Memory, View::Network, View::Threads, View::Io, View::Overview];
+    let index = view_tab_index(view);
+    let next =
+        if forward { (index + 1) % ORDER.len() } else { (index + ORDER.len() - 1) % ORDER.len() };
+    ORDER[next]
+}
+
 fn live_key_hints(items: &[(&str, &str)], width: usize) -> Line {
     ui::key_hints(items, width)
 }
@@ -333,30 +341,33 @@ fn print_live_header_status(snap: &Snapshot, ring: &RingBuffer, stale: bool) {
             xray_tabs_line,
         ]
     } else {
-        let hints = if width < 100 {
-            live_key_hints(
-                &[
-                    ("q", "quit"),
-                    ("0", "PID"),
-                    ("Up/k", "older"),
-                    ("f", "follow"),
-                    ("PgUp/PgDn", "scroll"),
-                ],
-                width,
-            )
+        let mut hints_items = if width < 100 {
+            vec![
+                ("q", "quit"),
+                ("0", "PID"),
+                ("Up/k", "older"),
+                ("f", "follow"),
+                ("PgUp/PgDn", "scroll"),
+            ]
         } else {
-            live_key_hints(
-                &[
-                    ("q", "quit"),
-                    ("0", "change PID"),
-                    ("Up/k", "older"),
-                    ("Down/j", "newer"),
-                    ("f", "follow live"),
-                    ("PgUp/PgDn", "scroll"),
-                ],
-                width,
-            )
+            vec![
+                ("q", "quit"),
+                ("0", "change PID"),
+                ("Up/k", "older"),
+                ("Down/j", "newer"),
+                ("f", "follow live"),
+                ("PgUp/PgDn", "scroll"),
+            ]
         };
+        if matches!(snap.view, View::Threads | View::Network) {
+            hints_items.push(("s", "sort"));
+            hints_items.push(("n/N", "page"));
+            hints_items.push(("/", "filter"));
+            hints_items.push((":", "command"));
+        }
+        hints_items.push(("d", "details"));
+        hints_items.push(("p", "baseline"));
+        let hints = live_key_hints(&hints_items, width);
         vec![
             metadata,
             tabs_line,
@@ -431,16 +442,23 @@ fn print_live_error(pid: &str, view: View, error: &str) {
     );
 }
 
+fn details_visible(height: usize, detail_override: Option<bool>) -> bool {
+    detail_override.unwrap_or(height > 20)
+}
+
 fn render_live_frame(
     snap: &Snapshot,
     ring: &RingBuffer,
+    xray_state: &XrayState,
     capture_error: Option<&str>,
     scroll: &mut usize,
     page_lines: &mut usize,
+    detail_override: Option<bool>,
 ) {
     let header =
         crate::frame::capture(|| print_live_header_status(snap, ring, capture_error.is_some()));
-    let width = tui::terminal_size().map(|(_, width)| width).unwrap_or(80);
+    let (height, width) = tui::terminal_size().unwrap_or((24, 80));
+    let show_details = details_visible(height, detail_override);
     let history_end = ring.len().saturating_sub(ring.browse_offset);
     let history: Vec<&Snapshot> = ring.buf.iter().take(history_end).collect();
     let mut body = String::new();
@@ -448,7 +466,40 @@ fn render_live_frame(
         body.push_str(&dashboard::render_error_banner(&util::terminal_safe(error), width));
         body.push('\n');
     }
-    body.push_str(&dashboard::render_live(snap, &history, width, capture_error.is_some()));
+    if xray_state.help_open {
+        for line in xray::help_view(width) {
+            body.push_str(&line.render());
+            body.push('\n');
+        }
+    } else {
+        if let Some(baseline) = &xray_state.baseline {
+            for line in xray::baseline_banner(snap, baseline, width) {
+                body.push_str(&line.render());
+                body.push('\n');
+            }
+        }
+        body.push_str(&dashboard::render_live(
+            snap,
+            &history,
+            width,
+            capture_error.is_some(),
+            &xray_state.tables,
+            show_details,
+        ));
+        if xray_state.command_open {
+            body.push('\n');
+            for line in xray::command_panel(xray_state, width) {
+                body.push_str(&line.render());
+                body.push('\n');
+            }
+        } else if let Some(message) = &xray_state.message {
+            body.push('\n');
+            for line in ui::notice("Notice", &util::terminal_safe(message), width, Tone::Info) {
+                body.push_str(&line.render());
+                body.push('\n');
+            }
+        }
+    }
     tui::draw_fixed_frame(&header, &body, scroll, page_lines);
 }
 
@@ -1176,6 +1227,7 @@ pub fn run_live() -> Result<()> {
     let mut content_scroll = 0usize;
     let mut scroll_page = 1usize;
     let mut dirty = true;
+    let mut detail_override: Option<bool> = None;
     let refresh = Duration::from_secs(1);
 
     let result = (|| -> Result<()> {
@@ -1232,9 +1284,11 @@ pub fn run_live() -> Result<()> {
                         render_live_frame(
                             current,
                             &ring,
+                            &xray_state,
                             capture_error.as_deref(),
                             &mut content_scroll,
                             &mut scroll_page,
+                            detail_override,
                         );
                     }
                 } else if let Some(error) = &capture_error {
@@ -1285,11 +1339,13 @@ pub fn run_live() -> Result<()> {
                     KeyCode::Esc => {
                         xray_state.command_open = false;
                         xray_state.command_input.clear();
+                        xray_state.command_cursor = 0;
                     }
                     KeyCode::Enter => {
                         let action = xray::parse_command(&xray_state.command_input);
                         xray_state.command_open = false;
                         xray_state.command_input.clear();
+                        xray_state.command_cursor = 0;
                         match action {
                             xray::CommandAction::None => {
                                 xray_state.message = Some("Unknown command".to_string());
@@ -1311,6 +1367,48 @@ pub fn run_live() -> Result<()> {
                                     xray_state.toggle_baseline(snapshot);
                                 }
                             }
+                            xray::CommandAction::ThreadSort(sort) => {
+                                if let Some(sort) = sort {
+                                    xray_state.tables.thread_sort = sort;
+                                    xray_state.tables.thread_page = 0;
+                                } else {
+                                    xray_state.tables.cycle_thread_sort();
+                                }
+                                xray_state.message = Some(format!(
+                                    "Thread sort: {}",
+                                    xray_state.tables.thread_sort.label()
+                                ));
+                            }
+                            xray::CommandAction::SocketSort(sort) => {
+                                if let Some(sort) = sort {
+                                    xray_state.tables.socket_sort = sort;
+                                    xray_state.tables.socket_page = 0;
+                                } else {
+                                    xray_state.tables.cycle_socket_sort();
+                                }
+                                xray_state.message = Some(format!(
+                                    "Socket sort: {}",
+                                    xray_state.tables.socket_sort.label()
+                                ));
+                            }
+                            xray::CommandAction::ThreadFilter(filter) => {
+                                let message = if filter.is_empty() {
+                                    "Thread filter cleared".to_string()
+                                } else {
+                                    format!("Thread filter: {filter}")
+                                };
+                                xray_state.tables.set_thread_filter(filter);
+                                xray_state.message = Some(message);
+                            }
+                            xray::CommandAction::SocketFilter(filter) => {
+                                let message = if filter.is_empty() {
+                                    "Socket filter cleared".to_string()
+                                } else {
+                                    format!("Socket filter: {filter}")
+                                };
+                                xray_state.tables.set_socket_filter(filter);
+                                xray_state.message = Some(message);
+                            }
                             xray::CommandAction::Follow => {
                                 resume_follow(&mut ring, &mut sampler, &mut force_capture);
                                 force_capture = true;
@@ -1326,14 +1424,21 @@ pub fn run_live() -> Result<()> {
                             xray::CommandAction::Quit => break,
                         }
                     }
-                    KeyCode::Backspace => {
-                        xray_state.command_input.pop();
+                    KeyCode::Backspace => xray_state.command_backspace(),
+                    KeyCode::Delete => xray_state.command_delete(),
+                    KeyCode::Left => xray_state.command_left(),
+                    KeyCode::Right => xray_state.command_right(),
+                    KeyCode::Home => xray_state.command_home(),
+                    KeyCode::End => xray_state.command_end(),
+                    KeyCode::Tab => {
+                        if let Some((command, _)) =
+                            xray::command_suggestions(&xray_state.command_input).first()
+                        {
+                            xray_state.command_input = (*command).to_string();
+                            xray_state.command_cursor = xray_state.command_input.len();
+                        }
                     }
-                    KeyCode::Char(ch)
-                        if xray_state.command_input.chars().count() < xray::MAX_COMMAND_INPUT =>
-                    {
-                        xray_state.command_input.push(ch);
-                    }
+                    KeyCode::Char(ch) => xray_state.command_insert(ch),
                     _ => {}
                 }
                 continue;
@@ -1403,22 +1508,61 @@ pub fn run_live() -> Result<()> {
                     xray_state.message = None;
                     content_scroll = 0;
                 }
+                KeyCode::Tab => {
+                    view = cycle_classic_view(view, true);
+                    xray_state.message = None;
+                    content_scroll = 0;
+                }
                 KeyCode::BackTab if xray_state.active => {
                     xray_state.view = xray_state.view.previous();
                     xray_state.message = None;
                     content_scroll = 0;
                 }
-                KeyCode::Char('p') if xray_state.active => {
+                KeyCode::BackTab => {
+                    view = cycle_classic_view(view, false);
+                    xray_state.message = None;
+                    content_scroll = 0;
+                }
+                KeyCode::Char('p') => {
                     if let Some(snapshot) = ring.get_by_offset(ring.browse_offset) {
                         xray_state.toggle_baseline(snapshot);
                     }
                 }
-                KeyCode::Char(':') if xray_state.active => {
-                    xray_state.command_open = true;
-                    xray_state.command_input.clear();
-                    xray_state.message = None;
+                KeyCode::Char(':') => {
+                    xray_state.open_command("");
                 }
-                KeyCode::Char('?') | KeyCode::F(1) if xray_state.active => {
+                KeyCode::Char('/') if !xray_state.active && matches!(view, View::Threads) => {
+                    xray_state.open_command("thread-filter ");
+                }
+                KeyCode::Char('/') if !xray_state.active && matches!(view, View::Network) => {
+                    xray_state.open_command("socket-filter ");
+                }
+                KeyCode::Char('s') if !xray_state.active && matches!(view, View::Threads) => {
+                    xray_state.tables.cycle_thread_sort();
+                    content_scroll = 0;
+                }
+                KeyCode::Char('s') if !xray_state.active && matches!(view, View::Network) => {
+                    xray_state.tables.cycle_socket_sort();
+                    content_scroll = 0;
+                }
+                KeyCode::Char('n') if !xray_state.active && matches!(view, View::Threads) => {
+                    xray_state.tables.thread_page = xray_state.tables.thread_page.saturating_add(1);
+                }
+                KeyCode::Char('N') if !xray_state.active && matches!(view, View::Threads) => {
+                    xray_state.tables.thread_page = xray_state.tables.thread_page.saturating_sub(1);
+                }
+                KeyCode::Char('n') if !xray_state.active && matches!(view, View::Network) => {
+                    xray_state.tables.socket_page = xray_state.tables.socket_page.saturating_add(1);
+                }
+                KeyCode::Char('N') if !xray_state.active && matches!(view, View::Network) => {
+                    xray_state.tables.socket_page = xray_state.tables.socket_page.saturating_sub(1);
+                }
+                KeyCode::Char('d') if !xray_state.active => {
+                    let (height, _) = tui::terminal_size().unwrap_or((24, 80));
+                    detail_override = Some(!details_visible(height, detail_override));
+                    content_scroll = 0;
+                }
+                KeyCode::Char('?') | KeyCode::F(1) => {
                     xray_state.help_open = true;
                     xray_state.message = None;
                     content_scroll = 0;
@@ -1930,5 +2074,27 @@ mod tests {
         assert_eq!(ring.browse_offset, 0);
         assert!(!force_capture);
         assert!(sampler.has_samples());
+    }
+
+    #[test]
+    fn detail_visibility_adapts_to_height_and_explicit_override() {
+        assert!(!details_visible(12, None));
+        assert!(!details_visible(20, None));
+        assert!(details_visible(21, None));
+        assert!(details_visible(12, Some(true)));
+        assert!(!details_visible(40, Some(false)));
+    }
+
+    #[test]
+    fn classic_tab_cycles_all_views_in_both_directions() {
+        let mut view = View::Memory;
+        for expected in [View::Network, View::Threads, View::Io, View::Overview, View::Memory] {
+            view = cycle_classic_view(view, true);
+            assert_eq!(view, expected);
+        }
+        view = cycle_classic_view(view, false);
+        assert_eq!(view, View::Overview);
+        view = cycle_classic_view(view, false);
+        assert_eq!(view, View::Io);
     }
 }

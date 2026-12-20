@@ -4,6 +4,110 @@ use crate::render;
 use crate::ui::{self, Line, Style, Tone};
 use crate::util;
 
+pub(crate) const TABLE_PAGE_ROWS: usize = 128;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ThreadSort {
+    #[default]
+    Tid,
+    Cpu,
+    Name,
+    State,
+}
+
+impl ThreadSort {
+    pub(crate) fn cycle(self) -> Self {
+        match self {
+            Self::Tid => Self::Cpu,
+            Self::Cpu => Self::Name,
+            Self::Name => Self::State,
+            Self::State => Self::Tid,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Tid => "TID",
+            Self::Cpu => "CPU",
+            Self::Name => "name",
+            Self::State => "state",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum SocketSort {
+    #[default]
+    Original,
+    Total,
+    Rx,
+    Tx,
+    Proto,
+    State,
+    Local,
+    Remote,
+}
+
+impl SocketSort {
+    pub(crate) fn cycle(self) -> Self {
+        match self {
+            Self::Original => Self::Total,
+            Self::Total => Self::Rx,
+            Self::Rx => Self::Tx,
+            Self::Tx => Self::Proto,
+            Self::Proto => Self::State,
+            Self::State => Self::Local,
+            Self::Local => Self::Remote,
+            Self::Remote => Self::Original,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Original => "observed",
+            Self::Total => "total bytes",
+            Self::Rx => "RX bytes",
+            Self::Tx => "TX bytes",
+            Self::Proto => "protocol",
+            Self::State => "state",
+            Self::Local => "local endpoint",
+            Self::Remote => "remote endpoint",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TableViewState {
+    pub(crate) thread_sort: ThreadSort,
+    pub(crate) thread_filter: String,
+    pub(crate) thread_page: usize,
+    pub(crate) socket_sort: SocketSort,
+    pub(crate) socket_filter: String,
+    pub(crate) socket_page: usize,
+}
+
+impl TableViewState {
+    pub(crate) fn cycle_thread_sort(&mut self) {
+        self.thread_sort = self.thread_sort.cycle();
+        self.thread_page = 0;
+    }
+
+    pub(crate) fn cycle_socket_sort(&mut self) {
+        self.socket_sort = self.socket_sort.cycle();
+        self.socket_page = 0;
+    }
+
+    pub(crate) fn set_thread_filter(&mut self, filter: String) {
+        self.thread_filter = filter;
+        self.thread_page = 0;
+    }
+
+    pub(crate) fn set_socket_filter(&mut self, filter: String) {
+        self.socket_filter = filter;
+        self.socket_page = 0;
+    }
+}
+
 fn safe(text: &str) -> String {
     util::terminal_safe(text)
 }
@@ -180,6 +284,136 @@ fn sorted_hotspots(threads: &[ThreadInfo]) -> Vec<&ThreadInfo> {
         (false, false) => left.tid.cmp(&right.tid),
     });
     threads
+}
+
+fn filtered_threads<'a>(snapshot: &'a Snapshot, tables: &TableViewState) -> Vec<&'a ThreadInfo> {
+    let filter = tables.thread_filter.trim().to_lowercase();
+    let mut threads: Vec<&ThreadInfo> = snapshot
+        .threads
+        .iter()
+        .filter(|thread| {
+            filter.is_empty()
+                || thread.name.to_lowercase().contains(&filter)
+                || thread.tid.to_string().contains(&filter)
+        })
+        .collect();
+    match tables.thread_sort {
+        ThreadSort::Tid => threads.sort_by_key(|thread| thread.tid),
+        ThreadSort::Cpu => threads.sort_by(|left, right| match (left.cpu_valid, right.cpu_valid) {
+            (true, true) => {
+                right.cpu_permyriad.cmp(&left.cpu_permyriad).then_with(|| left.tid.cmp(&right.tid))
+            }
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            (false, false) => left.tid.cmp(&right.tid),
+        }),
+        ThreadSort::Name => threads.sort_by(|left, right| {
+            left.name
+                .to_lowercase()
+                .cmp(&right.name.to_lowercase())
+                .then_with(|| left.tid.cmp(&right.tid))
+        }),
+        ThreadSort::State => threads.sort_by(|left, right| {
+            left.state.cmp(&right.state).then_with(|| left.tid.cmp(&right.tid))
+        }),
+    }
+    threads
+}
+
+fn filtered_sockets<'a>(
+    snapshot: &'a Snapshot,
+    tables: &TableViewState,
+) -> Vec<&'a crate::collector::SocketInfo> {
+    let filter = tables.socket_filter.trim().to_lowercase();
+    let mut sockets: Vec<&crate::collector::SocketInfo> = snapshot
+        .sockets
+        .iter()
+        .filter(|socket| {
+            filter.is_empty()
+                || socket.proto.to_lowercase().contains(&filter)
+                || socket.family.to_lowercase().contains(&filter)
+                || socket.state.to_lowercase().contains(&filter)
+                || socket.local.to_lowercase().contains(&filter)
+                || socket.remote.to_lowercase().contains(&filter)
+                || socket.fd.to_string().contains(&filter)
+        })
+        .collect();
+    match tables.socket_sort {
+        SocketSort::Original => {}
+        SocketSort::Total => sockets.sort_by(|left, right| {
+            (right.rx_bytes.saturating_add(right.tx_bytes))
+                .cmp(&left.rx_bytes.saturating_add(left.tx_bytes))
+                .then_with(|| left.fd.cmp(&right.fd))
+        }),
+        SocketSort::Rx => sockets.sort_by(|left, right| {
+            right.rx_bytes.cmp(&left.rx_bytes).then_with(|| left.fd.cmp(&right.fd))
+        }),
+        SocketSort::Tx => sockets.sort_by(|left, right| {
+            right.tx_bytes.cmp(&left.tx_bytes).then_with(|| left.fd.cmp(&right.fd))
+        }),
+        SocketSort::Proto => sockets.sort_by(|left, right| {
+            left.proto.cmp(&right.proto).then_with(|| left.fd.cmp(&right.fd))
+        }),
+        SocketSort::State => sockets.sort_by(|left, right| {
+            left.state
+                .cmp(&right.state)
+                .then_with(|| left.proto.cmp(&right.proto))
+                .then_with(|| left.fd.cmp(&right.fd))
+        }),
+        SocketSort::Local => sockets.sort_by(|left, right| {
+            left.local.cmp(&right.local).then_with(|| left.fd.cmp(&right.fd))
+        }),
+        SocketSort::Remote => sockets.sort_by(|left, right| {
+            left.remote.cmp(&right.remote).then_with(|| left.fd.cmp(&right.fd))
+        }),
+    }
+    sockets
+}
+
+fn page_bounds(total: usize, requested: usize) -> (usize, usize, usize, usize) {
+    let pages = total.div_ceil(TABLE_PAGE_ROWS).max(1);
+    let page = requested.min(pages - 1);
+    let start = page.saturating_mul(TABLE_PAGE_ROWS).min(total);
+    let end = start.saturating_add(TABLE_PAGE_ROWS).min(total);
+    (start, end, page, pages)
+}
+
+fn table_footer(
+    label: &str,
+    total: usize,
+    start: usize,
+    shown: usize,
+    pagination: (usize, usize),
+    sort_filter: (&str, &str),
+    width: usize,
+) -> Line {
+    let (page, pages) = pagination;
+    let (sort, filter) = sort_filter;
+    let range_start = if total == 0 { 0 } else { start.saturating_add(1) };
+    let range_end = start.saturating_add(shown);
+    let page_number = page.saturating_add(1);
+    let text = if width >= 60 {
+        let mut text = format!(
+            "{label}: {range_start}-{range_end} of {total} · page {page_number}/{pages} · sort {sort}"
+        );
+        if !filter.is_empty() {
+            text.push_str(&format!(" · filter \"{}\"", util::terminal_safe(filter)));
+        }
+        if pages > 1 {
+            text.push_str(" · n/N page");
+        }
+        text
+    } else {
+        let mut text =
+            format!("{label}: {range_start}-{range_end}/{total} · {page_number}/{pages}");
+        if filter.is_empty() {
+            text.push_str(&format!(" · {sort}"));
+        } else {
+            text.push_str(&format!(" · f:\"{}\"", util::terminal_safe(filter)));
+        }
+        text
+    };
+    Line::new().styled(text, Style::new().tone(Tone::Muted)).truncate(width)
 }
 
 fn thread_hotspots_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
@@ -765,7 +999,7 @@ fn socket_lines(socket: &SocketInfo, width: usize) -> Vec<Line> {
     lines
 }
 
-fn sockets_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
+fn sockets_panel(snapshot: &Snapshot, width: usize, tables: &TableViewState) -> Vec<Line> {
     let inner = width.saturating_sub(4).max(1);
     let network = &snapshot.network_brief;
     let mut content = Vec::new();
@@ -784,18 +1018,37 @@ fn sockets_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
                 .truncate(inner),
         );
     }
-    if snapshot.sockets.is_empty() {
-        if network.inventory_complete {
-            content.push(Line::new().styled("No open sockets", Style::new().tone(Tone::Muted)));
+    let sockets = filtered_sockets(snapshot, tables);
+    let total = sockets.len();
+    let (start, end, page, pages) = page_bounds(total, tables.socket_page);
+    if sockets.is_empty() {
+        if snapshot.sockets.is_empty() {
+            if network.inventory_complete {
+                content.push(Line::new().styled("No open sockets", Style::new().tone(Tone::Muted)));
+            }
+        } else {
+            content.push(
+                Line::new()
+                    .styled("No sockets match the current filter", Style::new().tone(Tone::Muted)),
+            );
         }
     } else {
-        for (index, socket) in snapshot.sockets.iter().enumerate() {
+        for (index, socket) in sockets[start..end].iter().enumerate() {
             if index > 0 {
                 content.push(ui::rule(inner, Tone::Surface2));
             }
             content.extend(socket_lines(socket, inner));
         }
     }
+    content.push(table_footer(
+        "Sockets",
+        total,
+        start,
+        end.saturating_sub(start),
+        (page, pages),
+        (tables.socket_sort.label(), tables.socket_filter.trim()),
+        inner,
+    ));
     ui::panel_with_right(
         "Open sockets",
         &format!("{} sockets / {} fds", network.sockets_total, network.socket_fds),
@@ -893,7 +1146,11 @@ fn io_details_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
     ui::panel_with_right("I/O accounting", "procfs", &content, width)
 }
 
-fn compact_thread_table_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
+fn compact_thread_table_panel(
+    snapshot: &Snapshot,
+    width: usize,
+    tables: &TableViewState,
+) -> Vec<Line> {
     let inner = width.saturating_sub(4).max(1);
     let tid_width = snapshot
         .threads
@@ -910,13 +1167,18 @@ fn compact_thread_table_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
         )
         .truncate(inner);
     let mut content = vec![ui::surface(header, inner, Tone::Surface1)];
-    if snapshot.threads.is_empty() {
-        content
-            .push(Line::new().styled("Thread details unavailable", Style::new().tone(Tone::Muted)));
+    let threads = filtered_threads(snapshot, tables);
+    let total = threads.len();
+    let (start, end, page, pages) = page_bounds(total, tables.thread_page);
+    if threads.is_empty() {
+        let message = if snapshot.threads.is_empty() {
+            "Thread details unavailable"
+        } else {
+            "No threads match the current filter"
+        };
+        content.push(Line::new().styled(message, Style::new().tone(Tone::Muted)));
     } else {
-        let mut threads: Vec<&ThreadInfo> = snapshot.threads.iter().collect();
-        threads.sort_by_key(|thread| thread.tid);
-        for (index, thread) in threads.iter().enumerate() {
+        for (index, thread) in threads[start..end].iter().enumerate() {
             let name = util::truncate_display_width(&safe(&thread.name), name_width);
             let name_padding = name_width.saturating_sub(util::display_width(&name));
             let cpu = if thread.cpu_valid {
@@ -953,21 +1215,22 @@ fn compact_thread_table_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
             content.push(row);
         }
     }
-    content.push(
-        Line::new()
-            .styled(
-                format!("Total threads: {}", snapshot.thread_count),
-                Style::new().tone(Tone::Muted),
-            )
-            .truncate(inner),
-    );
+    content.push(table_footer(
+        "Threads",
+        total,
+        start,
+        end.saturating_sub(start),
+        (page, pages),
+        (tables.thread_sort.label(), tables.thread_filter.trim()),
+        inner,
+    ));
     ui::panel_with_right("Thread details", "compact", &content, width)
 }
 
-fn thread_table_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
+fn thread_table_panel(snapshot: &Snapshot, width: usize, tables: &TableViewState) -> Vec<Line> {
     let inner = width.saturating_sub(4).max(1);
     if inner < 56 {
-        return compact_thread_table_panel(snapshot, width);
+        return compact_thread_table_panel(snapshot, width, tables);
     }
     let show_priority = inner >= 84;
     let show_affinity = inner >= 108;
@@ -1004,13 +1267,18 @@ fn thread_table_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
     header = header
         .styled(format!("  {:<bar_width$}", "CPU_BAR"), Style::new().tone(Tone::Warning).bold());
     let mut content = vec![ui::surface(header, inner, Tone::Surface1)];
-    if snapshot.threads.is_empty() {
-        content
-            .push(Line::new().styled("Thread details unavailable", Style::new().tone(Tone::Muted)));
+    let threads = filtered_threads(snapshot, tables);
+    let total = threads.len();
+    let (start, end, page, pages) = page_bounds(total, tables.thread_page);
+    if threads.is_empty() {
+        let message = if snapshot.threads.is_empty() {
+            "Thread details unavailable"
+        } else {
+            "No threads match the current filter"
+        };
+        content.push(Line::new().styled(message, Style::new().tone(Tone::Muted)));
     } else {
-        let mut threads: Vec<&ThreadInfo> = snapshot.threads.iter().collect();
-        threads.sort_by_key(|thread| thread.tid);
-        for (index, thread) in threads.iter().enumerate() {
+        for (index, thread) in threads[start..end].iter().enumerate() {
             let name = util::truncate_display_width(&safe(&thread.name), 15);
             let name_padding = 15usize.saturating_sub(util::display_width(&name));
             let mut row = Line::new()
@@ -1089,6 +1357,15 @@ fn thread_table_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
             )
             .truncate(inner),
     );
+    content.push(table_footer(
+        "Threads",
+        total,
+        start,
+        end.saturating_sub(start),
+        (page, pages),
+        (tables.thread_sort.label(), tables.thread_filter.trim()),
+        inner,
+    ));
     if snapshot.threads.iter().any(|thread| thread.cpu_valid && thread.cpu_lifetime_average) {
         content.push(
             Line::new()
@@ -1096,7 +1373,12 @@ fn thread_table_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
                 .truncate(inner),
         );
     }
-    ui::panel_with_right("Thread details", "TID order", &content, width)
+    ui::panel_with_right(
+        "Thread details",
+        &format!("sort: {} · s change", tables.thread_sort.label()),
+        &content,
+        width,
+    )
 }
 
 fn footer(snapshot: &Snapshot, width: usize, stale: bool) -> Line {
@@ -1118,7 +1400,12 @@ fn footer(snapshot: &Snapshot, width: usize, stale: bool) -> Line {
     ui::surface(content, width.max(1), Tone::Crust)
 }
 
-fn overview(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec<Line> {
+fn overview(
+    snapshot: &Snapshot,
+    history: &[&Snapshot],
+    width: usize,
+    show_details: bool,
+) -> Vec<Line> {
     let cpu_values = history_series(history, OVERVIEW_PLOT_WIDTH, |item| {
         item.basic.cpu_valid.then_some(item.basic.cpu_permyriad)
     });
@@ -1275,8 +1562,22 @@ fn overview(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec<Lin
 
     let cards = vec![cpu_card, memory_card, network_card, io_card];
     let mut lines = card_grid(cards, columns, gap);
-
     let process = process_panel(snapshot, width);
+    if !show_details {
+        lines.push(Line::new());
+        lines.extend(process);
+        lines.push(Line::new());
+        lines.push(
+            Line::new()
+                .styled(
+                    "Secondary panels hidden · press d to expand",
+                    Style::new().tone(Tone::Muted),
+                )
+                .truncate(width),
+        );
+        return lines;
+    }
+
     let threads = thread_hotspots_panel(snapshot, width);
     if width >= 100 {
         let panel_width = grid_card_width(width, 2, gap);
@@ -1293,7 +1594,12 @@ fn overview(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec<Lin
     lines
 }
 
-fn memory_view(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec<Line> {
+fn memory_view(
+    snapshot: &Snapshot,
+    history: &[&Snapshot],
+    width: usize,
+    show_details: bool,
+) -> Vec<Line> {
     let rss_scale = rss_ceiling(history);
     let rss_values =
         history_series(history, OVERVIEW_PLOT_WIDTH, |item| item.memory_pressure.rss_kb);
@@ -1373,12 +1679,27 @@ fn memory_view(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec<
         lines.push(Line::new());
         lines.extend(memory_layout_panel(snapshot, width));
     }
-    lines.push(Line::new());
-    lines.extend(memory_regions_panel(snapshot, width));
+    if show_details {
+        lines.push(Line::new());
+        lines.extend(memory_regions_panel(snapshot, width));
+    } else {
+        lines.push(Line::new());
+        lines.push(
+            Line::new()
+                .styled("Memory regions hidden · press d to expand", Style::new().tone(Tone::Muted))
+                .truncate(width),
+        );
+    }
     lines
 }
 
-fn network_view(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec<Line> {
+fn network_view(
+    snapshot: &Snapshot,
+    history: &[&Snapshot],
+    width: usize,
+    tables: &TableViewState,
+    show_details: bool,
+) -> Vec<Line> {
     let network = &snapshot.network_brief;
     let rx_values = history_series(history, OVERVIEW_PLOT_WIDTH, |item| {
         item.network_brief.rates_valid.then_some(item.network_brief.rx_bps)
@@ -1495,14 +1816,28 @@ fn network_view(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec
         lines.push(Line::new());
         lines.extend(network_counters_panel(network, width));
     }
+    if show_details {
+        lines.push(Line::new());
+        lines.extend(top_talkers_panel(network, width));
+    } else {
+        lines.push(Line::new());
+        lines.push(
+            Line::new()
+                .styled("Top talkers hidden · press d to expand", Style::new().tone(Tone::Muted))
+                .truncate(width),
+        );
+    }
     lines.push(Line::new());
-    lines.extend(top_talkers_panel(network, width));
-    lines.push(Line::new());
-    lines.extend(sockets_panel(snapshot, width));
+    lines.extend(sockets_panel(snapshot, width, tables));
     lines
 }
 
-fn io_view(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec<Line> {
+fn io_view(
+    snapshot: &Snapshot,
+    history: &[&Snapshot],
+    width: usize,
+    show_details: bool,
+) -> Vec<Line> {
     let io = &snapshot.io_stats;
     if !io.available {
         return ui::notice(
@@ -1576,12 +1911,26 @@ fn io_view(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec<Line
         card_width,
     );
     let mut lines = card_grid(vec![read_card, write_card, read_total, write_total], columns, gap);
-    lines.push(Line::new());
-    lines.extend(io_details_panel(snapshot, width));
+    if show_details {
+        lines.push(Line::new());
+        lines.extend(io_details_panel(snapshot, width));
+    } else {
+        lines.push(Line::new());
+        lines.push(
+            Line::new()
+                .styled("I/O details hidden · press d to expand", Style::new().tone(Tone::Muted))
+                .truncate(width),
+        );
+    }
     lines
 }
 
-fn threads_view(snapshot: &Snapshot, width: usize) -> Vec<Line> {
+fn threads_view(
+    snapshot: &Snapshot,
+    width: usize,
+    tables: &TableViewState,
+    show_details: bool,
+) -> Vec<Line> {
     let total = snapshot.thread_count;
     let valid = snapshot.threads.iter().filter(|thread| thread.cpu_valid).count();
     let hottest = sorted_hotspots(&snapshot.threads).into_iter().find(|thread| thread.cpu_valid);
@@ -1652,16 +2001,26 @@ fn threads_view(snapshot: &Snapshot, width: usize) -> Vec<Line> {
         labeled("Disk wait ", states.2.to_string(), Tone::Warning),
         card_width,
     );
-    let mut lines =
-        card_grid(vec![total_card, active_card, hottest_card, state_card], columns, gap);
-    lines.push(Line::new());
-    lines.extend(thread_table_panel(snapshot, width));
+    let mut lines = if show_details {
+        let mut lines =
+            card_grid(vec![total_card, active_card, hottest_card, state_card], columns, gap);
+        lines.push(Line::new());
+        lines
+    } else {
+        vec![
+            Line::new()
+                .styled("Thread summary hidden · press d to expand", Style::new().tone(Tone::Muted))
+                .truncate(width),
+            Line::new(),
+        ]
+    };
+    lines.extend(thread_table_panel(snapshot, width, tables));
     lines
 }
 
 #[cfg(test)]
 pub(crate) fn render(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> String {
-    render_with_status(snapshot, history, width, false)
+    render_with_status(snapshot, history, width, false, &TableViewState::default(), true)
 }
 
 pub(crate) fn render_live(
@@ -1669,8 +2028,10 @@ pub(crate) fn render_live(
     history: &[&Snapshot],
     width: usize,
     stale: bool,
+    tables: &TableViewState,
+    show_details: bool,
 ) -> String {
-    render_with_status(snapshot, history, width, stale)
+    render_with_status(snapshot, history, width, stale, tables, show_details)
 }
 
 fn render_with_status(
@@ -1678,14 +2039,16 @@ fn render_with_status(
     history: &[&Snapshot],
     width: usize,
     stale: bool,
+    tables: &TableViewState,
+    show_details: bool,
 ) -> String {
     let width = width.max(1);
     let mut lines = match snapshot.view {
-        View::Overview => overview(snapshot, history, width),
-        View::Memory => memory_view(snapshot, history, width),
-        View::Network => network_view(snapshot, history, width),
-        View::Io => io_view(snapshot, history, width),
-        View::Threads => threads_view(snapshot, width),
+        View::Overview => overview(snapshot, history, width, show_details),
+        View::Memory => memory_view(snapshot, history, width, show_details),
+        View::Network => network_view(snapshot, history, width, tables, show_details),
+        View::Io => io_view(snapshot, history, width, show_details),
+        View::Threads => threads_view(snapshot, width, tables, show_details),
     };
     lines.push(Line::new());
     lines.push(footer(snapshot, width, stale));
@@ -1856,11 +2219,13 @@ mod tests {
         for thread in &mut snapshot.threads {
             thread.name = "界界界worker".to_string();
         }
+        let tables = TableViewState::default();
         for width in [24, 32, 48, 80, 130] {
-            for panel in
-                [thread_table_panel as fn(&Snapshot, usize) -> Vec<Line>, thread_hotspots_panel]
-            {
-                let lines = panel(&snapshot, width);
+            let panels = [
+                thread_table_panel(&snapshot, width, &tables),
+                thread_hotspots_panel(&snapshot, width),
+            ];
+            for lines in panels {
                 assert!(lines.iter().all(|line| line.width() <= width));
                 let rendered = lines
                     .iter()
@@ -1910,7 +2275,7 @@ mod tests {
     fn compact_thread_views_keep_cpu_and_state_visible() {
         let thread_snapshot = snapshot(View::Threads);
         for width in [24, 32, 48] {
-            let table = thread_table_panel(&thread_snapshot, width);
+            let table = thread_table_panel(&thread_snapshot, width, &TableViewState::default());
             assert!(table.iter().all(|line| line.width() <= width));
             let table = table
                 .iter()
@@ -1960,5 +2325,149 @@ mod tests {
         let rendered = ui::strip_ansi(&render(&snapshot, &[&snapshot], 140));
         assert!(rendered.contains("Network") && rendered.contains("shared 0.."));
         assert!(rendered.contains("I/O"));
+    }
+
+    #[test]
+    fn thread_table_sort_filter_and_pagination_are_bounded() {
+        let mut snapshot = snapshot(View::Threads);
+        snapshot.threads = (0..300)
+            .map(|index| ThreadInfo {
+                tid: index + 1,
+                name: format!("worker-{index}"),
+                cpu_permyriad: index as u64 * 100,
+                cpu_valid: true,
+                state: if index % 2 == 0 { 'R' } else { 'S' },
+                ..Default::default()
+            })
+            .collect();
+        snapshot.thread_count = snapshot.threads.len() as u64;
+        for width in [48, 130] {
+            let mut tables = TableViewState { thread_sort: ThreadSort::Cpu, ..Default::default() };
+            let first = render_lines(&thread_table_panel(&snapshot, width, &tables));
+            assert!(first.contains("worker-299"), "{first}");
+            assert!(!first.contains("worker-171"), "{first}");
+            if width >= 60 {
+                assert!(first.contains("Threads: 1-128 of 300"), "{first}");
+                assert!(first.contains("page 1/3"), "{first}");
+            } else {
+                assert!(first.contains("Threads: 1-128/300"), "{first}");
+                assert!(first.contains("1/3"), "{first}");
+            }
+
+            tables.thread_page = 1;
+            let second = render_lines(&thread_table_panel(&snapshot, width, &tables));
+            assert!(second.contains("worker-171"), "{second}");
+            if width >= 60 {
+                assert!(second.contains("Threads: 129-256 of 300"), "{second}");
+                assert!(second.contains("page 2/3"), "{second}");
+            } else {
+                assert!(second.contains("Threads: 129-256/300"), "{second}");
+                assert!(second.contains("2/3"), "{second}");
+            }
+
+            tables.thread_filter = "worker-299".to_string();
+            tables.thread_page = 99;
+            let filtered = render_lines(&thread_table_panel(&snapshot, width, &tables));
+            assert!(filtered.contains("worker-299"), "{filtered}");
+            assert!(!filtered.contains("worker-298"), "{filtered}");
+            if width >= 60 {
+                assert!(filtered.contains("filter \"worker-299\""), "{filtered}");
+            } else {
+                assert!(filtered.contains("f:\"worker-299\""), "{filtered}");
+            }
+        }
+    }
+
+    #[test]
+    fn compact_live_mode_can_hide_secondary_cards_without_hiding_tables() {
+        let thread_snapshot = snapshot(View::Threads);
+        let tables = TableViewState::default();
+        let expanded = ui::strip_ansi(&render_live(
+            &thread_snapshot,
+            &[&thread_snapshot],
+            100,
+            false,
+            &tables,
+            true,
+        ));
+        let compact = ui::strip_ansi(&render_live(
+            &thread_snapshot,
+            &[&thread_snapshot],
+            100,
+            false,
+            &tables,
+            false,
+        ));
+        assert!(expanded.contains("Thread details"));
+        assert!(compact.contains("Thread summary hidden · press d to expand"));
+        assert!(compact.contains("Thread details"));
+
+        let overview = snapshot(View::Overview);
+        let compact =
+            ui::strip_ansi(&render_live(&overview, &[&overview], 100, false, &tables, false));
+        assert!(compact.contains("CPU Usage (lifetime avg):"));
+        assert!(compact.contains("Secondary panels hidden · press d to expand"));
+    }
+
+    fn render_lines(lines: &[Line]) -> String {
+        lines.iter().map(|line| ui::strip_ansi(&line.render())).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn socket_table_sorts_and_filters_by_protocol_state_and_endpoints() {
+        let mut snapshot = snapshot(View::Network);
+        snapshot.sockets = vec![
+            SocketInfo {
+                fd: 1,
+                proto: "TCP".to_string(),
+                state: "LISTEN".to_string(),
+                local: "0.0.0.0:80".to_string(),
+                remote: "*".to_string(),
+                rx_bytes: 10,
+                tx_bytes: 5,
+                ..Default::default()
+            },
+            SocketInfo {
+                fd: 2,
+                proto: "TCP".to_string(),
+                state: "ESTABLISHED".to_string(),
+                local: "10.0.0.1:443".to_string(),
+                remote: "10.0.0.2:50000".to_string(),
+                rx_bytes: 100,
+                tx_bytes: 50,
+                ..Default::default()
+            },
+            SocketInfo {
+                fd: 3,
+                proto: "UDP".to_string(),
+                state: "UNCONN".to_string(),
+                local: "127.0.0.1:53".to_string(),
+                remote: "*".to_string(),
+                rx_bytes: 50,
+                tx_bytes: 100,
+                ..Default::default()
+            },
+        ];
+        let mut tables =
+            TableViewState { socket_page: 3, socket_sort: SocketSort::Rx, ..Default::default() };
+        let fds =
+            filtered_sockets(&snapshot, &tables).iter().map(|socket| socket.fd).collect::<Vec<_>>();
+        assert_eq!(fds, [2, 3, 1]);
+        tables.set_socket_filter("udp".to_string());
+        assert_eq!(tables.socket_page, 0);
+        let fds =
+            filtered_sockets(&snapshot, &tables).iter().map(|socket| socket.fd).collect::<Vec<_>>();
+        assert_eq!(fds, [3]);
+        tables.set_socket_filter(String::new());
+        tables.socket_sort = SocketSort::State;
+        assert_eq!(filtered_sockets(&snapshot, &tables)[0].fd, 2);
+        tables.socket_sort = SocketSort::Local;
+        assert_eq!(filtered_sockets(&snapshot, &tables)[0].fd, 1);
+        tables.socket_sort = SocketSort::Remote;
+        assert_eq!(filtered_sockets(&snapshot, &tables)[0].fd, 1);
+        tables.socket_page = 4;
+        tables.cycle_socket_sort();
+        assert_eq!(tables.socket_page, 0);
+        assert_eq!(tables.socket_sort, SocketSort::Original);
     }
 }

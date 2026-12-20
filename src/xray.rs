@@ -1,4 +1,5 @@
 use crate::collector::{Snapshot, View};
+use crate::dashboard::{SocketSort, TableViewState, ThreadSort};
 use crate::fd::{FdInventory, LimitValue};
 use crate::insights::{self, HealthSummary, Insight, InsightSeverity, TimelineEvent};
 use crate::system::{PsiResource, SystemSnapshot};
@@ -60,7 +61,9 @@ pub(crate) struct XrayState {
     pub(crate) help_open: bool,
     pub(crate) command_open: bool,
     pub(crate) command_input: String,
+    pub(crate) command_cursor: usize,
     pub(crate) message: Option<String>,
+    pub(crate) tables: TableViewState,
 }
 
 impl XrayState {
@@ -80,17 +83,172 @@ impl XrayState {
             self.message = Some(format!("Pinned baseline at {}", snapshot.capture_finished_at));
         }
     }
+
+    pub(crate) fn open_command(&mut self, prefix: &str) {
+        self.command_open = true;
+        self.command_input.clear();
+        self.command_input.push_str(prefix);
+        self.command_cursor = self.command_input.len();
+        self.message = None;
+    }
+
+    pub(crate) fn command_insert(&mut self, ch: char) {
+        if self.command_input.chars().count() >= MAX_COMMAND_INPUT {
+            return;
+        }
+        self.command_input.insert(self.command_cursor, ch);
+        self.command_cursor += ch.len_utf8();
+    }
+
+    pub(crate) fn command_backspace(&mut self) {
+        if self.command_cursor == 0 {
+            return;
+        }
+        let previous = self.command_input[..self.command_cursor]
+            .char_indices()
+            .next_back()
+            .map(|(index, _)| index)
+            .unwrap_or(0);
+        self.command_input.replace_range(previous..self.command_cursor, "");
+        self.command_cursor = previous;
+    }
+
+    pub(crate) fn command_delete(&mut self) {
+        if self.command_cursor >= self.command_input.len() {
+            return;
+        }
+        let next = self.command_input[self.command_cursor..]
+            .chars()
+            .next()
+            .map(|ch| self.command_cursor + ch.len_utf8())
+            .unwrap_or(self.command_cursor);
+        self.command_input.replace_range(self.command_cursor..next, "");
+    }
+
+    pub(crate) fn command_left(&mut self) {
+        self.command_cursor = self.command_input[..self.command_cursor]
+            .char_indices()
+            .next_back()
+            .map(|(index, _)| index)
+            .unwrap_or(0);
+    }
+
+    pub(crate) fn command_right(&mut self) {
+        if self.command_cursor >= self.command_input.len() {
+            return;
+        }
+        self.command_cursor = self.command_input[self.command_cursor..]
+            .chars()
+            .next()
+            .map(|ch| self.command_cursor + ch.len_utf8())
+            .unwrap_or(self.command_cursor);
+    }
+
+    pub(crate) fn command_home(&mut self) {
+        self.command_cursor = 0;
+    }
+
+    pub(crate) fn command_end(&mut self) {
+        self.command_cursor = self.command_input.len();
+    }
 }
 
 pub(crate) const MAX_COMMAND_INPUT: usize = 256;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+const COMMAND_SUGGESTIONS: &[(&str, &str)] = &[
+    ("insights", "X-Ray health findings"),
+    ("system", "X-Ray system metrics"),
+    ("files", "X-Ray descriptors and security"),
+    ("timeline", "X-Ray trends and baseline"),
+    ("classic", "classic overview"),
+    ("memory", "classic memory"),
+    ("network", "classic network"),
+    ("threads", "classic threads"),
+    ("io", "classic I/O"),
+    ("thread-sort cpu", "sort thread table"),
+    ("socket-sort total", "sort socket table"),
+    ("thread-filter ", "filter thread table"),
+    ("socket-filter ", "filter socket table"),
+    ("pin", "pin/clear baseline"),
+    ("follow", "resume live follow"),
+    ("refresh", "capture now"),
+    ("help", "keyboard help"),
+    ("quit", "leave ProcPrism"),
+];
+
+pub(crate) fn command_suggestions(input: &str) -> Vec<(&'static str, &'static str)> {
+    let query = input.trim().trim_start_matches(':').to_ascii_lowercase();
+    COMMAND_SUGGESTIONS
+        .iter()
+        .copied()
+        .filter(|(command, _)| query.is_empty() || command.starts_with(&query))
+        .take(4)
+        .collect()
+}
+
+fn command_prompt(input: &str, cursor: usize, width: usize) -> String {
+    let cursor = cursor.min(input.len());
+    let cursor = if input.is_char_boundary(cursor) {
+        cursor
+    } else {
+        input
+            .char_indices()
+            .map(|(index, _)| index)
+            .take_while(|index| *index < cursor)
+            .last()
+            .unwrap_or(0)
+    };
+    let before = util::terminal_safe(&input[..cursor]);
+    let after = util::terminal_safe(&input[cursor..]);
+    let full = format!(":{before}▌{after}");
+    if util::display_width(&full) <= width {
+        return full;
+    }
+    let available = width.saturating_sub(2).max(1);
+    let before_tail = util::tail_display_width(&before, available / 2);
+    let remaining = available.saturating_sub(util::display_width(&before_tail) + 1).max(1);
+    let after_head = util::truncate_display_width(&after, remaining);
+    format!(":{before_tail}▌{after_head}")
+}
+
+pub(crate) fn command_panel(state: &XrayState, width: usize) -> Vec<Line> {
+    let width = width.max(1);
+    let prompt =
+        command_prompt(&state.command_input, state.command_cursor, width.saturating_sub(4));
+    let mut content = vec![Line::new().styled(prompt, Style::new().tone(Tone::Accent).bold())];
+    let suggestions = command_suggestions(&state.command_input);
+    if !suggestions.is_empty() {
+        let text = suggestions
+            .iter()
+            .map(|(command, description)| format!("{command} ({description})"))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        content.push(
+            Line::new()
+                .styled("Tab complete: ", Style::new().tone(Tone::Muted))
+                .styled(text, Style::new().tone(Tone::Subtext))
+                .truncate(width.saturating_sub(4)),
+        );
+    }
+    ui::panel_with_right(
+        "Command",
+        "←/→ move · Tab complete · Enter run · Esc cancel",
+        &content,
+        width,
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CommandAction {
     None,
     Close,
     Xray(XrayView),
     Classic(View),
     ToggleBaseline,
+    ThreadSort(Option<ThreadSort>),
+    SocketSort(Option<SocketSort>),
+    ThreadFilter(String),
+    SocketFilter(String),
     Follow,
     Refresh,
     Help,
@@ -102,6 +260,44 @@ pub(crate) fn parse_command(input: &str) -> CommandAction {
     let mut command = normalized.strip_prefix(':').unwrap_or(&normalized);
     loop {
         command = command.strip_prefix(':').unwrap_or(command);
+        if let Some((name, argument)) = command.split_once(' ') {
+            let argument = argument.trim();
+            match name {
+                "thread-filter" | "filter-threads" => {
+                    return CommandAction::ThreadFilter(argument.to_string());
+                }
+                "socket-filter" | "filter-sockets" => {
+                    return CommandAction::SocketFilter(argument.to_string());
+                }
+                "thread-sort" | "sort-threads" => {
+                    let sort = match argument {
+                        "" => Some(None),
+                        "tid" => Some(Some(ThreadSort::Tid)),
+                        "cpu" => Some(Some(ThreadSort::Cpu)),
+                        "name" => Some(Some(ThreadSort::Name)),
+                        "state" => Some(Some(ThreadSort::State)),
+                        _ => None,
+                    };
+                    return sort.map_or(CommandAction::None, CommandAction::ThreadSort);
+                }
+                "socket-sort" | "sort-sockets" => {
+                    let sort = match argument {
+                        "" => Some(None),
+                        "observed" | "default" => Some(Some(SocketSort::Original)),
+                        "total" | "bytes" => Some(Some(SocketSort::Total)),
+                        "rx" => Some(Some(SocketSort::Rx)),
+                        "tx" => Some(Some(SocketSort::Tx)),
+                        "proto" | "protocol" => Some(Some(SocketSort::Proto)),
+                        "state" => Some(Some(SocketSort::State)),
+                        "local" | "endpoint" => Some(Some(SocketSort::Local)),
+                        "remote" | "peer" => Some(Some(SocketSort::Remote)),
+                        _ => None,
+                    };
+                    return sort.map_or(CommandAction::None, CommandAction::SocketSort);
+                }
+                _ => {}
+            }
+        }
         let next = match command {
             "" | "close" => return CommandAction::Close,
             "help" | "?" => return CommandAction::Help,
@@ -109,6 +305,14 @@ pub(crate) fn parse_command(input: &str) -> CommandAction {
             "follow" | "live" => return CommandAction::Follow,
             "refresh" | "r" => return CommandAction::Refresh,
             "pin" | "baseline" => return CommandAction::ToggleBaseline,
+            "thread-filter" | "filter-threads" => {
+                return CommandAction::ThreadFilter(String::new());
+            }
+            "socket-filter" | "filter-sockets" => {
+                return CommandAction::SocketFilter(String::new());
+            }
+            "thread-sort" | "sort-threads" => return CommandAction::ThreadSort(None),
+            "socket-sort" | "sort-sockets" => return CommandAction::SocketSort(None),
             "insights" | "xray" | "x" => return CommandAction::Xray(XrayView::Insights),
             "system" | "sys" => return CommandAction::Xray(XrayView::System),
             "files" | "fd" | "fds" => return CommandAction::Xray(XrayView::Files),
@@ -157,6 +361,9 @@ pub(crate) fn render_parts(
     if let Some(error) = capture_error {
         lines.extend(ui::notice("Capture error", &util::terminal_safe(error), width, Tone::Danger));
     }
+    if let Some(baseline) = &state.baseline {
+        lines.extend(baseline_banner(snapshot, baseline, width));
+    }
     if state.help_open {
         lines.extend(help_view(width));
     } else {
@@ -168,16 +375,8 @@ pub(crate) fn render_parts(
         });
     }
     if state.command_open {
-        let input = util::terminal_safe(&state.command_input);
-        let prompt =
-            format!(":{}", util::tail_display_width(&input, width.saturating_sub(5).max(1)));
         lines.push(Line::new());
-        lines.extend(ui::panel_with_right(
-            "Command",
-            "Enter run · Esc cancel",
-            &[Line::new().styled(prompt, Style::new().tone(Tone::Accent).bold())],
-            width,
-        ));
+        lines.extend(command_panel(state, width));
     } else if let Some(message) = &state.message {
         lines.push(Line::new());
         lines.extend(ui::notice("X-Ray", &util::terminal_safe(message), width, Tone::Info));
@@ -1467,6 +1666,43 @@ fn timeline_trends(history: &[&Snapshot], width: usize) -> Vec<Line> {
     )
 }
 
+pub(crate) fn baseline_banner(snapshot: &Snapshot, baseline: &Snapshot, width: usize) -> Vec<Line> {
+    let same_process = snapshot.pid == baseline.pid
+        && snapshot.basic.start_time_ticks == baseline.basic.start_time_ticks;
+    if !same_process {
+        return vec![Line::new()
+            .styled(
+                format!(
+                    "● Baseline PID {} belongs to a different process instance · comparisons hidden · p clear",
+                    baseline.pid
+                ),
+                Style::new().tone(Tone::Warning).bold(),
+            )
+            .truncate(width)];
+    }
+    let cpu = if snapshot.basic.cpu_valid && baseline.basic.cpu_valid {
+        let delta = snapshot.basic.cpu_permyriad as i128 - baseline.basic.cpu_permyriad as i128;
+        format!("{:+.2}%", delta as f64 / 100.0)
+    } else {
+        "N/A".to_string()
+    };
+    let rss = match (snapshot.memory_pressure.rss_kb, baseline.memory_pressure.rss_kb) {
+        (Some(current), Some(previous)) => {
+            format!("{:+} KiB", current as i128 - previous as i128)
+        }
+        _ => "N/A".to_string(),
+    };
+    vec![Line::new()
+        .styled(
+            format!(
+                "● Baseline {} · ΔCPU {} · ΔRSS {} · p clear · :timeline details",
+                baseline.capture_finished_at, cpu, rss
+            ),
+            Style::new().tone(Tone::Info),
+        )
+        .truncate(width)]
+}
+
 fn baseline_panel(snapshot: &Snapshot, baseline: Option<&Snapshot>, width: usize) -> Vec<Line> {
     let Some(baseline) = baseline else {
         return ui::notice(
@@ -1588,16 +1824,18 @@ fn event_panel(events: &[TimelineEvent], width: usize) -> Vec<Line> {
     ui::panel_with_right("Event timeline", &format!("{} event(s)", events.len()), &content, width)
 }
 
-fn help_view(width: usize) -> Vec<Line> {
+pub(crate) fn help_view(width: usize) -> Vec<Line> {
     let bindings = [
         ("x", "toggle classic / Advanced X-Ray"),
         ("1-5", "switch to classic views"),
         ("6-9", "switch X-Ray screens"),
-        ("Tab / BackTab", "cycle X-Ray screens"),
+        ("Tab / BackTab", "cycle classic or X-Ray views"),
         ("Up/k, Down/j", "browse retained snapshots"),
-        ("PgUp/PgDn", "scroll long X-Ray content"),
+        ("PgUp/PgDn", "scroll long content"),
         ("f", "resume live follow"),
         ("p", "pin or clear the baseline"),
+        ("d", "toggle secondary detail cards (classic)"),
+        ("s / n / N / /", "sort, page, or filter thread/socket tables"),
         ("0", "choose another process"),
         (":", "open command palette"),
         ("? / F1 / Esc", "close help"),
@@ -1615,6 +1853,10 @@ fn help_view(width: usize) -> Vec<Line> {
         "insights, system, files, timeline",
         "overview, memory, network, threads, io",
         "pin, follow, refresh, help, quit",
+        "thread-sort cpu|name|state|tid",
+        "socket-sort total|rx|tx|proto|state|local|remote",
+        "thread-filter TEXT, socket-filter TEXT",
+        "command editor: ←/→ move · Home/End · Tab complete",
     ];
     let mut command_lines = Vec::new();
     for command in commands {
@@ -2073,10 +2315,12 @@ mod tests {
     #[test]
     fn command_prompt_tracks_the_active_input_tail() {
         let snapshot = snapshot(XrayView::Insights);
+        let input = format!("{}needle", "x".repeat(300));
         let state = XrayState {
             active: true,
             command_open: true,
-            command_input: format!("{}needle", "x".repeat(300)),
+            command_cursor: input.len(),
+            command_input: input,
             ..XrayState::default()
         };
         let rendered = ui::strip_ansi(&render(&snapshot, &[&snapshot], &state, 32, 0, 1, None));
@@ -2101,11 +2345,13 @@ mod tests {
             help_open: true,
             command_open: true,
             command_input: "sys".to_string(),
+            command_cursor: 3,
             ..XrayState::default()
         };
         let rendered = ui::strip_ansi(&render(&snapshot, &[&snapshot], &state, 100, 0, 1, None));
         assert!(rendered.contains("Keyboard"));
         assert!(rendered.contains("Command palette"));
+        assert!(rendered.contains("thread-sort"));
         assert!(rendered.contains(":sys"));
     }
 
@@ -2157,5 +2403,72 @@ mod tests {
         let memory = rendered.find("Process memory").expect("memory heading");
         assert!(findings < current_sample);
         assert!(current_sample < memory);
+    }
+
+    #[test]
+    fn command_parser_covers_table_sorting_and_filters() {
+        assert_eq!(
+            parse_command("socket-sort rx"),
+            CommandAction::SocketSort(Some(SocketSort::Rx))
+        );
+        assert_eq!(parse_command("socket-sort invalid"), CommandAction::None);
+        assert_eq!(parse_command("socket-sort"), CommandAction::SocketSort(None));
+        assert_eq!(
+            parse_command("thread-filter worker pool"),
+            CommandAction::ThreadFilter("worker pool".to_string())
+        );
+        assert_eq!(parse_command("thread-filter"), CommandAction::ThreadFilter(String::new()));
+        assert!(command_suggestions("socket-")
+            .iter()
+            .any(|(name, _)| name.starts_with("socket-sort")));
+    }
+
+    #[test]
+    fn command_cursor_editing_is_utf8_safe() {
+        let mut state = XrayState::default();
+        state.open_command("cpu界");
+        assert_eq!(state.command_cursor, "cpu界".len());
+        state.command_backspace();
+        assert_eq!(state.command_input, "cpu");
+        state.command_insert('界');
+        state.command_left();
+        state.command_insert('x');
+        assert_eq!(state.command_input, "cpux界");
+        state.command_delete();
+        assert_eq!(state.command_input, "cpux");
+        state.command_home();
+        state.command_delete();
+        assert_eq!(state.command_input, "pux");
+        state.command_end();
+        assert_eq!(state.command_cursor, state.command_input.len());
+    }
+
+    #[test]
+    fn baseline_banner_compares_only_the_same_process_instance() {
+        let mut current = snapshot(XrayView::Timeline);
+        current.basic.start_time_ticks = 42;
+        current.basic.cpu_permyriad = 2_500;
+        current.memory_pressure.rss_kb = Some(4_096);
+        let mut baseline = current.clone();
+        baseline.basic.cpu_permyriad = 1_000;
+        baseline.memory_pressure.rss_kb = Some(1_024);
+        baseline.capture_finished_at = "11:59:59".to_string();
+        let same = baseline_banner(&current, &baseline, 120)
+            .iter()
+            .map(|line| ui::strip_ansi(&line.render()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(same.contains("Baseline 11:59:59"), "{same}");
+        assert!(same.contains("ΔCPU +15.00%"), "{same}");
+        assert!(same.contains("ΔRSS +3072 KiB"), "{same}");
+
+        baseline.basic.start_time_ticks += 1;
+        let different = baseline_banner(&current, &baseline, 120)
+            .iter()
+            .map(|line| ui::strip_ansi(&line.render()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(different.contains("different process instance"), "{different}");
+        assert!(!different.contains("ΔCPU"), "{different}");
     }
 }

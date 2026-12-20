@@ -407,6 +407,7 @@ fn interactive_frames_are_synchronized_and_fit_terminal_height() {
 fn overview_first_frame_has_scaled_lanes_and_gaps() {
     let proc = fake_proc(&[123]);
     let mut child = spawn_pty(proc.path(), None);
+    child.set_winsize(24, 100);
     let mut output = Vec::new();
     open_process_list(&mut child, &mut output);
     child.send(b"\r");

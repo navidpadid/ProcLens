@@ -7,7 +7,7 @@ make test
 ```
 
 Tests pure helpers and procfs parsing with fake `/proc` fixtures via `PROCPRISM_PROC_DIR`.
-Current suite inventory: 206 unit + 22 integration + 19 PTY + 6 release-pipeline
+Current suite inventory: 214 unit + 22 integration + 19 PTY + 6 release-pipeline
 tests, plus 14 Docker E2E assertions. PTY lifecycle tests and the real-`/proc`
 executable-layout test are gated to Linux; fake-procfs unit and integration tests
 remain platform-safe.
@@ -127,8 +127,9 @@ behavior, and `status: unavailable` handling. The one test that inspects a live
 - `insights.rs` — CPU/PSI/memory/FD/network/scheduling heuristics, RSS growth
   thresholds, explicit visibility gaps, health summaries, and timeline events
 - `xray.rs` — bounded rendering at 24/48/80/132/180 columns, all four X-Ray
-  views, health content, baseline comparison, UTF-8-safe wrapping, command
-  parsing, and help/palette rendering
+  views, health content, baseline identity checks and comparison banners,
+  UTF-8-safe wrapping, cursor-aware command editing, table commands, and
+  help/palette rendering
 - `process_picker.rs` — filter/sort/selection reconciliation, start-time
   identity, CPU refresh/pruning, preservation of last-good rows/selection/scroll
   across a failed scan, numeric UID rendering and `N/A` fallback,
@@ -139,11 +140,13 @@ behavior, and `status: unavailable` handling. The one test that inspects a live
   and process-list/manual-PID/quit outcomes
 - `live.rs` — hotspot ordering, common-scale bars, full-history scale selection,
   event-kind/modifier-aware key classification, escaped capture errors,
-  history/time-cursor preservation across classic and X-Ray navigation, and
-  split time/freshness status
+  history/time-cursor preservation across classic and X-Ray navigation,
+  split time/freshness status, and bidirectional classic-view cycling
 - `dashboard.rs` — bounded responsive rendering for every live view, overview
   CPU/network/process context, explicit unavailable I/O states, semantic thread
-  tables, shared network/I/O trend scales, and partial network inventory reporting
+  tables, shared network/I/O trend scales, partial network inventory reporting,
+  thread/socket sorting and filtering, 128-row pagination, and compact detail
+  collapse
 - `ui.rs` — display-cell-aware span truncation, responsive panel borders,
   ANSI/OSC stripping and measurement, metric cards, gauges, badges, notices,
   active-tab preservation at narrow widths, legacy section polishing, and filled

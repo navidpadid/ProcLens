@@ -43,7 +43,7 @@
 - **CPU Usage Tracking**: Live CPU percentage per process and thread from tick deltas, with a labelled lifetime-average fallback for fresh sessions; one-shot output is also labelled as a lifetime average
 - **ELF Section Analysis**: Binary base address and section boundaries
 - **Pure Userspace**: No kernel module — reads directly from `/proc` (status, stat, maps, io, task, fd, net)
-- **Live Dashboard Mode**: No-arg mode samples on a monotonic 1s timer with per-second network/I/O rates, recent trend plots, and switchable Memory, Network, Threads, and I/O sections. A semantic color theme, section tabs, framed panels, key hints, and a status bar keep dense metrics readable. Alternate-screen synchronized rendering avoids full-screen flicker, and oversized views scroll with `PgUp`/`PgDn`.
+- **Live Dashboard Mode**: No-arg mode samples on a monotonic 1s timer with per-second network/I/O rates, recent trend plots, and switchable Memory, Network, Threads, and I/O sections. A semantic color theme, section tabs, framed panels, key hints, and a status bar keep dense metrics readable. Thread and socket tables support live sorting, filtering, and bounded 128-row pages; short terminals collapse secondary cards automatically. Alternate-screen synchronized rendering avoids full-screen flicker, and oversized views scroll with `PgUp`/`PgDn`.
 - **X-Ray Live Diagnostics**: Press `x` for a separate Advanced X-Ray mode with automated health insights, system-wide CPU/memory/PSI/vmstat, file-descriptor and security inventories, and a timeline with pinned baselines. Use `6`-`9` inside X-Ray to switch screens, `x` to return to classic, `:` for a command palette, `?` for help, and `p` to pin a comparison snapshot.
 - **Interactive Process Picker**: No-argument startup offers a chooser for a live, sortable/filterable process list or direct PID entry; CPU rates appear after two samples and PID reuse is guarded by process start time.
 - **Comprehensive Testing**: Unit tests with Devbox
@@ -226,10 +226,12 @@ or other sources are reported as `N/A`/partial rather than filled with zeroes.
 |-----|--------|
 | `x` | Toggle Advanced X-Ray / classic mode |
 | `6`-`9` | Switch X-Ray screens while X-Ray is active |
-| `Tab` / `BackTab` | Cycle X-Ray screens |
-| `p` | Pin or clear the baseline snapshot |
-| `:` | Open the command palette (`system`, `files`, `timeline`, `memory`, `pin`, `follow`, `refresh`, `help`, `quit`) |
+| `Tab` / `BackTab` | Cycle classic views or X-Ray screens in the active mode |
+| `p` | Pin or clear the baseline snapshot; banners appear in both modes |
+| `:` | Open the command palette (navigation, table sort/filter, baseline, follow, refresh, help, quit) |
 | `?` / `F1` | Open keyboard help |
+| `d` | Toggle secondary detail cards in classic views |
+| `s`, `n`/`N`, `/` | Sort, change page, or filter thread/socket tables in classic views |
 | `Up`/`Down`, `PgUp`/`PgDn` | Browse retained snapshots or scroll the current view |
 | `f` | Resume live follow after history browsing |
 
@@ -412,7 +414,7 @@ ProcLens/
 - If `/proc/<pid>/io` cannot be read, the I/O section prints `status: unavailable` with the specific reason (unsupported accounting, permissions, missing file, or invalid data) instead of guessing.
 - Thread STATE: R=Running, S=Sleeping, D=Uninterruptible, T=Stopped, t=Traced, Z=Zombie, X=Dead, I=Idle, K=Wakekill, W=Waking, P=Parked. Nice is reported separately in `NICE`, not as a process state.
 - KPRIO: Raw kernel priority from `stat`; normal threads commonly show `nice + 20` (nice 0 appears as 20). NICE is the separate nice value (-20 to 19).
-- CPU_AFFINITY: Shows which CPUs the thread can run on. The full thread table remains TID-ordered; only the live hotspot list sorts valid CPU samples first and invalid samples last. Thread/hotspot CPU bars share a zero-based 100% scale; per-thread samples cap at one CPU, tiny nonzero bars keep a one-cell marker, and invalid samples show `N/A` without a bar. Live frames use synchronized alternate-screen updates and `PgUp`/`PgDn` scrolling when content exceeds the terminal height.
+- CPU_AFFINITY: Shows which CPUs the thread can run on. The full live thread table defaults to TID order; `s` cycles TID, CPU, name, and state sorting, `/` filters by TID/name, and `n`/`N` page through at most 128 rows at a time. The hotspot list always sorts valid CPU samples first and invalid samples last. Thread/hotspot CPU bars share a zero-based 100% scale; per-thread samples cap at one CPU, tiny nonzero bars keep a one-cell marker, and invalid samples show `N/A` without a bar. Live frames use synchronized alternate-screen updates and `PgUp`/`PgDn` scrolling when content exceeds the terminal height.
 - Overview sparklines are zero-based, with explicit scale labels and `·` gaps for invalid samples. Their ceilings use the full retained history, so constant nonzero data is not rendered as unlabeled full scale. Network RX/TX and I/O read/write lanes share the same scale for honest visual comparison.
 - X-Ray PSS comes from `smaps_rollup` and is proportional accounting, not an extra value to add to RSS. X-Ray health findings are threshold/heuristic diagnostics, not security or leak verdicts. Descriptor detail is bounded at the lowest 512 FDs; all discovered FDs still contribute to counts.
 
