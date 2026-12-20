@@ -12,7 +12,9 @@ build:
 	@echo "Building procprism (Rust)..."
 	@mkdir -p $(BUILD_DIR)
 	PROCPRISM_VERSION=$(PROCPRISM_VERSION) $(CARGO) build --release
-	@cp target/release/procprism $(BUILD_DIR)/procprism
+	@tmp=$(BUILD_DIR)/.procprism.$$$$; \
+	cp target/release/procprism "$$tmp" && \
+	mv -f "$$tmp" $(BUILD_DIR)/procprism
 	@echo "Build complete: $(BUILD_DIR)/procprism"
 
 install: build
@@ -57,7 +59,9 @@ build-multithread:
 	@echo "Building multi-threaded test program (Rust)..."
 	@mkdir -p $(BUILD_DIR)
 	PROCPRISM_VERSION=$(PROCPRISM_VERSION) $(CARGO) build --release --bin test_multithread
-	@cp target/release/test_multithread $(BUILD_DIR)/test_multithread
+	@tmp=$(BUILD_DIR)/.test_multithread.$$$$; \
+	cp target/release/test_multithread "$$tmp" && \
+	mv -f "$$tmp" $(BUILD_DIR)/test_multithread
 	@echo "Built $(BUILD_DIR)/test_multithread"
 
 run-multithread: build build-multithread

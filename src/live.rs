@@ -254,6 +254,7 @@ fn print_live_header(snap: &Snapshot, ring: &RingBuffer) {
         &[("1", "Memory"), ("2", "Network"), ("3", "Threads"), ("4", "I/O"), ("5", "Overview")]
     };
     let tabs_line = ui::tabs("Sections: ", tab_labels, view_tab_index(snap.view), width);
+    let xray_tabs_line = ui::tabs("Advanced: ", &[("x", "X-Ray")], usize::MAX, width);
     let mode = if ring.browse_offset > 0 {
         "Mode: browsing history (auto-refresh paused)"
     } else {
@@ -268,6 +269,7 @@ fn print_live_header(snap: &Snapshot, ring: &RingBuffer) {
         vec![
             metadata.styled("   ", label).styled(mode, mode_style).truncate(width),
             ui::split(tabs_line, compact_hints, width),
+            xray_tabs_line,
         ]
     } else {
         let hints = live_key_hints(
@@ -284,6 +286,7 @@ fn print_live_header(snap: &Snapshot, ring: &RingBuffer) {
         vec![
             metadata,
             tabs_line,
+            xray_tabs_line,
             hints,
             Line::new()
                 .styled("Snapshot start: ", label)
@@ -1228,24 +1231,43 @@ pub fn run_live() -> Result<()> {
             if xray_state.help_open {
                 if matches!(key, KeyCode::Esc | KeyCode::Char('?' | 'q') | KeyCode::F(1)) {
                     xray_state.help_open = false;
+                } else if matches!(key, KeyCode::Char('x')) {
+                    xray_state.active = false;
+                    xray_state.help_open = false;
+                    xray_state.command_open = false;
+                    xray_state.message = None;
+                    content_scroll = 0;
                 }
                 continue;
             }
 
             match key {
-                KeyCode::Char('6') => {
+                KeyCode::Char('x') => {
+                    if xray_state.active {
+                        xray_state.active = false;
+                        xray_state.help_open = false;
+                        xray_state.command_open = false;
+                        xray_state.message = None;
+                    } else {
+                        let next = xray_state.view;
+                        enter_xray(next, &mut xray_state, &mut ring, &mut force_capture);
+                        xray_state.message = None;
+                    }
+                    content_scroll = 0;
+                }
+                KeyCode::Char('6') if xray_state.active => {
                     enter_xray(XrayView::Insights, &mut xray_state, &mut ring, &mut force_capture);
                     content_scroll = 0;
                 }
-                KeyCode::Char('7') => {
+                KeyCode::Char('7') if xray_state.active => {
                     enter_xray(XrayView::System, &mut xray_state, &mut ring, &mut force_capture);
                     content_scroll = 0;
                 }
-                KeyCode::Char('8') => {
+                KeyCode::Char('8') if xray_state.active => {
                     enter_xray(XrayView::Files, &mut xray_state, &mut ring, &mut force_capture);
                     content_scroll = 0;
                 }
-                KeyCode::Char('9') => {
+                KeyCode::Char('9') if xray_state.active => {
                     enter_xray(XrayView::Timeline, &mut xray_state, &mut ring, &mut force_capture);
                     content_scroll = 0;
                 }
@@ -1256,13 +1278,6 @@ pub fn run_live() -> Result<()> {
                 }
                 KeyCode::BackTab if xray_state.active => {
                     xray_state.view = xray_state.view.previous();
-                    xray_state.message = None;
-                    content_scroll = 0;
-                }
-                KeyCode::Char('x') if xray_state.active => {
-                    xray_state.active = false;
-                    xray_state.help_open = false;
-                    xray_state.command_open = false;
                     xray_state.message = None;
                     content_scroll = 0;
                 }
@@ -1470,6 +1485,8 @@ mod tests {
         assert!(header.contains("Snapshot index: 1/1"));
         assert!(header.contains("Sections:"));
         assert!(header.contains("[5] Overview"));
+        assert!(header.contains("Advanced:"));
+        assert!(header.contains("[x] X-Ray"));
         assert!(header.contains("Mode: live follow"));
 
         let body = crate::frame::capture(|| print_live_snapshot(snap, &ring));

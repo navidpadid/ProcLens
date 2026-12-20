@@ -269,6 +269,10 @@ process changes, while expensive process-extra and FD reads occur only for
 X-Ray screens. The sampler owns independent system CPU and vmstat baselines, so
 PID changes reset process rates without invalidating system rates.
 
+Classic live sections remain on `1`-`5`. `x` toggles a separate Advanced X-Ray
+mode; `6`-`9` switch screens only while that mode is active, and `x` returns to
+the previous classic view.
+
 The four X-Ray views are intentionally separate from the one-shot `View` enum:
 
 - **Insights** applies documented thresholds to live samples: CPU/PSI pressure,

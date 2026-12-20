@@ -44,7 +44,7 @@
 - **ELF Section Analysis**: Binary base address and section boundaries
 - **Pure Userspace**: No kernel module — reads directly from `/proc` (status, stat, maps, io, task, fd, net)
 - **Live Dashboard Mode**: No-arg mode samples on a monotonic 1s timer with per-second network/I/O rates, recent trend plots, and switchable Memory, Network, Threads, and I/O sections. A semantic color theme, section tabs, framed panels, key hints, and a status bar keep dense metrics readable. Alternate-screen synchronized rendering avoids full-screen flicker, and oversized views scroll with `PgUp`/`PgDn`.
-- **X-Ray Live Diagnostics**: Press `6`-`9` for automated health insights, system-wide CPU/memory/PSI/vmstat, file-descriptor and security inventories, and a timeline with pinned baselines. Press `:` for a command palette, `?` for help, and `p` to pin a comparison snapshot.
+- **X-Ray Live Diagnostics**: Press `x` for a separate Advanced X-Ray mode with automated health insights, system-wide CPU/memory/PSI/vmstat, file-descriptor and security inventories, and a timeline with pinned baselines. Use `6`-`9` inside X-Ray to switch screens, `x` to return to classic, `:` for a command palette, `?` for help, and `p` to pin a comparison snapshot.
 - **Interactive Process Picker**: No-argument startup offers a chooser for a live, sortable/filterable process list or direct PID entry; CPU rates appear after two samples and PID reuse is guarded by process start time.
 - **Comprehensive Testing**: Unit tests with Devbox
 - **Code Quality**: `make check` runs formatting, clippy, and tests with CI enforcement
@@ -205,8 +205,9 @@ the labelled lifetime average until a fresh live rate is ready.
 
 ## Live X-Ray Diagnostics
 
-The classic views remain on `1`-`5`. X-Ray adds four screens without changing
-one-shot output:
+The classic views remain on `1`-`5`. `x` toggles a separate Advanced X-Ray mode
+with four screens; while X-Ray is active, `6`-`9` select its screens. `x` again
+returns to classic. One-shot output is unchanged:
 
 | Key | Screen | Contents |
 |-----|--------|----------|
@@ -223,9 +224,9 @@ or other sources are reported as `N/A`/partial rather than filled with zeroes.
 
 | Key | Action |
 |-----|--------|
-| `6`-`9` | Open an X-Ray screen |
+| `x` | Toggle Advanced X-Ray / classic mode |
+| `6`-`9` | Switch X-Ray screens while X-Ray is active |
 | `Tab` / `BackTab` | Cycle X-Ray screens |
-| `x` | Return to the last classic view |
 | `p` | Pin or clear the baseline snapshot |
 | `:` | Open the command palette (`system`, `files`, `timeline`, `memory`, `pin`, `follow`, `refresh`, `help`, `quit`) |
 | `?` / `F1` | Open keyboard help |

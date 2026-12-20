@@ -1326,9 +1326,9 @@ fn event_panel(events: &[TimelineEvent], width: usize) -> Vec<Line> {
 
 fn help_view(width: usize) -> Vec<Line> {
     let bindings = [
+        ("x", "toggle classic / Advanced X-Ray"),
         ("1-5", "switch to classic views"),
-        ("6-9", "open X-Ray screens"),
-        ("x", "return to the last classic view"),
+        ("6-9", "switch X-Ray screens"),
         ("Tab / BackTab", "cycle X-Ray screens"),
         ("Up/k, Down/j", "browse retained snapshots"),
         ("PgUp/PgDn", "scroll long X-Ray content"),

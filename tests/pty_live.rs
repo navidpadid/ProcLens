@@ -438,7 +438,7 @@ fn xray_screens_show_extended_data_and_baseline_comparison() {
         b"Mode: live follow"
     )));
 
-    child.send(b"6");
+    child.send(b"x");
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
         contains(output, b"PROC PRISM - X-RAY") && contains(output, b"Health overview")
     }));
@@ -464,6 +464,21 @@ fn xray_screens_show_extended_data_and_baseline_comparison() {
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
         contains(&output[classic_start..], b"PROC PRISM - LIVE VIEW")
             && contains(&output[classic_start..], b"Current section: Overview")
+            && contains(&output[classic_start..], b"Advanced:")
+            && contains(&output[classic_start..], b"[x] X-Ray")
+    }));
+
+    let xray_restart = output.len();
+    child.send(b"x");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
+        contains(&output[xray_restart..], b"PROC PRISM - X-RAY")
+            && contains(&output[xray_restart..], b"Event timeline")
+    }));
+    let classic_again = output.len();
+    child.send(b"x");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
+        contains(&output[classic_again..], b"PROC PRISM - LIVE VIEW")
+            && contains(&output[classic_again..], b"Current section: Overview")
     }));
     child.send(b"q");
     let status = child
@@ -484,6 +499,10 @@ fn xray_command_palette_and_help_navigation() {
         output,
         b"Mode: live follow"
     )));
+    child.send(b"x");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
+        contains(output, b"Health overview")
+    }));
     child.send(b"7");
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
         contains(output, b"CPU cores")

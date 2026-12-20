@@ -21,8 +21,8 @@ tests, plus 14 Docker E2E assertions.
 
 # Chooser shortcuts: 1/p/l process list, 2/i/m PID, 3/q/Esc quit
 # Picker shortcuts: / filter, s sort, r refresh, m manual PID, Enter select
-# Live X-Ray: 6 insights, 7 system, 8 files, 9 timeline, x classic, p pin
-# X-Ray palette/help: ':' commands, ? or F1 help, Tab/BackTab screen cycle
+# Live X-Ray: x toggle advanced mode, then 6 insights, 7 system, 8 files, 9 timeline
+# X-Ray palette/help: ':' commands, ? or F1 help, Tab/BackTab screen cycle, x classic
 
 # With fake proc for deterministic testing
 PROCPRISM_PROC_DIR=/tmp/fake_proc ./target/release/procprism 123
