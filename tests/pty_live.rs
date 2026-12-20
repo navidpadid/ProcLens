@@ -411,8 +411,8 @@ fn overview_first_frame_has_scaled_lanes_and_gaps() {
     open_process_list(&mut child, &mut output);
     child.send(b"\r");
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
-        contains(output, b"CPU bar scale: 0..100.00%")
-            && contains(output, b"TCP RX/s")
+        contains(output, b"scale 0..100.00%")
+            && contains(output, b"shared 0..")
             && contains(output, "·".as_bytes())
     }));
     let text = String::from_utf8_lossy(&output);
@@ -438,7 +438,7 @@ fn xray_screens_show_extended_data_and_baseline_comparison() {
     child.send(b"\r");
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
         output,
-        b"Mode: live follow"
+        b"Time: live follow"
     )));
 
     child.send(b"x");
@@ -500,7 +500,7 @@ fn xray_command_palette_and_help_navigation() {
     child.send(b"\r");
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
         output,
-        b"Mode: live follow"
+        b"Time: live follow"
     )));
     child.send(b"x");
     assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
@@ -566,7 +566,7 @@ fn termination_signals_restore_terminal() {
         child.send(b"\r");
         assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
             output,
-            b"Mode: live follow"
+            b"Time: live follow"
         )));
         assert!(child.slave_is_raw());
         assert_eq!(unsafe { libc::kill(child.pid, signal) }, 0);

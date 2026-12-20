@@ -272,20 +272,12 @@ fn thread_hotspots_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
             }
         }
     }
-    let ceiling = util::cpu_scale_ceiling(
-        displayed
-            .iter()
-            .filter(|thread| thread.cpu_valid)
-            .map(|thread| thread.cpu_permyriad)
-            .max()
-            .unwrap_or(0),
-    );
     let full_footer =
-        format!("Total threads: {}  CPU bar scale: 0..{}", snapshot.thread_count, percent(ceiling));
+        format!("Total threads: {} · top {} shown by CPU", snapshot.thread_count, displayed.len());
     let footer = if util::display_width(&full_footer) <= inner {
         full_footer
     } else {
-        format!("Threads {} · {:.0}%", snapshot.thread_count, ceiling as f64 / 100.0)
+        format!("Threads {} · top {} by CPU", snapshot.thread_count, displayed.len())
     };
     content.push(Line::new().styled(footer, Style::new().tone(Tone::Muted)).truncate(inner));
     while content.len() < 4 {
@@ -1156,6 +1148,8 @@ fn overview(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec<Lin
         rate_ceiling(history, |item| item.io_stats.rates_valid.then_some(item.io_stats.read_bps));
     let write_scale =
         rate_ceiling(history, |item| item.io_stats.rates_valid.then_some(item.io_stats.write_bps));
+    let network_scale = rx_scale.max(tx_scale).max(1);
+    let io_scale = read_scale.max(write_scale).max(1);
 
     let columns = columns_for(width, 4);
     let gap = 1;
@@ -1227,12 +1221,12 @@ fn overview(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec<Lin
     };
     let plot_width = (inner.saturating_sub(10) / 2).clamp(3, 16);
     let rx_plot =
-        util::render_optional_sparkline_scaled(tail(&rx_values, plot_width), rx_scale.max(1));
+        util::render_optional_sparkline_scaled(tail(&rx_values, plot_width), network_scale);
     let tx_plot =
-        util::render_optional_sparkline_scaled(tail(&tx_values, plot_width), tx_scale.max(1));
+        util::render_optional_sparkline_scaled(tail(&tx_values, plot_width), network_scale);
     let network_card = ui::metric_card(
         "Network",
-        "TCP RX/s",
+        &format!("shared 0..{}", rate(network_scale)),
         labeled("↓ RX ", rx_label, Tone::Success),
         labeled("↑ TX ", tx_label, Tone::Sapphire),
         Line::new()
@@ -1255,9 +1249,9 @@ fn overview(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec<Lin
         "N/A".to_string()
     };
     let read_plot =
-        util::render_optional_sparkline_scaled(tail(&read_values, plot_width), read_scale.max(1));
+        util::render_optional_sparkline_scaled(tail(&read_values, plot_width), io_scale);
     let write_plot =
-        util::render_optional_sparkline_scaled(tail(&write_values, plot_width), write_scale.max(1));
+        util::render_optional_sparkline_scaled(tail(&write_values, plot_width), io_scale);
     let io_footer = if !snapshot.io_stats.available {
         Line::new()
             .styled(format!("N/A ({})", io_reason(snapshot)), Style::new().tone(Tone::Muted))
@@ -1272,7 +1266,7 @@ fn overview(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec<Lin
     };
     let io_card = ui::metric_card(
         "I/O",
-        "block device",
+        &format!("shared 0..{}", rate(io_scale)),
         labeled("Read   ", read_label, Tone::Warning),
         labeled("Write  ", write_label, Tone::Peach),
         io_footer,
@@ -1398,6 +1392,7 @@ fn network_view(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec
     let tx_scale = rate_ceiling(history, |item| {
         item.network_brief.rates_valid.then_some(item.network_brief.tx_bps)
     });
+    let network_scale = rx_scale.max(tx_scale).max(1);
     let columns = columns_for(width, 4);
     let gap = 1;
     let card_width = grid_card_width(width, columns, gap);
@@ -1444,10 +1439,10 @@ fn network_view(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec
         "Receive",
         "TCP RX/s",
         primary_value(rx_label, None, Tone::Success, inner),
-        sparkline(&rx_values, rx_scale, inner, Tone::Success),
+        sparkline(&rx_values, network_scale, inner, Tone::Success),
         Line::new().styled(
             if network.rates_valid {
-                format!("scale 0..{}", rate(rx_scale))
+                format!("RX/TX shared scale 0..{}", rate(network_scale))
             } else {
                 format!("N/A ({})", network.rate_reason.label())
             },
@@ -1459,10 +1454,10 @@ fn network_view(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec
         "Transmit",
         "TCP TX/s",
         primary_value(tx_label, None, Tone::Sapphire, inner),
-        sparkline(&tx_values, tx_scale, inner, Tone::Sapphire),
+        sparkline(&tx_values, network_scale, inner, Tone::Sapphire),
         Line::new().styled(
             if network.rates_valid {
-                format!("scale 0..{}", rate(tx_scale))
+                format!("RX/TX shared scale 0..{}", rate(network_scale))
             } else {
                 format!("N/A ({})", network.rate_reason.label())
             },
@@ -1527,6 +1522,7 @@ fn io_view(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec<Line
         rate_ceiling(history, |item| item.io_stats.rates_valid.then_some(item.io_stats.read_bps));
     let write_scale =
         rate_ceiling(history, |item| item.io_stats.rates_valid.then_some(item.io_stats.write_bps));
+    let io_scale = read_scale.max(write_scale).max(1);
     let columns = columns_for(width, 4);
     let gap = 1;
     let card_width = grid_card_width(width, columns, gap);
@@ -1537,10 +1533,10 @@ fn io_view(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec<Line
         "Read rate",
         "block device",
         primary_value(read_label, None, Tone::Warning, inner),
-        sparkline(&read_values, read_scale, inner, Tone::Warning),
+        sparkline(&read_values, io_scale, inner, Tone::Warning),
         Line::new().styled(
             if io.rates_valid {
-                format!("scale 0..{}", rate(read_scale))
+                format!("R/W shared scale 0..{}", rate(io_scale))
             } else {
                 format!("N/A ({})", io_card_reason(snapshot))
             },
@@ -1552,10 +1548,10 @@ fn io_view(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> Vec<Line
         "Write rate",
         "block device",
         primary_value(write_label, None, Tone::Peach, inner),
-        sparkline(&write_values, write_scale, inner, Tone::Peach),
+        sparkline(&write_values, io_scale, inner, Tone::Peach),
         Line::new().styled(
             if io.rates_valid {
-                format!("scale 0..{}", rate(write_scale))
+                format!("R/W shared scale 0..{}", rate(io_scale))
             } else {
                 format!("N/A ({})", io_card_reason(snapshot))
             },
@@ -1847,7 +1843,7 @@ mod tests {
         let snapshot = snapshot(View::Overview);
         let rendered = ui::strip_ansi(&render(&snapshot, &[&snapshot], 100));
         assert!(rendered.contains("45.67%"));
-        assert!(rendered.contains("CPU bar scale: 0..100.00%"));
+        assert!(rendered.contains("top 2 shown by CPU"));
         assert!(rendered.contains("CPU Usage (lifetime avg): 45.67%"));
         assert!(rendered.contains("N/A (needs two live samples)"));
         assert!(rendered.contains("/bin/demo --serve"));
@@ -1951,5 +1947,18 @@ mod tests {
         let rendered = ui::strip_ansi(&render(&snapshot, &[&snapshot], 120));
         assert!(rendered.contains("Inventory: partial"));
         assert!(rendered.contains("Socket inventory unavailable"));
+    }
+    #[test]
+    fn network_and_io_trends_share_labeled_scales() {
+        let mut snapshot = snapshot(View::Overview);
+        snapshot.network_brief.rates_valid = true;
+        snapshot.network_brief.rx_bps = 1_000;
+        snapshot.network_brief.tx_bps = 5_000;
+        snapshot.io_stats.rates_valid = true;
+        snapshot.io_stats.read_bps = 2_000;
+        snapshot.io_stats.write_bps = 8_000;
+        let rendered = ui::strip_ansi(&render(&snapshot, &[&snapshot], 140));
+        assert!(rendered.contains("Network") && rendered.contains("shared 0.."));
+        assert!(rendered.contains("I/O"));
     }
 }

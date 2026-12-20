@@ -126,31 +126,37 @@ fn reset_sampling_after_picker(sampler: &mut Sampler, force_capture: &mut bool) 
     *force_capture = true;
 }
 
-fn reset_view_history(ring: &mut RingBuffer, sampler: &mut Sampler, force_capture: &mut bool) {
-    let was_browsing = ring.browse_offset > 0;
-    ring.clear();
-    if was_browsing {
-        *sampler = Sampler::new();
-    }
-    *force_capture = true;
+fn show_classic_view(
+    view: &mut View,
+    new_view: View,
+    xray_state: &mut XrayState,
+    content_scroll: &mut usize,
+) {
+    *view = new_view;
+    xray_state.active = false;
+    xray_state.help_open = false;
+    xray_state.command_open = false;
+    xray_state.message = None;
+    *content_scroll = 0;
 }
 
 fn enter_xray(
     view: XrayView,
     xray_state: &mut XrayState,
     ring: &mut RingBuffer,
-    sampler: &mut Sampler,
     force_capture: &mut bool,
 ) {
     let was_active = xray_state.active;
-    let was_browsing = ring.browse_offset > 0;
+    let selected_extended =
+        ring.get_by_offset(ring.browse_offset).is_some_and(|snapshot| snapshot.extended);
     xray_state.enter(view);
-    let needs_extended = ring.get_by_offset(0).map_or(true, |snapshot| !snapshot.extended);
-    ring.browse_offset = 0;
-    if was_browsing {
-        *sampler = Sampler::new();
+    if ring.browse_offset > 0 && !selected_extended {
+        xray_state.message = Some(
+            "This historical sample predates X-Ray extended capture; extended panels show N/A. Press f to follow live."
+                .to_string(),
+        );
     }
-    if !was_active || was_browsing || needs_extended {
+    if !was_active || !selected_extended {
         *force_capture = true;
     }
 }
@@ -240,14 +246,23 @@ fn print_live_header_status(snap: &Snapshot, ring: &RingBuffer, stale: bool) {
     let label = Style::new().tone(Tone::Muted);
     let value = Style::new().tone(Tone::Accent).bold();
     let (section_name, section_tone) = dashboard::section_title(snap.view);
-    let mode_style = if ring.browse_offset > 0 {
+    let browsing = ring.browse_offset > 0;
+    let time_mode = if browsing { "HISTORY" } else { "LIVE" };
+    let data_mode = if stale { "STALE" } else { "CURRENT" };
+    let time_style = if browsing {
         Style::new().tone(Tone::Warning).bold()
-    } else if stale {
+    } else {
+        Style::new().tone(Tone::Success).bold()
+    };
+    let data_style = if stale {
         Style::new().tone(Tone::Danger).bold()
     } else {
         Style::new().tone(Tone::Success).bold()
     };
-    let mode_short = if ring.browse_offset > 0 {
+    let mode_style = if stale { data_style } else { time_style };
+    let mode_short = if browsing && stale {
+        "HISTORY · STALE"
+    } else if browsing {
         "HISTORY"
     } else if stale {
         "STALE"
@@ -266,6 +281,16 @@ fn print_live_header_status(snap: &Snapshot, ring: &RingBuffer, stale: bool) {
             .styled(" · ", label)
             .styled(mode_short, mode_style)
             .styled(format!(" · PID {}", snap.pid), value)
+    } else if width < 110 {
+        Line::new()
+            .styled("PID: ", label)
+            .styled(snap.pid.to_string(), value)
+            .styled(" · Name: ", label)
+            .styled(process_name, Style::new().tone(Tone::Rosewater))
+            .styled(" · Current section: ", label)
+            .styled(section_name, Style::new().tone(section_tone).bold())
+            .styled(" · Snapshot index: ", label)
+            .styled(format!("{}/{}", ring.len() - ring.browse_offset, ring.len()), value)
     } else {
         Line::new()
             .styled("PID: ", label)
@@ -276,8 +301,10 @@ fn print_live_header_status(snap: &Snapshot, ring: &RingBuffer, stale: bool) {
             .styled(section_name, Style::new().tone(section_tone).bold())
             .styled("   Snapshot index: ", label)
             .styled(format!("{}/{}", ring.len() - ring.browse_offset, ring.len()), value)
-            .styled("   Mode: ", label)
-            .styled(mode_short, mode_style)
+            .styled("   Time: ", label)
+            .styled(time_mode, time_style)
+            .styled("   Data: ", label)
+            .styled(data_mode, data_style)
     };
 
     let tab_labels: &[(&str, &str)] = if compact || width < 70 {
@@ -287,12 +314,12 @@ fn print_live_header_status(snap: &Snapshot, ring: &RingBuffer, stale: bool) {
     };
     let tabs_line = ui::tabs("Sections: ", tab_labels, view_tab_index(snap.view), width);
     let xray_tabs_line = ui::tabs("Advanced: ", &[("x", "X-Ray")], usize::MAX, width);
-    let mode = if ring.browse_offset > 0 {
-        "Mode: browsing history (auto-refresh paused)"
-    } else if stale {
-        "Mode: STALE (last capture failed; showing retained data)"
+    let mode =
+        if browsing { "Time: browsing history (auto-refresh paused)" } else { "Time: live follow" };
+    let data = if stale {
+        "Data: STALE (last capture failed; showing retained data)"
     } else {
-        "Mode: live follow"
+        "Data: current"
     };
     let title = "PROC PRISM - LIVE VIEW (refresh: 1s)";
     let content = if compact {
@@ -301,22 +328,35 @@ fn print_live_header_status(snap: &Snapshot, ring: &RingBuffer, stale: bool) {
             width.saturating_sub(tabs_line.width() + 1),
         );
         vec![
-            metadata.styled("   ", label).styled(mode, mode_style).truncate(width),
+            metadata.styled("   ", label).styled(mode_short, mode_style).truncate(width),
             ui::split(tabs_line, compact_hints, width),
             xray_tabs_line,
         ]
     } else {
-        let hints = live_key_hints(
-            &[
-                ("Up/k", "older"),
-                ("Down/j", "newer"),
-                ("f", "follow live"),
-                ("PgUp/PgDn", "scroll"),
-                ("0", "change PID"),
-                ("q", "quit"),
-            ],
-            width,
-        );
+        let hints = if width < 100 {
+            live_key_hints(
+                &[
+                    ("q", "quit"),
+                    ("0", "PID"),
+                    ("Up/k", "older"),
+                    ("f", "follow"),
+                    ("PgUp/PgDn", "scroll"),
+                ],
+                width,
+            )
+        } else {
+            live_key_hints(
+                &[
+                    ("q", "quit"),
+                    ("0", "change PID"),
+                    ("Up/k", "older"),
+                    ("Down/j", "newer"),
+                    ("f", "follow live"),
+                    ("PgUp/PgDn", "scroll"),
+                ],
+                width,
+            )
+        };
         vec![
             metadata,
             tabs_line,
@@ -326,7 +366,10 @@ fn print_live_header_status(snap: &Snapshot, ring: &RingBuffer, stale: bool) {
                 .styled("Snapshot start: ", label)
                 .styled(snap.captured_at.clone(), Style::new().tone(Tone::Subtext))
                 .styled("   ", label)
-                .styled(mode, mode_style),
+                .styled(mode, time_style)
+                .styled("   ", label)
+                .styled(data, data_style)
+                .truncate(width),
         ]
     };
     for line in ui::panel_with_right(title, snap.view.name(), &content, width) {
@@ -406,8 +449,7 @@ fn render_live_frame(
         body.push('\n');
     }
     body.push_str(&dashboard::render_live(snap, &history, width, capture_error.is_some()));
-    let content = format!("{header}{body}");
-    tui::draw_frame(&content, scroll, page_lines);
+    tui::draw_fixed_frame(&header, &body, scroll, page_lines);
 }
 
 fn render_xray_frame(
@@ -421,7 +463,7 @@ fn render_xray_frame(
     let width = tui::terminal_size().map(|(_, width)| width).unwrap_or(80);
     let history_end = ring.len().saturating_sub(ring.browse_offset);
     let history: Vec<&Snapshot> = ring.buf.iter().take(history_end).collect();
-    let content = xray::render(
+    let (header, body) = xray::render_parts(
         snap,
         &history,
         xray_state,
@@ -430,7 +472,7 @@ fn render_xray_frame(
         ring.len(),
         capture_error,
     );
-    tui::draw_frame(&content, scroll, page_lines);
+    tui::draw_fixed_frame(&header, &body, scroll, page_lines);
 }
 
 fn render_live_error(
@@ -929,6 +971,7 @@ fn prompt_for_pid_stdin() -> Result<Option<String>, String> {
 
 fn redraw_pid_prompt(line: &str, error: Option<&str>) {
     emit!("\x1b[H\x1b[J>> Enter process ID: {}", util::terminal_safe(line));
+    emit!("\n\rEnter open · Esc cancel · numeric PID only");
     if let Some(error) = error {
         emit!("\n\rerror: {}", util::terminal_safe(error));
         emit!("\n\rhint: enter a numeric PID, or press Esc to cancel");
@@ -1253,19 +1296,15 @@ pub fn run_live() -> Result<()> {
                             }
                             xray::CommandAction::Close => {}
                             xray::CommandAction::Xray(view) => {
-                                enter_xray(
-                                    view,
-                                    &mut xray_state,
-                                    &mut ring,
-                                    &mut sampler,
-                                    &mut force_capture,
-                                );
+                                enter_xray(view, &mut xray_state, &mut ring, &mut force_capture);
                             }
                             xray::CommandAction::Classic(new_view) => {
-                                view = new_view;
-                                xray_state.active = false;
-                                reset_view_history(&mut ring, &mut sampler, &mut force_capture);
-                                content_scroll = 0;
+                                show_classic_view(
+                                    &mut view,
+                                    new_view,
+                                    &mut xray_state,
+                                    &mut content_scroll,
+                                );
                             }
                             xray::CommandAction::ToggleBaseline => {
                                 if let Some(snapshot) = ring.get_by_offset(ring.browse_offset) {
@@ -1339,55 +1378,24 @@ pub fn run_live() -> Result<()> {
                         xray_state.message = None;
                     } else {
                         let next = xray_state.view;
-                        enter_xray(
-                            next,
-                            &mut xray_state,
-                            &mut ring,
-                            &mut sampler,
-                            &mut force_capture,
-                        );
-                        xray_state.message = None;
+                        enter_xray(next, &mut xray_state, &mut ring, &mut force_capture);
                     }
                     content_scroll = 0;
                 }
                 KeyCode::Char('6') if xray_state.active => {
-                    enter_xray(
-                        XrayView::Insights,
-                        &mut xray_state,
-                        &mut ring,
-                        &mut sampler,
-                        &mut force_capture,
-                    );
+                    enter_xray(XrayView::Insights, &mut xray_state, &mut ring, &mut force_capture);
                     content_scroll = 0;
                 }
                 KeyCode::Char('7') if xray_state.active => {
-                    enter_xray(
-                        XrayView::System,
-                        &mut xray_state,
-                        &mut ring,
-                        &mut sampler,
-                        &mut force_capture,
-                    );
+                    enter_xray(XrayView::System, &mut xray_state, &mut ring, &mut force_capture);
                     content_scroll = 0;
                 }
                 KeyCode::Char('8') if xray_state.active => {
-                    enter_xray(
-                        XrayView::Files,
-                        &mut xray_state,
-                        &mut ring,
-                        &mut sampler,
-                        &mut force_capture,
-                    );
+                    enter_xray(XrayView::Files, &mut xray_state, &mut ring, &mut force_capture);
                     content_scroll = 0;
                 }
                 KeyCode::Char('9') if xray_state.active => {
-                    enter_xray(
-                        XrayView::Timeline,
-                        &mut xray_state,
-                        &mut ring,
-                        &mut sampler,
-                        &mut force_capture,
-                    );
+                    enter_xray(XrayView::Timeline, &mut xray_state, &mut ring, &mut force_capture);
                     content_scroll = 0;
                 }
                 KeyCode::Tab if xray_state.active => {
@@ -1422,49 +1430,39 @@ pub fn run_live() -> Result<()> {
                     content_scroll = content_scroll.saturating_add(scroll_page);
                 }
                 KeyCode::Char('1') => {
-                    view = View::Memory;
-                    xray_state.active = false;
-                    xray_state.help_open = false;
-                    xray_state.command_open = false;
-                    xray_state.message = None;
-                    reset_view_history(&mut ring, &mut sampler, &mut force_capture);
-                    content_scroll = 0;
+                    show_classic_view(
+                        &mut view,
+                        View::Memory,
+                        &mut xray_state,
+                        &mut content_scroll,
+                    );
                 }
                 KeyCode::Char('2') => {
-                    view = View::Network;
-                    xray_state.active = false;
-                    xray_state.help_open = false;
-                    xray_state.command_open = false;
-                    xray_state.message = None;
-                    reset_view_history(&mut ring, &mut sampler, &mut force_capture);
-                    content_scroll = 0;
+                    show_classic_view(
+                        &mut view,
+                        View::Network,
+                        &mut xray_state,
+                        &mut content_scroll,
+                    );
                 }
                 KeyCode::Char('3') => {
-                    view = View::Threads;
-                    xray_state.active = false;
-                    xray_state.help_open = false;
-                    xray_state.command_open = false;
-                    xray_state.message = None;
-                    reset_view_history(&mut ring, &mut sampler, &mut force_capture);
-                    content_scroll = 0;
+                    show_classic_view(
+                        &mut view,
+                        View::Threads,
+                        &mut xray_state,
+                        &mut content_scroll,
+                    );
                 }
                 KeyCode::Char('4') => {
-                    view = View::Io;
-                    xray_state.active = false;
-                    xray_state.help_open = false;
-                    xray_state.command_open = false;
-                    xray_state.message = None;
-                    reset_view_history(&mut ring, &mut sampler, &mut force_capture);
-                    content_scroll = 0;
+                    show_classic_view(&mut view, View::Io, &mut xray_state, &mut content_scroll);
                 }
                 KeyCode::Char('5') => {
-                    view = View::Overview;
-                    xray_state.active = false;
-                    xray_state.help_open = false;
-                    xray_state.command_open = false;
-                    xray_state.message = None;
-                    reset_view_history(&mut ring, &mut sampler, &mut force_capture);
-                    content_scroll = 0;
+                    show_classic_view(
+                        &mut view,
+                        View::Overview,
+                        &mut xray_state,
+                        &mut content_scroll,
+                    );
                 }
                 KeyCode::Char('k') | KeyCode::Up => {
                     if ring.browse_offset + 1 < ring.len() {
@@ -1610,7 +1608,8 @@ mod tests {
         assert!(header.contains("[5] Overview"));
         assert!(header.contains("Advanced:"));
         assert!(header.contains("[x] X-Ray"));
-        assert!(header.contains("Mode: live follow"));
+        assert!(header.contains("Time: live follow"));
+        assert!(header.contains("Data: current"));
 
         let body = crate::frame::capture(|| print_live_snapshot(snap, &ring));
         let polished = ui::polish_legacy_content(&body, 80);
@@ -1836,7 +1835,7 @@ mod tests {
         let mut xray_state = XrayState::default();
         let mut force_capture = false;
 
-        enter_xray(XrayView::System, &mut xray_state, &mut ring, &mut sampler, &mut force_capture);
+        enter_xray(XrayView::System, &mut xray_state, &mut ring, &mut force_capture);
 
         assert!(xray_state.active);
         assert_eq!(xray_state.view, XrayView::System);
@@ -1845,8 +1844,9 @@ mod tests {
     }
 
     #[test]
-    fn entering_xray_from_history_resets_sampling_baseline() {
+    fn entering_xray_from_history_preserves_sampling_and_time_cursor() {
         let mut ring = RingBuffer::new();
+        ring.push(Snapshot { extended: true, ..Snapshot::default() });
         ring.push(Snapshot { extended: true, ..Snapshot::default() });
         ring.browse_offset = 1;
         let mut sampler = Sampler::new();
@@ -1855,11 +1855,31 @@ mod tests {
         xray_state.enter(XrayView::Insights);
         let mut force_capture = false;
 
-        enter_xray(XrayView::Files, &mut xray_state, &mut ring, &mut sampler, &mut force_capture);
+        enter_xray(XrayView::Files, &mut xray_state, &mut ring, &mut force_capture);
 
-        assert_eq!(ring.browse_offset, 0);
+        assert_eq!(ring.browse_offset, 1);
+        assert!(!force_capture);
+        assert!(sampler.has_samples());
+        assert!(xray_state.message.is_none());
+    }
+
+    #[test]
+    fn entering_xray_on_standard_history_keeps_cursor_and_marks_extended_data_unavailable() {
+        let mut ring = RingBuffer::new();
+        ring.push(Snapshot { extended: false, ..Snapshot::default() });
+        ring.push(Snapshot { extended: false, ..Snapshot::default() });
+        ring.browse_offset = 1;
+        let mut sampler = Sampler::new();
+        sampler.begin_process(123, 1);
+        let mut xray_state = XrayState::default();
+        let mut force_capture = false;
+
+        enter_xray(XrayView::System, &mut xray_state, &mut ring, &mut force_capture);
+
+        assert_eq!(ring.browse_offset, 1);
         assert!(force_capture);
-        assert!(!sampler.has_samples());
+        assert!(sampler.has_samples());
+        assert!(xray_state.message.as_deref().unwrap_or("").contains("predates X-Ray"));
     }
 
     #[test]
@@ -1879,19 +1899,23 @@ mod tests {
     }
 
     #[test]
-    fn view_change_resets_sampler_after_history_pause() {
+    fn classic_view_change_preserves_history_and_time_cursor() {
         let mut ring = RingBuffer::new();
         ring.push(snapshot(100, 1_000));
+        ring.push(snapshot(200, 2_000));
         ring.browse_offset = 1;
-        let mut sampler = Sampler::new();
-        sampler.begin_process(123, 1);
-        let mut force_capture = false;
+        let mut view = View::Overview;
+        let mut xray_state = XrayState::default();
+        xray_state.enter(XrayView::System);
+        let mut content_scroll = 4;
 
-        reset_view_history(&mut ring, &mut sampler, &mut force_capture);
-        assert_eq!(ring.browse_offset, 0);
-        assert!(ring.is_empty());
-        assert!(force_capture);
-        assert!(!sampler.has_samples());
+        show_classic_view(&mut view, View::Memory, &mut xray_state, &mut content_scroll);
+
+        assert_eq!(view, View::Memory);
+        assert_eq!(ring.len(), 2);
+        assert_eq!(ring.browse_offset, 1);
+        assert!(!xray_state.active);
+        assert_eq!(content_scroll, 0);
     }
 
     #[test]

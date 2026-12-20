@@ -127,6 +127,7 @@ pub(crate) fn parse_command(input: &str) -> CommandAction {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn render(
     snapshot: &Snapshot,
     history: &[&Snapshot],
@@ -136,8 +137,23 @@ pub(crate) fn render(
     snapshot_total: usize,
     capture_error: Option<&str>,
 ) -> String {
+    let (header, body) =
+        render_parts(snapshot, history, state, width, browse_offset, snapshot_total, capture_error);
+    format!("{header}\n{body}")
+}
+
+pub(crate) fn render_parts(
+    snapshot: &Snapshot,
+    history: &[&Snapshot],
+    state: &XrayState,
+    width: usize,
+    browse_offset: usize,
+    snapshot_total: usize,
+    capture_error: Option<&str>,
+) -> (String, String) {
     let width = width.max(1);
-    let mut lines = header(snapshot, state, width, browse_offset, snapshot_total, capture_error);
+    let header_lines = header(snapshot, state, width, browse_offset, snapshot_total, capture_error);
+    let mut lines = Vec::new();
     if let Some(error) = capture_error {
         lines.extend(ui::notice("Capture error", &util::terminal_safe(error), width, Tone::Danger));
     }
@@ -188,7 +204,7 @@ pub(crate) fn render(
             .styled("   Captured: ", Style::new().tone(Tone::Muted))
             .styled(util::terminal_safe(&snapshot.captured_at), Style::new().tone(Tone::Subtext)),
     );
-    finish(lines, width)
+    (finish(header_lines, width), finish(lines, width))
 }
 
 fn header(
@@ -199,9 +215,17 @@ fn header(
     snapshot_total: usize,
     capture_error: Option<&str>,
 ) -> Vec<Line> {
-    let (mode, mode_tone) = if browse_offset > 0 {
+    let browsing = browse_offset > 0;
+    let stale = capture_error.is_some();
+    let (time_mode, time_tone) =
+        if browsing { ("HISTORY", Tone::Warning) } else { ("LIVE", Tone::Success) };
+    let (data_mode, data_tone) =
+        if stale { ("STALE", Tone::Danger) } else { ("CURRENT", Tone::Success) };
+    let (mode, mode_tone) = if browsing && stale {
+        ("HISTORY · STALE", Tone::Danger)
+    } else if browsing {
         ("HISTORY", Tone::Warning)
-    } else if capture_error.is_some() {
+    } else if stale {
         ("STALE", Tone::Danger)
     } else {
         ("LIVE", Tone::Success)
@@ -218,6 +242,19 @@ fn header(
             .styled(snapshot.pid.to_string(), Style::new().tone(Tone::Accent).bold())
             .styled(" · ", Style::new().tone(Tone::Muted))
             .styled(mode, Style::new().tone(mode_tone).bold())
+    } else if width < 110 {
+        Line::new()
+            .styled("PID: ", Style::new().tone(Tone::Muted))
+            .styled(snapshot.pid.to_string(), Style::new().tone(Tone::Accent).bold())
+            .styled(" · Name: ", Style::new().tone(Tone::Muted))
+            .styled(process, Style::new().tone(Tone::Rosewater))
+            .styled(" · Section: ", Style::new().tone(Tone::Muted))
+            .styled(state.view.name(), Style::new().tone(Tone::Emphasis).bold())
+            .styled(" · Snapshot: ", Style::new().tone(Tone::Muted))
+            .styled(
+                format!("{}/{}", snapshot_total.saturating_sub(browse_offset), snapshot_total),
+                Style::new().tone(Tone::Accent).bold(),
+            )
     } else {
         Line::new()
             .styled("PID: ", Style::new().tone(Tone::Muted))
@@ -231,6 +268,10 @@ fn header(
                 format!("{}/{}", snapshot_total.saturating_sub(browse_offset), snapshot_total),
                 Style::new().tone(Tone::Accent).bold(),
             )
+            .styled("   Time: ", Style::new().tone(Tone::Muted))
+            .styled(time_mode, Style::new().tone(time_tone).bold())
+            .styled("   Data: ", Style::new().tone(Tone::Muted))
+            .styled(data_mode, Style::new().tone(data_tone).bold())
     };
     let tabs = xray_tabs(state.view, width);
     let hints = if width < 60 {
@@ -255,12 +296,27 @@ fn header(
         Style::new().tone(if state.baseline.is_some() { Tone::Accent } else { Tone::Muted }),
     );
     let hint_line = if width < 60 { hints } else { ui::split(hints, baseline, width) };
-    vec![
+    let mut header = vec![
         ui::top_bar_with_status("PROC PRISM - X-RAY (refresh: 1s)", mode, mode_tone, width),
         metadata.truncate(width),
-        tabs,
-        hint_line,
-    ]
+    ];
+    if browsing {
+        header.push(
+            Line::new()
+                .styled(
+                    format!(
+                        "Viewing historical snapshot {}/{} · press f to follow live",
+                        snapshot_total.saturating_sub(browse_offset),
+                        snapshot_total
+                    ),
+                    Style::new().tone(Tone::Warning).bold(),
+                )
+                .truncate(width),
+        );
+    }
+    header.push(tabs);
+    header.push(hint_line);
+    header
 }
 
 fn xray_tabs(view: XrayView, width: usize) -> Line {
@@ -324,12 +380,13 @@ fn insights_view(
     let health = insights::health(&findings);
     let mut lines = health_panel(&health, findings.len(), width);
     lines.push(Line::new());
+    lines.push(ui::section_heading("Findings", width, Tone::Accent));
+    lines.extend(finding_panels(&findings, width));
+    lines.push(Line::new());
+    lines.push(ui::section_heading("Current sample", width, Tone::Accent));
     lines.extend(summary_cards(snapshot, width));
     lines.push(Line::new());
     lines.extend(process_memory_panel(snapshot, width));
-    lines.push(Line::new());
-    lines.push(ui::section_heading("Findings", width, Tone::Accent));
-    lines.extend(finding_panels(&findings, width));
     lines
 }
 
@@ -2073,5 +2130,32 @@ mod tests {
         let narrow = wrap("界界", 1);
         assert!(narrow.iter().all(|line| util::display_width(line) <= 1));
         assert_eq!(narrow, vec!["?", "?"]);
+    }
+    #[test]
+    fn history_header_separates_time_and_data_status() {
+        let snapshot = snapshot(XrayView::Insights);
+        let state = XrayState::default();
+        let (header, body) =
+            render_parts(&snapshot, &[&snapshot], &state, 140, 1, 3, Some("procfs read failed"));
+        let header = ui::strip_ansi(&header);
+        let body = ui::strip_ansi(&body);
+        assert!(header.contains("HISTORY"));
+        assert!(header.contains("STALE"));
+        assert!(header.contains("Time: HISTORY"));
+        assert!(header.contains("Data: STALE"));
+        assert!(header.contains("Viewing historical snapshot 2/3"));
+        assert!(!body.contains("PROC PRISM - X-RAY"));
+    }
+
+    #[test]
+    fn insights_prioritize_findings_before_dense_memory_details() {
+        let snapshot = snapshot(XrayView::Insights);
+        let state = XrayState::default();
+        let rendered = ui::strip_ansi(&render(&snapshot, &[&snapshot], &state, 120, 0, 1, None));
+        let findings = rendered.find("Findings").expect("findings heading");
+        let current_sample = rendered.find("Current sample").expect("sample heading");
+        let memory = rendered.find("Process memory").expect("memory heading");
+        assert!(findings < current_sample);
+        assert!(current_sample < memory);
     }
 }

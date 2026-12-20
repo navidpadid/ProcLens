@@ -357,22 +357,50 @@ pub(crate) fn key_hints(items: &[(&str, &str)], width: usize) -> Line {
 }
 
 pub(crate) fn tabs(prefix: &str, labels: &[(&str, &str)], active: usize, width: usize) -> Line {
-    let mut line = Line::new().styled(prefix, Style::new().tone(Tone::Muted));
+    let width = width.max(1);
+    let muted = Style::new().tone(Tone::Muted);
+    let active_style = Style::new().tone(Tone::Base).background(Tone::Accent).bold();
+    let mut line = Line::new().styled(prefix, muted);
     for (index, (key, label)) in labels.iter().enumerate() {
         if index > 0 {
             line = line.text(" ");
         }
         let text = format!("[{key}] {label}");
         line = if index == active {
-            line.styled(
-                format!(">{text}<"),
-                Style::new().tone(Tone::Base).background(Tone::Accent).bold(),
-            )
+            line.styled(format!(">{text}<"), active_style)
         } else {
-            line.styled(text, Style::new().tone(Tone::Muted))
+            line.styled(text, muted)
         };
     }
-    line.truncate(width.max(1))
+    if line.width() <= width {
+        return line;
+    }
+
+    let mut compact = Line::new().styled(prefix, muted);
+    for (index, (key, _)) in labels.iter().enumerate() {
+        if index > 0 {
+            compact = compact.text(" ");
+        }
+        compact = if index == active {
+            compact.styled(format!(">[{key}]<"), active_style)
+        } else {
+            compact.styled(format!("[{key}]"), muted)
+        };
+    }
+    if compact.width() <= width {
+        return compact;
+    }
+
+    let mut active_line = Line::new().styled(prefix, muted);
+    if let Some((key, label)) = labels.get(active) {
+        let full = format!(">[{key}] {label}<");
+        if active_line.width() + util::display_width(&full) <= width {
+            active_line = active_line.styled(full, active_style);
+        } else {
+            active_line = active_line.styled(format!(">[{key}]<"), active_style);
+        }
+    }
+    active_line.truncate(width)
 }
 
 pub(crate) fn selected_row(text: impl Into<String>, width: usize) -> Line {
@@ -812,5 +840,15 @@ mod tests {
         }
         assert_eq!(wrap_text("abcdef", 3), ["abc", "def"]);
         assert_eq!(wrap_text("界界", 1), ["?", "?"]);
+    }
+    #[test]
+    fn tabs_keep_active_navigation_visible_at_narrow_widths() {
+        let labels = [("1", "Memory"), ("2", "Network"), ("3", "Threads")];
+        let compact = strip_ansi(&tabs("Sections: ", &labels, 2, 32).render());
+        assert!(compact.contains(">[3]<"));
+        let active_only = strip_ansi(&tabs("Sections: ", &labels, 2, 16).render());
+        assert!(active_only.contains(">[3]<"));
+        assert!(!active_only.contains("[1]"));
+        assert!(util::display_width(&active_only) <= 16);
     }
 }

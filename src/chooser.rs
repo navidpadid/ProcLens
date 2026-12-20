@@ -85,16 +85,30 @@ fn render_chooser(state: &ChooserState, width: usize, height: usize) -> (String,
         header.push(ui::top_bar("PROC PRISM - CHOOSE TARGET", width).render());
         header.push(subtitle.render());
     }
-    let hints = ui::key_hints(
-        &[
-            ("Up/Down", "move"),
-            ("Enter", "select"),
-            ("p", "list"),
-            ("i", "PID"),
-            ("q/Esc", "cancel"),
-        ],
-        width,
-    );
+    let hints = if width < 70 {
+        ui::key_hints(
+            &[
+                ("q/Esc", "cancel"),
+                ("Enter", "select"),
+                ("↑/↓", "move"),
+                ("p", "list"),
+                ("i", "PID"),
+            ],
+            width,
+        )
+    } else {
+        ui::key_hints(
+            &[
+                ("q/Esc", "cancel"),
+                ("Enter", "select"),
+                ("Up/Down", "move"),
+                ("Home/End", "first/last"),
+                ("p", "list"),
+                ("i", "PID"),
+            ],
+            width,
+        )
+    };
     header.push(hints.render());
     let body = OPTIONS
         .iter()
@@ -184,8 +198,12 @@ fn handle_key(state: &mut ChooserState, key: KeyEvent) -> ChooserAction {
             state.selected = 0;
             ChooserAction::Redraw
         }
-        KeyCode::End => {
+        KeyCode::End | KeyCode::PageDown => {
             state.selected = OPTIONS.len() - 1;
+            ChooserAction::Redraw
+        }
+        KeyCode::PageUp => {
+            state.selected = 0;
             ChooserAction::Redraw
         }
         KeyCode::Char('1' | 'p' | 'l') => ChooserAction::Exit(ChooserOutcome::ProcessList),
@@ -404,5 +422,14 @@ mod tests {
             handle_key(&mut state, key(KeyCode::Esc)),
             ChooserAction::Exit(ChooserOutcome::Cancelled)
         );
+    }
+    #[test]
+    fn paging_keys_jump_between_first_and_last_options() {
+        let mut state = ChooserState::new();
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        assert_eq!(handle_key(&mut state, key(KeyCode::PageDown)), ChooserAction::Redraw);
+        assert_eq!(state.selected, OPTIONS.len() - 1);
+        assert_eq!(handle_key(&mut state, key(KeyCode::PageUp)), ChooserAction::Redraw);
+        assert_eq!(state.selected, 0);
     }
 }

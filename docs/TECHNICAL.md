@@ -246,9 +246,11 @@ update
 (`CSI ?2026`), replaces line contents with `EL`/`ED` instead of clearing the
 whole screen, and is written in one operation. Frames larger than the terminal
 are clipped to a stable viewport with a `PgUp`/`PgDn` scrollable status line,
-so tall views never scroll the terminal during refresh. The picker uses the
-same terminal session and frame writer, with a fixed header/filter/help area
-and an independently scrollable process body. Live key dispatch uses complete
+so tall views never scroll the terminal during refresh. Classic and X-Ray
+rendering split a fixed navigation/status header from the scrollable body, so
+section tabs and time/data-quality indicators remain visible while scrolling.
+The picker uses the same terminal session and frame writer, with a fixed
+header/filter/help area and an independently scrollable process body. Live key dispatch uses complete
 key events: release events and Alt/Ctrl-modified shortcuts are ignored, except
 Ctrl+C cancellation, so released or modified shortcuts cannot trigger ordinary
 commands. Non-TTY capture remains plain, one-shot output.
@@ -271,7 +273,11 @@ PID changes reset process rates without invalidating system rates.
 
 Classic live sections remain on `1`-`5`. `x` toggles a separate Advanced X-Ray
 mode; `6`-`9` switch screens only while that mode is active, and `x` returns to
-the previous classic view.
+the previous classic view. The retained ring and `browse_offset` survive mode
+and section changes. If a selected historical sample was captured in standard
+mode, X-Ray keeps it selected and labels extended panels unavailable instead of
+fabricating data or silently jumping to live. Wide headers show time state
+(`LIVE`/`HISTORY`) separately from data freshness (`CURRENT`/`STALE`).
 
 The four X-Ray views are intentionally separate from the one-shot `View` enum:
 

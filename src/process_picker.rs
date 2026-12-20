@@ -500,13 +500,20 @@ fn render_picker(
     scan_error: Option<&str>,
 ) -> (String, String) {
     let width = width.max(1);
-    let mut header = vec![ui::top_bar_with_status(
-        "PROC PRISM - SELECT PROCESS",
-        "● AUTO 5s",
-        Tone::Success,
-        width,
-    )
-    .render()];
+    let (status, status_tone) = if scan_error.is_some() {
+        if state.rows().is_empty() {
+            ("● SCAN FAILED", Tone::Danger)
+        } else {
+            ("● STALE", Tone::Warning)
+        }
+    } else if state.skipped_processes() > 0 {
+        ("● PARTIAL", Tone::Warning)
+    } else {
+        ("● AUTO 5s", Tone::Success)
+    };
+    let mut header =
+        vec![ui::top_bar_with_status("PROC PRISM - SELECT PROCESS", status, status_tone, width)
+            .render()];
 
     let filter = util::terminal_safe(state.filter());
     let filter = if editing_filter { format!("{filter}_") } else { filter };
@@ -545,7 +552,13 @@ fn render_picker(
         ));
     }
     panel_content.push(column_line);
-    let refresh = if editing_filter { "filter editing" } else { "5s refresh" };
+    let refresh = if editing_filter {
+        "filter editing"
+    } else if scan_error.is_some() {
+        "retry in 5s"
+    } else {
+        "5s refresh"
+    };
     let panel_right =
         format!("{} of {} processes  •  {refresh}", state.filtered().len(), state.rows().len());
     let filter_panel =
@@ -564,42 +577,55 @@ fn render_picker(
                 .truncate(width)
         }
     } else if width < 36 {
-        ui::key_hints(&[("m", "PID"), ("Enter", "sel"), ("q", "quit")], width)
+        ui::key_hints(&[("Enter", "sel"), ("m", "PID"), ("q", "quit"), ("↑/↓", "move")], width)
+    } else if width < 70 {
+        ui::key_hints(
+            &[
+                ("Enter", "select"),
+                ("m", "PID"),
+                ("q", "quit"),
+                ("↑/↓", "move"),
+                ("/", "filter"),
+                ("r", "retry"),
+            ],
+            width,
+        )
     } else {
         ui::key_hints(
             &[
+                ("q/Esc", "cancel"),
+                ("Enter", "select"),
+                ("m", "PID"),
                 ("Up/Down", "move"),
                 ("/", "filter"),
                 ("s", "sort"),
                 ("r", "refresh"),
-                ("m", "PID"),
-                ("Enter", "select"),
-                ("q/Esc", "cancel"),
             ],
             width,
         )
     };
     header.push(help.render());
     if let Some(error) = scan_error {
-        header.push(
-            Line::new()
-                .styled(
-                    format!("error: {}", util::terminal_safe(error)),
-                    Style::new().tone(Tone::Danger).bold(),
-                )
-                .truncate(width)
-                .render(),
-        );
+        let message = if state.rows().is_empty() {
+            format!("error: {}", util::terminal_safe(error))
+        } else {
+            format!(
+                "error: {} · showing {} retained process rows; press r to retry",
+                util::terminal_safe(error),
+                state.rows().len()
+            )
+        };
+        for line in ui::wrap_text(&message, width) {
+            header.push(Line::new().styled(line, Style::new().tone(Tone::Danger).bold()).render());
+        }
     } else if state.skipped_processes() > 0 {
-        header.push(
-            Line::new()
-                .styled(
-                    format!("{} process entries could not be read", state.skipped_processes()),
-                    Style::new().tone(Tone::Warning),
-                )
-                .truncate(width)
-                .render(),
+        let message = format!(
+            "{} process entries could not be read · visible data may be incomplete",
+            state.skipped_processes()
         );
+        for line in ui::wrap_text(&message, width) {
+            header.push(Line::new().styled(line, Style::new().tone(Tone::Warning)).render());
+        }
     }
 
     let mut body = Vec::new();
@@ -1425,5 +1451,30 @@ mod tests {
         let (_, body) = render_picker(&state, false, 80, None);
         assert!(body.contains("No matching processes"));
         assert!(body.contains("manual PID"));
+    }
+    #[test]
+    fn scan_failure_status_distinguishes_stale_rows_from_failed_scan() {
+        let mut state = PickerState::new();
+        state.rows = vec![PickerRow {
+            summary: ProcessSummary {
+                pid: 42,
+                uid: Some(1000),
+                start_time_ticks: 7,
+                name: "demo".to_string(),
+                cmdline: "/bin/demo".to_string(),
+                rss_kb: Some(10),
+                thread_count: 1,
+                cpu_ticks: 0,
+            },
+            cpu_permyriad: Some(1),
+            cpu_lifetime_average: false,
+        }];
+        state.filtered = vec![0];
+        let (retained, _) = render_picker(&state, false, 80, Some("temporary read failure"));
+        assert!(retained.contains("STALE"));
+        assert!(retained.contains("showing 1 retained process rows"));
+        let (empty, _) = render_picker(&PickerState::new(), false, 80, Some("scan failed"));
+        assert!(empty.contains("SCAN FAILED"));
+        assert!(empty.contains("scan failed"));
     }
 }

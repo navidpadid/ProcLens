@@ -7,7 +7,7 @@ make test
 ```
 
 Tests pure helpers and procfs parsing with fake `/proc` fixtures via `PROCPRISM_PROC_DIR`.
-Current suite inventory: 199 unit + 22 integration + 19 PTY + 6 release-pipeline
+Current suite inventory: 206 unit + 22 integration + 19 PTY + 6 release-pipeline
 tests, plus 14 Docker E2E assertions. PTY lifecycle tests and the real-`/proc`
 executable-layout test are gated to Linux; fake-procfs unit and integration tests
 remain platform-safe.
@@ -138,13 +138,16 @@ behavior, and `status: unavailable` handling. The one test that inspects a live
   choices, display-cell-safe narrow rendering, small-height selection scrolling,
   and process-list/manual-PID/quit outcomes
 - `live.rs` — hotspot ordering, common-scale bars, full-history scale selection,
-  event-kind/modifier-aware key classification, and escaped capture errors
+  event-kind/modifier-aware key classification, escaped capture errors,
+  history/time-cursor preservation across classic and X-Ray navigation, and
+  split time/freshness status
 - `dashboard.rs` — bounded responsive rendering for every live view, overview
   CPU/network/process context, explicit unavailable I/O states, semantic thread
-  tables, and partial network inventory reporting
+  tables, shared network/I/O trend scales, and partial network inventory reporting
 - `ui.rs` — display-cell-aware span truncation, responsive panel borders,
   ANSI/OSC stripping and measurement, metric cards, gauges, badges, notices,
-  legacy section polishing, and filled title/selection bars
+  active-tab preservation at narrow widths, legacy section polishing, and filled
+  title/selection bars
 - `tests/integration.rs` — end-to-end output anchors via `assert_cmd`, including
   unavailable/unstable inventory, unknown-socket accounting, status-access
   errors, `KPRIO`/`NICE`, relative memory sizes, and rate reasons
