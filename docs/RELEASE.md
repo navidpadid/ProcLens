@@ -1,216 +1,285 @@
 # Release Process
 
-This document describes how to create new releases of the ProcPrism project.
+This document describes how ProcPrism releases are versioned, built, verified,
+installed, upgraded, and rolled back. The workflow is the canonical release
+path because it creates the SBOM and signed build-provenance attestations.
 
 ## Overview
 
-The project uses an automated release workflow that supports semantic versioning with three types of version bumps:
+Releases follow Semantic Versioning:
 
-- **Major** (x.0.0): Breaking changes or major new features
-- **Minor** (1.x.0): New features, backward compatible
-- **Patch** (1.3.x): Bug fixes and minor improvements
+- **Major** (`X.0.0`): incompatible CLI, JSON, scope, or output changes
+- **Minor** (`0.X.0` before 1.0, then `X.Y.0`): backward-compatible features
+- **Patch** (`X.Y.Z`): backward-compatible fixes
 
-## Release Methods
+Merge a pull request to `main` with exactly one of these labels:
 
-### Method 1: Pull Request Labels (Recommended)
+- `release:major`
+- `release:minor`
+- `release:patch`
+- `not-a-release` to skip release creation, even if a release label is present
 
-When merging a pull request to `main`, add one of these labels to trigger an automatic release:
+Multiple release labels fail the workflow. Manual dispatch from `main` is also
+supported through **Actions → Release → Run workflow**.
 
-- `release:major` - Bumps major version (e.g., 1.3.0 → 2.0.0)
-- `release:minor` - Bumps minor version (e.g., 1.3.0 → 1.4.0)
-- `release:patch` - Bumps patch version (e.g., 1.3.0 → 1.3.1)
+## Source Version Requirement
 
-Use **only one** of the release labels above per PR. If more than one is present, the workflow will fail.
+Release automation refuses a mismatch between the tag being created and the
+Cargo package version in the source commit. Update `Cargo.toml` (and
+`Cargo.lock`) in the release PR to the version that the selected bump will
+produce.
 
-To explicitly skip releasing on a merged PR, add:
-- `not-a-release` - Prevents release creation, even if a release label is present
+The historical `v3.0.1` tag belongs to the legacy ProcLens kernel module.
+`.github/scripts/release/get-current-version.sh` ignores tags whose `Cargo.toml`
+does not describe the `procprism` package. Before the first ProcPrism tag, the
+current version is therefore treated as `0.0.0`.
 
-The workflow will automatically:
-1. Resolve one source commit and queue the run behind any in-progress release
-2. Verify formatting, clippy with warnings denied, all-target tests on stable and Rust 1.75, shell syntax, and Docker E2E
-3. Determine the new version number
-4. Generate release notes from PR metadata (or manual dispatch context)
-5. Build binaries for `amd64` and `arm64` from the verified source commit
-6. Bundle artifacts and checksum into a release archive, then smoke-test its contents, checksum, native binary version, and installer validation
-7. Create and push a previously unused git tag
-8. Create a new GitHub release with release notes and packaged binaries
+The initial ProcPrism source version is `0.1.0`, so the first release from that
+source line must use `release:minor`, producing `v0.1.0`. A `release:patch`
+from the same source would calculate `0.0.1` and fail the Cargo version check.
 
-Release runs use a repository-wide concurrency group and never cancel an
-in-progress release. Every job checks out the same source SHA. Existing local
-or remote tags and existing GitHub releases fail the workflow instead of being
-treated as success, and release assets are never overwritten.
+## What the Workflow Does
 
-### Method 2: Manual Workflow Dispatch
+1. Resolve one source SHA, verify it is reachable from `origin/main`, and
+   serialize the release with the repository-wide release concurrency group.
+   Existing tags/releases fail rather than being overwritten.
+2. Validate release labels, the current ProcPrism tag, the new version, and the
+   source Cargo version. Generate release notes from PR metadata.
+3. Run formatting, clippy with warnings denied, stable and Rust 1.75 tests,
+   JSON Schema validation, crate package checks, shell syntax checks, and
+   Docker E2E.
+4. Run the reusable packaging workflow:
+   - Build the crates.io package, install it into a temporary root, and verify
+     that only the `procprism` executable is installed.
+   - Generate and validate Bash, Zsh, Fish, Elvish, PowerShell, and man-page
+     assets.
+   - Build native Debian and RPM packages for amd64 and arm64 and install them
+     in clean Debian 12 and Fedora 40 containers.
+   - Build and check the Nix flake.
+   - Build/install the rendered Homebrew formula and Arch `PKGBUILD` in clean
+     environments.
+5. Build glibc binaries on Ubuntu 22.04 for amd64 and arm64, plus a static
+   x86_64 musl binary. Smoke-test musl in Alpine.
+6. Generate a CycloneDX SBOM and record the release tag and source SHA in its
+   metadata.
+7. Build the release archive with all three binaries, completions, man page,
+   schema, contract, SBOM, installer, uninstaller, and checksums. Verify its
+   entries, inner/outer checksums, native binary version, SBOM structure, and
+   installer argument handling.
+8. Create a source archive from the same source SHA and render the Homebrew
+   formula and Arch `PKGBUILD`/`.SRCINFO` with that exact source checksum.
+9. Create GitHub artifact attestations for archive provenance, the SBOM, the
+   source archive, and the Debian/RPM packages. Verify the attestations and
+   checksums before publishing.
+10. Create the previously unused annotated tag and a GitHub release containing
+    the binary archive, checksums, attestations, SBOM, source archive, Debian
+    and RPM packages, Homebrew formula, and AUR recipes.
 
-You can manually trigger a release from the GitHub Actions tab:
+Release jobs use the same source SHA. Build-time normalization removes one
+leading `v`, so tag `vX.Y.Z` produces binary version `X.Y.Z`.
 
-1. Go to **Actions** → **Release** workflow
-2. Click **Run workflow**
-3. Select `main` (manual releases from any other branch are rejected)
-4. Choose the version bump type (major/minor/patch)
-5. Click **Run workflow**
+## Release Artifacts
 
-## What Happens During a Release
+For release `vX.Y.Z`, expect:
 
-1. **Source Resolution and Verification**: The workflow resolves one source SHA, checks out that exact SHA in every job, and runs formatting, clippy, all-target tests on stable and Rust 1.75, shell syntax checks, and Docker E2E before building release binaries
-2. **Version Calculation**: The workflow reads the latest git tag and calculates the new version based on the bump type
-3. **Release Notes Generation**:
-	- For PR releases, notes include a `Changelog` section with PR title/body
-	- Notes include version/type metadata
-	- Notes include a `Binary package includes` section summarizing packaged contents and quick-start commands
-4. **Binary Builds**: Builds `procprism` binary for both `amd64` and `arm64` from the verified source SHA
-5. **Packaging**: Produces a bundled archive named `procprism-vX.Y.Z-linux.tar.gz` containing `amd64/procprism`, `arm64/procprism`, `install.sh`, `uninstall.sh`, `README-QUICKSTART.md`, and `LICENSE`, plus a `.sha256` checksum file. The package script verifies required archive entries, checksum, native binary `--version`, and installer argument handling before publication. `make install` and the bundled installer write a temporary file on the destination filesystem and atomically rename it, so updates do not overwrite a running executable in place.
-6. **Release Guard**: An existing GitHub release fails the workflow. Assets are never overwritten.
-7. **Git Tag Creation**: Creates and pushes an annotated git tag (e.g., `v1.4.0`) only when that tag does not exist locally or on `origin`
-8. **GitHub Release**: Creates a new release on GitHub using the generated release notes and uploads the archive + checksum
+| Artifact | Purpose |
+|----------|---------|
+| `procprism-vX.Y.Z-linux.tar.gz` | Binary archive for amd64, arm64, and static x86_64 musl |
+| `procprism-vX.Y.Z-linux.tar.gz.sha256` | Outer archive checksum |
+| `procprism-vX.Y.Z-source.tar.gz` | Source archive used by package recipes |
+| `procprism-vX.Y.Z-linux.sbom.cdx.json` | CycloneDX SBOM with release/source metadata |
+| `*.deb`, `*.rpm` | Native amd64 and arm64 packages |
+| `procprism.rb` | Rendered Homebrew formula |
+| `PKGBUILD`, `procprism.SRCINFO` | Rendered Arch recipe and metadata |
+| `*.sigstore.json` | GitHub attestation bundles for provenance, SBOM, source, and packages |
 
-Build-time version normalization removes one leading `v` from
-`PROCPRISM_VERSION`, so release tags remain `vX.Y.Z` while binaries report the
-semantic version `X.Y.Z`.
+The binary archive also contains an inner `SHA256SUMS` manifest.
 
-> Note: The workflow does **not** update `README.md` and does **not** create a version commit.
+## Verify and Install
 
-## Version Numbering
+Download artifacts from the
+[GitHub Releases page](https://github.com/navidpadid/ProcLens/releases). Do not
+use historical ProcLens kernel-module assets as ProcPrism packages.
 
-The project follows [Semantic Versioning 2.0.0](https://semver.org/):
-
-```
-MAJOR.MINOR.PATCH
-
-1.4.2
-│ │ └─ Patch: Bug fixes, typos, documentation updates
-│ └─── Minor: New features, backward compatible changes
-└───── Major: Breaking changes, major rewrites
-```
-
-### Guidelines
-
-**Use MAJOR version when:**
-- Removing or renaming output sections/fields
-- Incompatible changes to output format
-- Major CLI behavior changes
-
-**Use MINOR version when:**
-- Adding new information fields to the output
-- Adding new helper functions (backward compatible)
-- Adding new documentation or test infrastructure
-
-**Use PATCH version when:**
-- Fixing bugs in existing functionality
-- Updating documentation
-- Code formatting or refactoring
-- Dependency updates
-
-## Current Version
-
-The current version can be found by:
+### Binary Archive
 
 ```bash
-# Check the latest git tag
-git describe --tags --abbrev=0
+tar -xzf procprism-vX.Y.Z-linux.tar.gz
+sha256sum -c procprism-vX.Y.Z-linux.tar.gz.sha256
+
+gh attestation verify procprism-vX.Y.Z-linux.tar.gz \
+  --repo navidpadid/ProcLens \
+  --bundle procprism-vX.Y.Z-linux.tar.gz.provenance.sigstore.json
+
+gh attestation verify procprism-vX.Y.Z-linux.tar.gz \
+  --repo navidpadid/ProcLens \
+  --bundle procprism-vX.Y.Z-linux.tar.gz.sbom.sigstore.json \
+  --predicate-type https://cyclonedx.org/bom
+
+cd procprism-vX.Y.Z-linux
+sha256sum -c SHA256SUMS
+sudo ./install.sh
+procprism --version
 ```
 
-## Example Workflows
+Use `./install.sh --arch amd64|arm64|amd64-musl` to override detection or
+`--prefix DIR` for a non-default install root. `uninstall.sh` accepts the same
+`--prefix` option. The installer detects Alpine x86_64 and selects the static
+binary. ARM64 musl currently requires a source build.
 
-### Example 1: Bug Fix Release
+### Debian and RPM
 
 ```bash
-# Create a PR with bug fixes
-git checkout -b fix/heap-calculation
-# ... make changes ...
-git commit -m "fix: correct heap calculation for edge cases"
-git push origin fix/heap-calculation
+# Debian/Ubuntu, choosing the package for the host architecture
+sudo apt install ./procprism_X.Y.Z-1_amd64.deb
 
-# Create PR and add label: release:patch
-# When merged, automatically releases v1.3.1
+# Fedora/RHEL-compatible systems
+sudo dnf install ./procprism-X.Y.Z-1.x86_64.rpm
 ```
 
-### Example 2: New Feature Release
+The release also contains arm64 packages with the corresponding package
+architecture suffix. Verify a downloaded package against the source/package
+attestation bundle:
 
 ```bash
-# Create a PR with new feature
-git checkout -b feature/add-thread-info
-# ... implement feature ...
-git commit -m "feat: add thread count to process info"
-git push origin feature/add-thread-info
-
-# Create PR and add label: release:minor
-# When merged, automatically releases v1.4.0
+gh attestation verify ./procprism_X.Y.Z-1_amd64.deb \
+  --repo navidpadid/ProcLens \
+  --bundle procprism-vX.Y.Z-linux.tar.gz.packages.sigstore.json
 ```
 
-### Example 3: Breaking Change Release
+### Homebrew
+
+Download `procprism.rb` from the release, then:
 
 ```bash
-# Create a PR with breaking changes
-git checkout -b refactor/new-output-format
-# ... make breaking changes ...
-git commit -m "refactor!: change output format to JSON"
-git push origin refactor/new-output-format
-
-# Create PR and add label: release:major
-# When merged, automatically releases v2.0.0
+brew install --build-from-source ./procprism.rb
+brew test procprism
 ```
+
+The formula downloads the checksummed source archive attached to that release.
+A dedicated tap can reuse the same rendered formula without changing its
+contents.
+
+### Arch Linux / AUR
+
+Download `PKGBUILD` and rename `procprism.SRCINFO` to `.SRCINFO` in an empty
+build directory, then run:
+
+```bash
+makepkg -si
+```
+
+These files are the recipes used by the clean Arch build check. They can also
+be copied to the ProcPrism AUR package repository when that channel is enabled.
+
+### Nix
+
+```bash
+nix profile install github:navidpadid/ProcLens/vX.Y.Z
+```
+
+For a local checkout, use `nix profile install .#` from the repository root.
+
+### crates.io
+
+When the release includes a published crate:
+
+```bash
+cargo install procprism --locked
+```
+
+crates.io publication is controlled by the repository's `CRATES_IO_PUBLISH`
+variable and `CARGO_REGISTRY_TOKEN` secret. Source-based installation requires
+Rust 1.75 or newer.
+
+## Upgrade and Rollback
+
+- Binary archive: download the new release, verify it, and run
+  `sudo ./install.sh`. The installer writes a temporary file and atomically
+  renames the executable, so an update never overwrites a running executable in
+  place.
+- Debian/RPM: install the new package with `apt` or `dnf`; package-manager
+  replacement is the upgrade operation.
+- Homebrew/Arch: rebuild or reinstall from the new release recipe.
+- Nix: install the new tag with `nix profile install`, or upgrade the profile
+  entry when tracking the default branch.
+- crates.io: `cargo install procprism --locked --force` when intentionally
+  replacing the installed crate.
+
+Rollback means downloading and verifying an older release and reinstalling it
+with the same channel. There is no automatic downgrade service and release
+assets are never overwritten. Review `CHANGELOG.md`, the JSON schema version,
+and configuration compatibility before moving backward or forward across a
+major release.
+
+## Uninstall
+
+Use the matching channel:
+
+```bash
+sudo ./uninstall.sh                 # binary archive, default prefix
+sudo make uninstall                  # source install, /usr/local
+sudo apt remove procprism            # Debian/Ubuntu
+sudo dnf remove procprism             # Fedora/RHEL
+cargo uninstall procprism             # crates.io
+brew uninstall procprism              # Homebrew
+sudo pacman -R procprism              # Arch
+nix profile remove procprism          # Nix profile entry
+```
+
+## Version Numbering Checks
+
+```bash
+# Inspect ProcPrism-aware current version metadata
+out="$(mktemp)"
+GITHUB_OUTPUT="$out" bash .github/scripts/release/get-current-version.sh
+cat "$out"
+
+# Calculate a version for a selected bump
+CURRENT_VERSION=0.1.0 VERSION_TYPE=patch \
+  GITHUB_OUTPUT="$out" bash .github/scripts/release/calculate-new-version.sh
+
+# Verify that the source Cargo version matches a planned release
+RELEASE_VERSION=0.1.0 bash .github/scripts/release/validate-release-version.sh
+```
+
+Do not use `git describe --tags --abbrev=0` alone: it can select historical
+ProcLens kernel-module tags.
 
 ## Troubleshooting
 
-### Release didn't trigger
+### Release did not trigger
 
-**Check:**
-- PR was merged to `main` branch
-- PR has one of the release labels (`release:major`, `release:minor`, `release:patch`)
-- GitHub Actions are enabled in repository settings
+- Confirm the PR merged into `main`.
+- Confirm exactly one release label is present and `not-a-release` is absent.
+- Confirm GitHub Actions are enabled.
 
-### Tag or release already exists
+### Version mismatch or collision
 
-The workflow intentionally fails if the target tag exists locally, exists on
-`origin`, or already has a GitHub release. It never treats a collision as
-success and never overwrites assets. Bump from the latest available version or
-remove the stale tag/release only after confirming it is safe to do so.
-
-### Version number is wrong
-
-The workflow uses `git describe --tags --abbrev=0` to find the latest version. If this fails:
-
-```bash
-# Check existing tags
-git tag -l
-
-# Manually create a version tag if needed
-git tag -a v1.3.0 -m "Current version"
-git push origin v1.3.0
-```
+The workflow intentionally fails when the source Cargo version differs from the
+calculated release, when the target tag exists locally or on `origin`, or when
+a GitHub release already exists. Update the source version in the release PR
+or choose a new version; never move or overwrite an existing release asset.
 
 ### Permission errors
 
-The workflow needs `contents: write` permissions. Check:
-- Repository settings → Actions → General → Workflow permissions
-- Ensure "Read and write permissions" is enabled
+`prepare_release` needs `contents: write`; publishing needs `contents: write`,
+`id-token: write`, `attestations: write`, and `artifact-metadata: write`. Check
+repository Actions permissions and organization policy. crates.io publication
+requires `CARGO_REGISTRY_TOKEN` only when `CRATES_IO_PUBLISH=true`.
 
-## Manual Release (Without Workflow)
+## Manual Recovery
 
-If you need to create a release manually:
-
-```bash
-# Create and push tag
-git tag -a v1.4.0 -m "Release v1.4.0"
-git push origin main
-git push origin v1.4.0
-
-# Build a local binary
-make clean && make build
-
-# To reproduce packaging, place both architecture binaries at
-# dist/artifacts/binaries-amd64/procprism and dist/artifacts/binaries-arm64/procprism,
-# then run:
-RELEASE_TAG=v1.4.0 RELEASE_VERSION=1.4.0 GITHUB_OUTPUT="$(mktemp)" \
-  .github/scripts/release/create-bundle-package.sh
-
-# Create GitHub release manually through web interface
-# Upload bundled archive and checksum
-```
+Prefer **workflow dispatch**. Hand-assembling a release must reproduce the full
+artifact set, checksums, SBOM metadata, source archive, recipes, and signed
+attestations; uploading only a binary does not satisfy the release contract.
+Use the scripts under `.github/scripts/release/` and `packaging/scripts/` as the
+source of truth. Existing tags and releases must not be moved or overwritten.
 
 ## See Also
 
-- [Semantic Versioning Specification](https://semver.org/)
-- [GitHub Actions Documentation](https://docs.github.com/en/actions)
-- [Conventional Commits](https://www.conventionalcommits.org/) (recommended for commit messages)
+- [Semantic Versioning](https://semver.org/)
+- [GitHub Actions documentation](https://github.com/actions)
+- [GitHub artifact attestations](https://docs.github.com/en/actions/security-guides/using-artifact-attestations-to-establish-provenance-for-builds)
+- [SUPPORT.md](SUPPORT.md), [CONTRACTS.md](CONTRACTS.md), and
+  [../CHANGELOG.md](../CHANGELOG.md)

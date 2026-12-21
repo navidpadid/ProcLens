@@ -1,5 +1,6 @@
 use crate::collector::Snapshot;
 use crate::render::Section;
+use crate::scope;
 use serde_json::{Map, Value};
 use std::io::{self, Write};
 
@@ -7,6 +8,12 @@ pub const SCHEMA_VERSION: u32 = 1;
 
 fn selected(sections: &[Section], section: Section) -> bool {
     sections.is_empty() || sections.contains(&Section::All) || sections.contains(&section)
+}
+
+fn insert_scope(value: &mut Value, scope: &str) {
+    if let Some(object) = value.as_object_mut() {
+        object.insert("scope".to_string(), Value::String(scope.to_string()));
+    }
 }
 
 pub fn snapshot_value(
@@ -25,13 +32,16 @@ pub fn snapshot_value(
     }
 
     if selected(sections, Section::Process) {
-        if let Some(value) = source.remove("basic") {
+        if let Some(mut value) = source.remove("basic") {
+            insert_scope(&mut value, scope::PROCESS);
             root.insert("process".to_string(), value);
         }
-        if let Some(value) = source.remove("process_extra") {
+        if let Some(mut value) = source.remove("process_extra") {
+            insert_scope(&mut value, scope::PROCESS);
             root.insert("process_extra".to_string(), value);
         }
-        if let Some(value) = source.remove("fd_inventory") {
+        if let Some(mut value) = source.remove("fd_inventory") {
+            insert_scope(&mut value, scope::PROCESS);
             root.insert("fd_inventory".to_string(), value);
         }
     }
@@ -44,6 +54,7 @@ pub fn snapshot_value(
         if let Some(value) = source.remove("memory_layout") {
             memory.insert("layout".to_string(), value);
         }
+        memory.insert("scope".to_string(), Value::String(scope::PROCESS.to_string()));
         root.insert("memory".to_string(), Value::Object(memory));
     }
 
@@ -55,11 +66,13 @@ pub fn snapshot_value(
         if let Some(value) = source.remove("sockets") {
             network.insert("sockets".to_string(), value);
         }
+        network.insert("scope".to_string(), Value::String(scope::NETWORK_NAMESPACE.to_string()));
         root.insert("network".to_string(), Value::Object(network));
     }
 
     if selected(sections, Section::Io) {
-        if let Some(value) = source.remove("io_stats") {
+        if let Some(mut value) = source.remove("io_stats") {
+            insert_scope(&mut value, scope::PROCESS);
             root.insert("io".to_string(), value);
         }
     }
@@ -72,11 +85,23 @@ pub fn snapshot_value(
         if let Some(value) = source.remove("threads") {
             threads.insert("items".to_string(), value);
         }
+        if let Some(value) = source.remove("threads_truncated") {
+            threads.insert("truncated".to_string(), value);
+        }
+        threads.insert("scope".to_string(), Value::String(scope::PROCESS.to_string()));
         root.insert("threads".to_string(), Value::Object(threads));
     }
 
+    if selected(sections, Section::Cgroup) {
+        if let Some(mut value) = source.remove("cgroup") {
+            insert_scope(&mut value, scope::CGROUP);
+            root.insert("cgroup".to_string(), value);
+        }
+    }
+
     if sections.is_empty() || sections.contains(&Section::All) {
-        if let Some(value) = source.remove("system") {
+        if let Some(mut value) = source.remove("system") {
+            insert_scope(&mut value, scope::HOST);
             root.insert("system".to_string(), value);
         }
     }

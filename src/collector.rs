@@ -1,3 +1,4 @@
+use crate::cgroup::{self, CgroupSnapshot};
 use crate::config::proc_root;
 use crate::fd::FdInventory;
 use crate::process_extra::ProcessExtra;
@@ -22,7 +23,9 @@ pub struct Snapshot {
     pub io_stats: IoStats,
     pub threads: Vec<ThreadInfo>,
     pub thread_count: u64,
+    pub threads_truncated: bool,
     pub system: SystemSnapshot,
+    pub cgroup: CgroupSnapshot,
     pub process_extra: ProcessExtra,
     pub fd_inventory: FdInventory,
     pub extended: bool,
@@ -161,6 +164,7 @@ pub enum NetworkReadError {
     PermissionDenied,
     NotFound,
     InvalidData,
+    LimitExceeded,
     Other(std::io::ErrorKind),
 }
 
@@ -179,6 +183,7 @@ impl NetworkReadError {
             Self::PermissionDenied => "permission denied".to_string(),
             Self::NotFound => "not found".to_string(),
             Self::InvalidData => "invalid data".to_string(),
+            Self::LimitExceeded => "collection limit exceeded".to_string(),
             Self::Other(kind) => format!("{kind:?}"),
         }
     }
@@ -209,6 +214,10 @@ pub struct NetworkBrief {
     pub fd_scan_available: bool,
     /// Whether every FD entry could be inspected without a collection error.
     pub fd_scan_complete: bool,
+    /// Whether bounded collection omitted FD, socket detail, or interface entries.
+    pub socket_scan_truncated: bool,
+    pub socket_details_truncated: bool,
+    pub net_devices_truncated: bool,
     /// Whether FD and protocol-table collection are complete.
     pub inventory_complete: bool,
     /// Whether repeated FD/table observations described one stable inventory.
@@ -794,6 +803,7 @@ fn capture_snapshot_inner_with_probe_mode(
 
     // Basic
     let stat = procfs::read_stat(pid)?;
+    let cgroup = cgroup::collect(pid);
     if let Some(sampler) = sampler.as_mut() {
         sampler.begin_process(stat_pid(pid), stat.starttime);
     }
@@ -940,10 +950,18 @@ fn capture_snapshot_inner_with_probe_mode(
     }
 
     // Threads
-    let threads = collect_threads(pid, &stat, clk, uptime, fresh_sampling_session, sampler);
+    let (threads, threads_truncated) =
+        collect_threads(pid, &stat, clk, uptime, fresh_sampling_session, sampler);
     let (process_extra, fd_inventory) = match mode {
         CaptureMode::Standard => (ProcessExtra::default(), FdInventory::default()),
-        CaptureMode::Extended => (ProcessExtra::collect(pid), FdInventory::collect(pid)),
+        CaptureMode::Extended => (
+            ProcessExtra::collect_with_cgroups(
+                pid,
+                cgroup.entries.clone(),
+                cgroup.membership_error.clone(),
+            ),
+            FdInventory::collect(pid),
+        ),
     };
     before_final_identity_check();
     let final_stat = procfs::read_stat(pid)
@@ -972,7 +990,9 @@ fn capture_snapshot_inner_with_probe_mode(
         io_stats,
         thread_count: stat.num_threads.max(threads.len() as u64),
         threads,
+        threads_truncated,
         system,
+        cgroup,
         process_extra,
         fd_inventory,
         extended: mode == CaptureMode::Extended,
@@ -986,8 +1006,8 @@ fn collect_threads(
     uptime: Option<f64>,
     fresh_sampling_session: bool,
     mut sampler: Option<&mut Sampler>,
-) -> Vec<ThreadInfo> {
-    let tids = procfs::read_task_pids(pid);
+) -> (Vec<ThreadInfo>, bool) {
+    let (tids, truncated) = procfs::read_task_pids_limited(pid, crate::config::MAX_THREAD_DETAILS);
     let mut seen_tids = Vec::with_capacity(tids.len());
     let mut threads = Vec::with_capacity(tids.len());
     let sample_at = Instant::now();
@@ -1070,7 +1090,7 @@ fn collect_threads(
             affinity_valid: false,
         });
     }
-    threads
+    (threads, truncated)
 }
 
 #[cfg(test)]

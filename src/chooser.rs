@@ -393,7 +393,7 @@ mod tests {
     fn chooser_places_welcome_info_above_selection() {
         let state = ChooserState::new();
         let (header, body) = render_chooser(&state, 80, 24);
-        let release = header.find("latest release:").expect("missing release info");
+        let release = header.find("releases:").expect("missing release info");
         let version = header.find("version:").expect("missing version info");
         let star = header.find("like ProcPrism?").expect("missing star info");
         let title = header.find("PROC PRISM - CHOOSE TARGET").expect("missing chooser title");

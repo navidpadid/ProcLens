@@ -17,11 +17,13 @@ first userspace release.
 
 | File | Purpose |
 |------|---------|
-| `src/main.rs` | CLI entry and argument parsing via `clap` |
+| `src/main.rs`, `src/cli.rs` | CLI entry and stable argument parsing via `clap` |
 | `src/collector.rs` | Standard/extended snapshot assembly and reusable sampling state |
 | `src/procfs.rs` | Procfs readers and parsers |
 | `src/system.rs` | System CPU, memory, load, vmstat, and PSI sampling |
 | `src/process_extra.rs` | Extended process memory, scheduling, isolation, security, and paths |
+| `src/cgroup.rs` | Target-process cgroup v2 membership, limits, statistics, and pressure |
+| `src/scope.rs` | Explicit process, cgroup, network-namespace, and host scope labels |
 | `src/fd.rs` | Bounded file-descriptor inventory and limit reporting |
 | `src/insights.rs` | Health findings, visibility notes, and timeline events |
 | `src/xray.rs` | X-Ray screens, baseline comparison, command palette, and help |
@@ -35,7 +37,7 @@ first userspace release.
 | `src/tui.rs`, `src/frame.rs` | Shared terminal UI and frame rendering |
 | `src/ui.rs` | Semantic theme, panels, cards, gauges, badges, tabs, and width-safe TUI primitives |
 | `src/config.rs`, `src/util.rs` | Configuration and deterministic helpers |
-| `src/bin/test_multithread.rs` | Multi-thread test helper |
+| `examples/test_multithread.rs` | Multi-thread test helper |
 
 ## Development Environment
 
@@ -84,6 +86,8 @@ make bench
 
 - `README.md`: user-facing behavior and examples
 - `docs/TECHNICAL.md`: data sources, implementation details, limitations
+- `docs/CONTRACTS.md`: stable CLI, output, JSON schema, and deprecation contracts
+- `docs/SUPPORT.md`: supported platforms, libcs, architectures, and release lines
 - `docs/TESTING.md`: test inventory and validation procedures
 - `docs/CODE_QUALITY.md`: formatting, linting, and CI checks
 - `docs/SCRIPTS.md`: Devbox and automation scripts

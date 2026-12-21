@@ -1,6 +1,7 @@
 # Build artifacts
 build/
 target/
+dist/
 
 # Editor and IDE files
 .vscode/
@@ -36,3 +37,7 @@ compile_commands.json
 
 # Local corporate CA bundle for Docker E2E
 .ca-bundle.crt
+
+/fuzz/target/
+/fuzz/artifacts/
+/fuzz/corpus/*/*.output

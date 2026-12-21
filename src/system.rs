@@ -546,7 +546,7 @@ fn read_psi(root: &Path, resource: &str) -> PsiResource {
     }
 }
 
-fn parse_psi(content: &str) -> Result<PsiResource, String> {
+pub(crate) fn parse_psi(content: &str) -> Result<PsiResource, String> {
     let mut resource = PsiResource { available: true, ..PsiResource::default() };
     for line in content.lines() {
         let mut fields = line.split_whitespace();
@@ -595,7 +595,7 @@ fn parse_psi(content: &str) -> Result<PsiResource, String> {
     Ok(resource)
 }
 
-fn parse_scaled(value: &str) -> Result<u32, String> {
+pub(crate) fn parse_scaled(value: &str) -> Result<u32, String> {
     let value = value.parse::<f64>().map_err(|_| "invalid PSI average".to_string())?;
     if !value.is_finite() || value < 0.0 {
         return Err("invalid PSI average".to_string());

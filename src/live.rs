@@ -234,7 +234,7 @@ impl RingBuffer {
 pub fn format_current_time() -> String {
     let now =
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    let seconds = now.as_secs() as libc::time_t;
+    let seconds = now.as_secs() as std::ffi::c_long;
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     let ok = unsafe { !libc::localtime_r(&seconds, &mut tm).is_null() };
     if !ok {

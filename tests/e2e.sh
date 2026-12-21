@@ -77,5 +77,13 @@ out=$(docker run --rm procprism-e2e ./build/procprism --version 2>&1)
 check "version output" "$out" "procprism"
 
 echo ""
+echo "=== Test 6: Cgroup scope ==="
+out=$(docker run --rm procprism-e2e ./build/procprism --section cgroup 1 2>&1)
+check "cgroup section" "$out" "CGROUP INFORMATION (scope: cgroup)"
+check "cgroup availability state" "$out" "Status:"
+out=$(docker run --rm procprism-e2e ./build/procprism --section process 1 2>&1)
+check "process scope remains distinct" "$out" "PROCESS INFORMATION"
+
+echo ""
 echo "E2E results: $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]

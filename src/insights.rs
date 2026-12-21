@@ -179,33 +179,54 @@ fn analyze_pressure(snapshot: &Snapshot, insights: &mut Vec<Insight>) {
         ("memory", &snapshot.system.pressure.memory),
         ("I/O", &snapshot.system.pressure.io),
     ] {
-        let Some(some) = resource.some else {
-            continue;
-        };
-        let avg10 = some.avg10 as f64 / 100.0;
-        let full = resource.full.map(|line| line.avg10 as f64 / 100.0);
-        if avg10 >= 20.0 {
-            insights.push(Insight::new(
-                InsightSeverity::Critical,
-                format!("Severe {label} pressure"),
-                format!(
-                    "System-wide PSI reports tasks stalled on {label}; avg10 some={avg10:.2}%{}.",
-                    full.map(|value| format!(", full={value:.2}%")).unwrap_or_default()
-                ),
-                Some(format!("{avg10:.2}% stalled")),
-            ));
-        } else if avg10 >= 5.0 {
-            insights.push(Insight::new(
-                InsightSeverity::Warning,
-                format!("Elevated {label} pressure"),
-                format!(
-                    "System-wide PSI shows contention for {label}; avg10 some={avg10:.2}%{}.",
-                    full.map(|value| format!(", full={value:.2}%")).unwrap_or_default()
-                ),
-                Some(format!("{avg10:.2}% stalled")),
-            ));
+        analyze_pressure_resource("Host-wide", label, resource, false, insights);
+    }
+    if snapshot.cgroup.available {
+        for (label, resource) in [
+            ("CPU", &snapshot.cgroup.pressure.cpu),
+            ("memory", &snapshot.cgroup.pressure.memory),
+            ("I/O", &snapshot.cgroup.pressure.io),
+        ] {
+            analyze_pressure_resource("Cgroup", label, resource, true, insights);
         }
     }
+}
+
+fn analyze_pressure_resource(
+    scope: &str,
+    label: &str,
+    resource: &crate::system::PsiResource,
+    cgroup: bool,
+    insights: &mut Vec<Insight>,
+) {
+    let Some(some) = resource.some else {
+        return;
+    };
+    let avg10 = some.avg10 as f64 / 100.0;
+    let full = resource.full.map(|line| line.avg10 as f64 / 100.0);
+    let title = if cgroup {
+        match avg10 {
+            value if value >= 20.0 => format!("Severe cgroup {label} pressure"),
+            value if value >= 5.0 => format!("Elevated cgroup {label} pressure"),
+            _ => return,
+        }
+    } else {
+        match avg10 {
+            value if value >= 20.0 => format!("Severe {label} pressure"),
+            value if value >= 5.0 => format!("Elevated {label} pressure"),
+            _ => return,
+        }
+    };
+    let severity = if avg10 >= 20.0 { InsightSeverity::Critical } else { InsightSeverity::Warning };
+    insights.push(Insight::new(
+        severity,
+        title,
+        format!(
+            "{scope} PSI reports tasks stalled on {label}; avg10 some={avg10:.2}%{}.",
+            full.map(|value| format!(", full={value:.2}%")).unwrap_or_default()
+        ),
+        Some(format!("{avg10:.2}% stalled")),
+    ));
 }
 
 fn analyze_memory(snapshot: &Snapshot, history: &[&Snapshot], insights: &mut Vec<Insight>) {
@@ -606,16 +627,16 @@ fn visibility_gaps(snapshot: &Snapshot) -> Vec<String> {
         gaps.push("process network rates unavailable".to_string());
     }
     if !snapshot.system.cpu.available {
-        gaps.push("system CPU statistics unavailable".to_string());
+        gaps.push("system CPU statistics unavailable (host scope)".to_string());
     } else if snapshot.system.cpu.usage.is_none() {
-        gaps.push("system CPU rate unavailable".to_string());
+        gaps.push("system CPU rate unavailable (host scope)".to_string());
     }
     if !snapshot.system.memory.available {
-        gaps.push("system memory unavailable".to_string());
+        gaps.push("system memory unavailable (host scope)".to_string());
     } else if snapshot.system.memory.total_kb.is_none()
         || snapshot.system.memory.available_kb.is_none()
     {
-        gaps.push("system memory availability counters incomplete".to_string());
+        gaps.push("system memory availability counters incomplete (host scope)".to_string());
     }
     for (label, resource) in [
         ("CPU", &snapshot.system.pressure.cpu),
@@ -623,9 +644,31 @@ fn visibility_gaps(snapshot: &Snapshot) -> Vec<String> {
         ("I/O", &snapshot.system.pressure.io),
     ] {
         if !resource.available {
-            gaps.push(format!("{label} PSI unavailable"));
+            gaps.push(format!("{label} PSI unavailable (host scope)"));
         } else if resource.some.is_none() {
-            gaps.push(format!("{label} PSI has no current sample"));
+            gaps.push(format!("{label} PSI has no current sample (host scope)"));
+        }
+    }
+    if !snapshot.cgroup.available {
+        gaps.push(
+            snapshot
+                .cgroup
+                .error
+                .as_deref()
+                .map(|error| format!("cgroup metrics unavailable: {error}"))
+                .unwrap_or_else(|| "cgroup metrics unavailable".to_string()),
+        );
+    } else {
+        for (label, resource) in [
+            ("CPU", &snapshot.cgroup.pressure.cpu),
+            ("memory", &snapshot.cgroup.pressure.memory),
+            ("I/O", &snapshot.cgroup.pressure.io),
+        ] {
+            if !resource.available {
+                gaps.push(format!("cgroup {label} PSI unavailable"));
+            } else if resource.some.is_none() {
+                gaps.push(format!("cgroup {label} PSI has no current sample"));
+            }
         }
     }
     if snapshot.process_extra.smaps_rollup.is_none() {
@@ -816,6 +859,17 @@ mod tests {
             &mut snapshot.system.pressure.cpu,
             &mut snapshot.system.pressure.memory,
             &mut snapshot.system.pressure.io,
+        ] {
+            resource.available = true;
+            resource.some = Some(crate::system::PsiLine::default());
+        }
+        snapshot.cgroup.available = true;
+        snapshot.cgroup.version = crate::cgroup::CgroupVersion::V2;
+        snapshot.cgroup.path = Some("/demo".to_string());
+        for resource in [
+            &mut snapshot.cgroup.pressure.cpu,
+            &mut snapshot.cgroup.pressure.memory,
+            &mut snapshot.cgroup.pressure.io,
         ] {
             resource.available = true;
             resource.some = Some(crate::system::PsiLine::default());

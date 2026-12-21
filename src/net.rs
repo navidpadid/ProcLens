@@ -5,7 +5,9 @@
 //! byte/packet counters come from NETLINK_SOCK_DIAG; procfs queue sizes
 //! remain the fallback when netlink is unavailable.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 
@@ -92,6 +94,34 @@ fn parse_inet_table(
     Ok(entries)
 }
 
+fn scan_table_rows(path: &Path, mut observe: impl FnMut(&[u8])) -> Result<(), NetworkReadError> {
+    let file = File::open(path).map_err(|error| NetworkReadError::from_io(&error))?;
+    let byte_limit = crate::config::MAX_NETWORK_TABLE_BYTES;
+    let mut reader = BufReader::new(file.take(byte_limit as u64 + 1));
+    let mut line = Vec::new();
+    let mut total = 0usize;
+
+    loop {
+        line.clear();
+        let read = reader
+            .read_until(b'\n', &mut line)
+            .map_err(|error| NetworkReadError::from_io(&error))?;
+        if read == 0 {
+            break;
+        }
+        total = total.saturating_add(read);
+        if total > byte_limit {
+            return Err(NetworkReadError::LimitExceeded);
+        }
+        if line.last() == Some(&b'\n') {
+            line.pop();
+        }
+        observe(&line);
+    }
+
+    Ok(())
+}
+
 fn scan_inet_table(
     path: &Path,
     family: &str,
@@ -99,65 +129,92 @@ fn scan_inet_table(
     targets: Option<&HashSet<u64>>,
     mut observe: impl FnMut(u64, Option<NetEntry>),
 ) -> Result<(), NetworkReadError> {
-    let content = std::fs::read(path).map_err(|error| NetworkReadError::from_io(&error))?;
-    let content = String::from_utf8_lossy(&content);
-    for line in content.lines().skip(1) {
-        let mut fields = [""; 13];
-        let mut count = 0usize;
-        for (index, field) in line.split_whitespace().take(13).enumerate() {
-            fields[index] = field;
-            count += 1;
+    let mut header = true;
+    scan_table_rows(path, |line| {
+        if header {
+            header = false;
+            return;
         }
-        if count < 10 {
-            continue;
-        }
-        let inode = fields[9].parse().unwrap_or(0);
-        if !targets.map_or(true, |targets| targets.contains(&inode)) {
-            observe(inode, None);
-            continue;
-        }
-        let local = parse_addr(fields[1], family);
-        let remote = parse_addr(fields[2], family);
-        let state = if proto == "TCP" {
-            tcp_state(fields[3])
-        } else if fields[3] == "07" {
-            "UNCONN".to_string()
-        } else {
-            "ESTABLISHED".to_string()
-        };
-        let mut queues = fields[4].split(':');
-        let tx_queue = u64::from_str_radix(queues.next().unwrap_or("0"), 16).unwrap_or(0);
-        let rx_queue = u64::from_str_radix(queues.next().unwrap_or("0"), 16).unwrap_or(0);
-        let mut entry = NetEntry {
-            family: family.to_string(),
-            sock_type: if proto == "TCP" { "STREAM" } else { "DGRAM" }.to_string(),
-            proto: proto.to_string(),
-            state,
-            local,
-            remote,
-            queued_rx_bytes: 0,
-            queued_tx_bytes: 0,
-            tcp_listen_backlog: 0,
-            udp_rx_alloc_bytes: 0,
-            udp_tx_alloc_bytes: 0,
-            drops: None,
-            inode,
-        };
-        if proto == "TCP" {
-            if entry.state == "LISTEN" {
-                entry.tcp_listen_backlog = rx_queue;
-            } else {
-                entry.queued_rx_bytes = rx_queue;
-                entry.queued_tx_bytes = tx_queue;
-            }
-        } else if proto == "UDP" {
-            entry.udp_rx_alloc_bytes = rx_queue;
-            entry.udp_tx_alloc_bytes = tx_queue;
-            entry.drops = (count > 12).then(|| fields[12].parse().ok()).flatten();
-        }
-        observe(inode, Some(entry));
+        let line = String::from_utf8_lossy(line);
+        parse_inet_line(&line, family, proto, targets, &mut observe);
+    })
+}
+
+fn parse_inet_line(
+    line: &str,
+    family: &str,
+    proto: &str,
+    targets: Option<&HashSet<u64>>,
+    mut observe: impl FnMut(u64, Option<NetEntry>),
+) {
+    let mut fields = [""; 13];
+    let mut count = 0usize;
+    for (index, field) in line.split_whitespace().take(13).enumerate() {
+        fields[index] = field;
+        count += 1;
     }
-    Ok(())
+    if count < 10 {
+        return;
+    }
+    let inode = fields[9].parse().unwrap_or(0);
+    if !targets.map_or(true, |targets| targets.contains(&inode)) {
+        observe(inode, None);
+        return;
+    }
+    let local = parse_addr(fields[1], family);
+    let remote = parse_addr(fields[2], family);
+    let state = if proto == "TCP" {
+        tcp_state(fields[3])
+    } else if fields[3] == "07" {
+        "UNCONN".to_string()
+    } else {
+        "ESTABLISHED".to_string()
+    };
+    let mut queues = fields[4].split(':');
+    let tx_queue = u64::from_str_radix(queues.next().unwrap_or("0"), 16).unwrap_or(0);
+    let rx_queue = u64::from_str_radix(queues.next().unwrap_or("0"), 16).unwrap_or(0);
+    let mut entry = NetEntry {
+        family: family.to_string(),
+        sock_type: if proto == "TCP" { "STREAM" } else { "DGRAM" }.to_string(),
+        proto: proto.to_string(),
+        state,
+        local,
+        remote,
+        queued_rx_bytes: 0,
+        queued_tx_bytes: 0,
+        tcp_listen_backlog: 0,
+        udp_rx_alloc_bytes: 0,
+        udp_tx_alloc_bytes: 0,
+        drops: None,
+        inode,
+    };
+    if proto == "TCP" {
+        if entry.state == "LISTEN" {
+            entry.tcp_listen_backlog = rx_queue;
+        } else {
+            entry.queued_rx_bytes = rx_queue;
+            entry.queued_tx_bytes = tx_queue;
+        }
+    } else if proto == "UDP" {
+        entry.udp_rx_alloc_bytes = rx_queue;
+        entry.udp_tx_alloc_bytes = tx_queue;
+        entry.drops = (count > 12).then(|| fields[12].parse().ok()).flatten();
+    }
+    observe(inode, Some(entry));
+}
+
+#[cfg_attr(not(feature = "fuzzing"), allow(dead_code))]
+fn parse_inet_content(
+    content: &[u8],
+    family: &str,
+    proto: &str,
+    targets: Option<&HashSet<u64>>,
+    mut observe: impl FnMut(u64, Option<NetEntry>),
+) {
+    let content = String::from_utf8_lossy(content);
+    for line in content.lines().skip(1) {
+        parse_inet_line(line, family, proto, targets, &mut observe);
+    }
 }
 
 fn next_net_field_bytes<'a>(rest: &mut &'a [u8]) -> &'a [u8] {
@@ -254,55 +311,87 @@ fn scan_unix_table(
     targets: Option<&HashSet<u64>>,
     mut observe: impl FnMut(u64, Option<NetEntry>),
 ) -> Result<(), NetworkReadError> {
-    let content = std::fs::read(path).map_err(|error| NetworkReadError::from_io(&error))?;
-    for line in content.split(|byte| *byte == b'\n').skip(1) {
-        let mut rest = line;
-        let _num = next_net_field_bytes(&mut rest);
-        let _ref_count = next_net_field_bytes(&mut rest);
-        let _protocol = next_net_field_bytes(&mut rest);
-        let flags = match parse_net_hex_u64(next_net_field_bytes(&mut rest)) {
-            Some(flags) => flags,
-            None => continue,
-        };
-        let sock_type = std::str::from_utf8(next_net_field_bytes(&mut rest))
-            .map(unix_socket_type)
-            .unwrap_or("UNKNOWN");
-        let raw_state = std::str::from_utf8(next_net_field_bytes(&mut rest))
-            .map(unix_socket_state)
-            .unwrap_or("UNKNOWN");
-        let inode = match parse_net_u64(next_net_field_bytes(&mut rest)) {
-            Some(inode) => inode,
-            None => continue,
-        };
-        if inode == 0 {
-            continue;
+    let mut header = true;
+    scan_table_rows(path, |line| {
+        if header {
+            header = false;
+            return;
         }
-        if !targets.map_or(true, |targets| targets.contains(&inode)) {
-            observe(inode, None);
-            continue;
-        }
-        let path_name = String::from_utf8_lossy(trim_start_bytes(rest)).into_owned();
-        let state = if flags & SO_ACCEPTCON != 0 { "LISTEN" } else { raw_state };
-        observe(
-            inode,
-            Some(NetEntry {
-                family: "AF_UNIX".to_string(),
-                sock_type: sock_type.to_string(),
-                proto: "OTHER".to_string(),
-                state: state.to_string(),
-                local: path_name,
-                remote: String::new(),
-                queued_rx_bytes: 0,
-                queued_tx_bytes: 0,
-                tcp_listen_backlog: 0,
-                udp_rx_alloc_bytes: 0,
-                udp_tx_alloc_bytes: 0,
-                drops: None,
-                inode,
-            }),
-        );
+        parse_unix_line(line, targets, &mut observe);
+    })
+}
+
+fn parse_unix_line(
+    line: &[u8],
+    targets: Option<&HashSet<u64>>,
+    mut observe: impl FnMut(u64, Option<NetEntry>),
+) {
+    let mut rest = line;
+    let _num = next_net_field_bytes(&mut rest);
+    let _ref_count = next_net_field_bytes(&mut rest);
+    let _protocol = next_net_field_bytes(&mut rest);
+    let flags = match parse_net_hex_u64(next_net_field_bytes(&mut rest)) {
+        Some(flags) => flags,
+        None => return,
+    };
+    let sock_type = std::str::from_utf8(next_net_field_bytes(&mut rest))
+        .map(unix_socket_type)
+        .unwrap_or("UNKNOWN");
+    let raw_state = std::str::from_utf8(next_net_field_bytes(&mut rest))
+        .map(unix_socket_state)
+        .unwrap_or("UNKNOWN");
+    let inode = match parse_net_u64(next_net_field_bytes(&mut rest)) {
+        Some(inode) => inode,
+        None => return,
+    };
+    if inode == 0 {
+        return;
     }
-    Ok(())
+    if !targets.map_or(true, |targets| targets.contains(&inode)) {
+        observe(inode, None);
+        return;
+    }
+    let path_name = String::from_utf8_lossy(trim_start_bytes(rest)).into_owned();
+    let state = if flags & SO_ACCEPTCON != 0 { "LISTEN" } else { raw_state };
+    observe(
+        inode,
+        Some(NetEntry {
+            family: "AF_UNIX".to_string(),
+            sock_type: sock_type.to_string(),
+            proto: "OTHER".to_string(),
+            state: state.to_string(),
+            local: path_name,
+            remote: String::new(),
+            queued_rx_bytes: 0,
+            queued_tx_bytes: 0,
+            tcp_listen_backlog: 0,
+            udp_rx_alloc_bytes: 0,
+            udp_tx_alloc_bytes: 0,
+            drops: None,
+            inode,
+        }),
+    );
+}
+
+#[cfg_attr(not(feature = "fuzzing"), allow(dead_code))]
+fn parse_unix_content(
+    content: &[u8],
+    targets: Option<&HashSet<u64>>,
+    mut observe: impl FnMut(u64, Option<NetEntry>),
+) {
+    for line in content.split(|byte| *byte == b'\n').skip(1) {
+        parse_unix_line(line, targets, &mut observe);
+    }
+}
+
+#[cfg(feature = "fuzzing")]
+pub(crate) fn fuzz_parse_inet(content: &[u8], family: &str, proto: &str) {
+    parse_inet_content(content, family, proto, None, |_, _| {});
+}
+
+#[cfg(feature = "fuzzing")]
+pub(crate) fn fuzz_parse_unix(content: &[u8]) {
+    parse_unix_content(content, None, |_, _| {});
 }
 
 fn socket_ip(local: &str, family: &str) -> Option<IpAddr> {
@@ -552,6 +641,7 @@ struct FdSocketScan {
     sockets: Vec<(u32, u64)>,
     available: bool,
     complete: bool,
+    truncated: bool,
     error: Option<NetworkReadError>,
 }
 
@@ -564,12 +654,14 @@ fn socket_inodes(pid: &str) -> FdSocketScan {
                 sockets: Vec::new(),
                 available: false,
                 complete: false,
+                truncated: false,
                 error: Some(NetworkReadError::from_io(&error)),
             }
         }
     };
 
-    let mut out = Vec::new();
+    let mut candidates = BinaryHeap::with_capacity(crate::config::MAX_SOCKET_FD_SCAN + 1);
+    let mut total = 0usize;
     let mut complete = true;
     let mut first_error = None;
     for entry in entries {
@@ -585,7 +677,27 @@ fn socket_inodes(pid: &str) -> FdSocketScan {
             Some(fd) => fd,
             None => continue,
         };
-        let target_path = match std::fs::read_link(entry.path()) {
+        total = total.saturating_add(1);
+        let candidate = (fd, entry.path());
+        if candidates.len() < crate::config::MAX_SOCKET_FD_SCAN {
+            candidates.push(candidate);
+        } else if let Some(mut largest) = candidates.peek_mut() {
+            if candidate.0 < largest.0 {
+                *largest = candidate;
+            }
+        }
+    }
+    let truncated = total > crate::config::MAX_SOCKET_FD_SCAN;
+    if truncated {
+        complete = false;
+        first_error.get_or_insert(NetworkReadError::LimitExceeded);
+    }
+    let mut candidates = candidates.into_vec();
+    candidates.sort_unstable_by_key(|(fd, _)| *fd);
+
+    let mut out = Vec::new();
+    for (fd, path) in candidates {
+        let target_path = match std::fs::read_link(path) {
             Ok(path) => path,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => {
@@ -601,8 +713,7 @@ fn socket_inodes(pid: &str) -> FdSocketScan {
             }
         }
     }
-    out.sort_by_key(|(fd, _)| *fd);
-    FdSocketScan { sockets: out, available: true, complete, error: first_error }
+    FdSocketScan { sockets: out, available: true, complete, truncated, error: first_error }
 }
 
 const TABLE_NAMES: [&str; 5] = ["tcp", "tcp6", "udp", "udp6", "unix"];
@@ -611,30 +722,71 @@ struct TableIndexBuilder<'a> {
     target_inodes: Option<&'a HashSet<u64>>,
     observations: HashMap<u64, (u32, u8)>,
     entries: HashMap<u64, NetEntry>,
+    background_observations: usize,
+    observation_limit_tables: u8,
 }
 
 impl<'a> TableIndexBuilder<'a> {
     fn new(target_inodes: Option<&'a HashSet<u64>>) -> Self {
-        Self { target_inodes, observations: HashMap::new(), entries: HashMap::new() }
+        Self {
+            target_inodes,
+            observations: HashMap::new(),
+            entries: HashMap::new(),
+            background_observations: 0,
+            observation_limit_tables: 0,
+        }
     }
 
     fn wanted(&self, inode: u64) -> bool {
         self.target_inodes.map_or(true, |targets| targets.contains(&inode))
     }
 
-    fn observe(&mut self, table: usize, inode: u64, entry: Option<NetEntry>) {
-        let wanted = self.wanted(inode);
+    fn record_observation(&mut self, table: usize, inode: u64) {
         let observation = self.observations.entry(inode).or_insert((0, 0));
         observation.0 = observation.0.saturating_add(1);
         observation.1 |= 1u8 << table;
-        if wanted {
+    }
+
+    fn observe(&mut self, table: usize, inode: u64, entry: Option<NetEntry>) {
+        let wanted = self.wanted(inode);
+        if wanted && self.target_inodes.is_some() {
+            self.record_observation(table, inode);
             if let Some(entry) = entry {
                 self.entries.entry(inode).or_insert(entry);
             }
+            return;
+        }
+
+        if let Some(observation) = self.observations.get_mut(&inode) {
+            observation.0 = observation.0.saturating_add(1);
+            observation.1 |= 1u8 << table;
+            return;
+        }
+
+        if self.background_observations < crate::config::MAX_NETWORK_TABLE_BACKGROUND_OBSERVATIONS {
+            self.background_observations += 1;
+            self.record_observation(table, inode);
+            if wanted {
+                if let Some(entry) = entry {
+                    self.entries.entry(inode).or_insert(entry);
+                }
+            }
+        } else {
+            self.observation_limit_tables |= 1u8 << table;
         }
     }
 
     fn finish(self, errors: &mut Vec<NetworkTableError>) -> HashMap<u64, NetEntry> {
+        for (table, name) in TABLE_NAMES.iter().copied().enumerate() {
+            if self.observation_limit_tables & (1u8 << table) == 0 {
+                continue;
+            }
+            let error = NetworkTableError { table: name, error: NetworkReadError::LimitExceeded };
+            if !errors.contains(&error) {
+                errors.push(error);
+            }
+        }
+
         for (count, owners) in self.observations.values() {
             if *count < 2 {
                 continue;
@@ -757,11 +909,15 @@ fn interface_name(_if_index: u32) -> Option<String> {
     None
 }
 
-fn add_netdev(netdevs: &mut Vec<(String, usize)>, name: String) {
+fn add_netdev(netdevs: &mut Vec<(String, usize)>, name: String) -> bool {
     if let Some(slot) = netdevs.iter_mut().find(|(existing, _)| *existing == name) {
         slot.1 += 1;
-    } else {
+        true
+    } else if netdevs.len() < crate::config::MAX_NETWORK_DEVICES {
         netdevs.push((name, 1));
+        true
+    } else {
+        false
     }
 }
 
@@ -875,7 +1031,13 @@ fn collect_attempt(pid: &str, attempt: usize, probe: &mut impl FnMut(usize)) -> 
 
     let fd_scan = socket_inodes(pid);
     let stable = fd_before == fd_scan && tables_stable;
-    let fd_inodes = fd_scan.sockets;
+    let FdSocketScan {
+        sockets: fd_inodes,
+        available: fd_scan_available,
+        complete: fd_scan_complete,
+        truncated: socket_scan_truncated,
+        error: fd_scan_error,
+    } = fd_scan;
     let (tcp_ipv4_required, tcp_ipv6_required, udp_ipv4_required, udp_ipv6_required) =
         required_families(&fd_inodes, &index);
     let any_udp = udp_ipv4_required || udp_ipv6_required;
@@ -885,13 +1047,14 @@ fn collect_attempt(pid: &str, attempt: usize, probe: &mut impl FnMut(usize)) -> 
     } else {
         !table_errors.iter().any(|entry| entry.table == "udp" || entry.table == "udp6")
     };
-    let drops_complete = fd_scan.complete && udp_tables_complete;
+    let drops_complete = fd_scan_complete && udp_tables_complete;
 
     let mut brief = NetworkBrief {
-        fd_scan_available: fd_scan.available,
-        fd_scan_complete: fd_scan.complete,
+        fd_scan_available,
+        fd_scan_complete,
+        socket_scan_truncated,
         inventory_stable: stable,
-        inventory_error: fd_scan.error,
+        inventory_error: fd_scan_error,
         table_errors,
         tcp_ipv4_required,
         tcp_ipv6_required,
@@ -906,11 +1069,21 @@ fn collect_attempt(pid: &str, attempt: usize, probe: &mut impl FnMut(usize)) -> 
         && brief.table_errors.is_empty();
     let mut tcp_counters_complete = brief.tcp_counts_complete();
 
-    let mut sockets = Vec::with_capacity(fd_inodes.len());
-    let mut unique_indices = Vec::new();
+    let socket_details_truncated = fd_inodes.len() > crate::config::MAX_SOCKET_DETAILS;
+    let mut sockets = Vec::with_capacity(fd_inodes.len().min(crate::config::MAX_SOCKET_DETAILS));
     let mut seen_inodes = HashSet::new();
+    let mut netdevs = Vec::new();
+    let mut net_devices_truncated = false;
+    let mut talkers = Vec::new();
+    let mut routes = RouteCache::default();
+    let mut any_tcp_lifetime = false;
+
     for (fd, inode) in fd_inodes {
         brief.socket_fds += 1;
+        let unique = seen_inodes.insert(inode);
+        if unique {
+            brief.sockets_total += 1;
+        }
         let entry = index.get(&inode);
         let (family, sock_type, proto, state, local, remote) = match entry {
             Some(entry) => (
@@ -969,90 +1142,87 @@ fn collect_attempt(pid: &str, attempt: usize, probe: &mut impl FnMut(usize)) -> 
             remote,
             ..Default::default()
         };
-        sockets.push(socket);
-        if seen_inodes.insert(inode) {
-            unique_indices.push(sockets.len() - 1);
-        }
-    }
 
-    brief.sockets_total = unique_indices.len();
-
-    let mut netdevs = Vec::new();
-    let mut talkers = Vec::new();
-    let mut routes = RouteCache::default();
-
-    for &index in &unique_indices {
-        let socket = &sockets[index];
-        match socket.proto.as_str() {
-            "TCP" => brief.tcp_count += 1,
-            "UDP" => brief.udp_count += 1,
-            _ if socket.family == "AF_UNIX" => brief.unix_count += 1,
-            _ => brief.other_count += 1,
-        }
-
-        if socket.traffic_source == TrafficSource::TcpLifetime {
-            brief.rx_packets = brief.rx_packets.saturating_add(socket.rx_packets);
-            brief.tx_packets = brief.tx_packets.saturating_add(socket.tx_packets);
-            brief.rx_bytes = brief.rx_bytes.saturating_add(socket.rx_bytes);
-            brief.tx_bytes = brief.tx_bytes.saturating_add(socket.tx_bytes);
-            brief.tcp_retransmits = brief.tcp_retransmits.saturating_add(socket.tcp_retransmits);
-            let total_bytes = socket.rx_bytes.saturating_add(socket.tx_bytes);
-            if total_bytes > 0 {
-                add_top_talker(&mut talkers, socket, total_bytes);
+        if unique {
+            match socket.proto.as_str() {
+                "TCP" => brief.tcp_count += 1,
+                "UDP" => brief.udp_count += 1,
+                _ if socket.family == "AF_UNIX" => brief.unix_count += 1,
+                _ => brief.other_count += 1,
             }
-        }
 
-        match socket.proto.as_str() {
-            "TCP" => {
-                brief.tcp_queue_rx_bytes =
-                    brief.tcp_queue_rx_bytes.saturating_add(socket.queued_rx_bytes);
-                brief.tcp_queue_tx_bytes =
-                    brief.tcp_queue_tx_bytes.saturating_add(socket.queued_tx_bytes);
-                brief.tcp_listen_backlog =
-                    brief.tcp_listen_backlog.saturating_add(socket.tcp_listen_backlog);
-            }
-            "UDP" => {
-                brief.udp_rx_alloc_bytes =
-                    brief.udp_rx_alloc_bytes.saturating_add(socket.udp_rx_alloc_bytes);
-                brief.udp_tx_alloc_bytes =
-                    brief.udp_tx_alloc_bytes.saturating_add(socket.udp_tx_alloc_bytes);
-                match socket.drops {
-                    Some(drops) => brief.drops = brief.drops.saturating_add(drops),
-                    None => brief.drops_complete = false,
+            if socket.traffic_source == TrafficSource::TcpLifetime {
+                any_tcp_lifetime = true;
+                brief.rx_packets = brief.rx_packets.saturating_add(socket.rx_packets);
+                brief.tx_packets = brief.tx_packets.saturating_add(socket.tx_packets);
+                brief.rx_bytes = brief.rx_bytes.saturating_add(socket.rx_bytes);
+                brief.tx_bytes = brief.tx_bytes.saturating_add(socket.tx_bytes);
+                brief.tcp_retransmits =
+                    brief.tcp_retransmits.saturating_add(socket.tcp_retransmits);
+                let total_bytes = socket.rx_bytes.saturating_add(socket.tx_bytes);
+                if total_bytes > 0 {
+                    add_top_talker(&mut talkers, &socket, total_bytes);
                 }
             }
-            _ => {}
+
+            match socket.proto.as_str() {
+                "TCP" => {
+                    brief.tcp_queue_rx_bytes =
+                        brief.tcp_queue_rx_bytes.saturating_add(socket.queued_rx_bytes);
+                    brief.tcp_queue_tx_bytes =
+                        brief.tcp_queue_tx_bytes.saturating_add(socket.queued_tx_bytes);
+                    brief.tcp_listen_backlog =
+                        brief.tcp_listen_backlog.saturating_add(socket.tcp_listen_backlog);
+                }
+                "UDP" => {
+                    brief.udp_rx_alloc_bytes =
+                        brief.udp_rx_alloc_bytes.saturating_add(socket.udp_rx_alloc_bytes);
+                    brief.udp_tx_alloc_bytes =
+                        brief.udp_tx_alloc_bytes.saturating_add(socket.udp_tx_alloc_bytes);
+                    match socket.drops {
+                        Some(drops) => brief.drops = brief.drops.saturating_add(drops),
+                        None => brief.drops_complete = false,
+                    }
+                }
+                _ => {}
+            }
+
+            if socket.proto == "TCP" && socket.traffic_source != TrafficSource::TcpLifetime {
+                tcp_counters_complete = false;
+            }
+
+            if socket.family == "AF_INET" || socket.family == "AF_INET6" {
+                let device = if socket.if_index != 0 {
+                    routes.interface_name(socket.if_index)
+                } else {
+                    None
+                }
+                .unwrap_or_else(|| {
+                    inferred_interface(
+                        pid,
+                        &socket.local,
+                        &socket.remote,
+                        &socket.family,
+                        &socket.state,
+                        &mut routes,
+                    )
+                });
+                net_devices_truncated |= !add_netdev(&mut netdevs, device);
+            }
         }
 
-        if socket.proto == "TCP" && socket.traffic_source != TrafficSource::TcpLifetime {
-            tcp_counters_complete = false;
-        }
-
-        if socket.family == "AF_INET" || socket.family == "AF_INET6" {
-            let device =
-                if socket.if_index != 0 { routes.interface_name(socket.if_index) } else { None }
-                    .unwrap_or_else(|| {
-                        inferred_interface(
-                            pid,
-                            &socket.local,
-                            &socket.remote,
-                            &socket.family,
-                            &socket.state,
-                            &mut routes,
-                        )
-                    });
-            add_netdev(&mut netdevs, device);
+        if sockets.len() < crate::config::MAX_SOCKET_DETAILS {
+            sockets.push(socket);
         }
     }
+    brief.socket_details_truncated = socket_details_truncated;
+    brief.net_devices_truncated = net_devices_truncated;
 
     for (index, talker) in talkers.iter_mut().enumerate() {
         talker.rank = index + 1;
     }
     brief.tcp_counters_complete = tcp_counters_complete && tcp_diag_complete;
-    brief.rate_scope = if unique_indices
-        .iter()
-        .any(|&index| sockets[index].traffic_source == TrafficSource::TcpLifetime)
-    {
+    brief.rate_scope = if any_tcp_lifetime {
         NetworkRateScope::TcpLifetime
     } else {
         NetworkRateScope::Unavailable
@@ -1098,6 +1268,24 @@ mod tests {
             fs::create_dir_all(parent).unwrap();
         }
         fs::write(path, content).unwrap();
+    }
+
+    fn test_net_entry(inode: u64) -> NetEntry {
+        NetEntry {
+            family: "AF_INET".to_string(),
+            sock_type: "STREAM".to_string(),
+            proto: "TCP".to_string(),
+            state: "LISTEN".to_string(),
+            local: "127.0.0.1:8080".to_string(),
+            remote: "0.0.0.0:0".to_string(),
+            queued_rx_bytes: 0,
+            queued_tx_bytes: 0,
+            tcp_listen_backlog: 0,
+            udp_rx_alloc_bytes: 0,
+            udp_tx_alloc_bytes: 0,
+            drops: None,
+            inode,
+        }
     }
 
     #[test]
@@ -1653,6 +1841,78 @@ mod tests {
             .contains(&NetworkTableError { table: "tcp", error: NetworkReadError::InvalidData }));
         assert!(errors
             .contains(&NetworkTableError { table: "tcp6", error: NetworkReadError::InvalidData }));
+    }
+
+    #[test]
+    fn table_scan_rejects_files_over_the_byte_limit() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("tcp");
+        let mut content = b"  sl local_address rem_address st\n".to_vec();
+        content.resize(crate::config::MAX_NETWORK_TABLE_BYTES + 1, b'x');
+        fs::write(&path, content).unwrap();
+
+        let mut calls = 0usize;
+        let result = scan_inet_table(&path, "AF_INET", "TCP", None, |_, _| calls += 1);
+
+        assert_eq!(result, Err(NetworkReadError::LimitExceeded));
+        assert_eq!(calls, 0);
+    }
+
+    #[test]
+    fn background_observation_limit_is_bounded_and_preserves_targets() {
+        let targets: HashSet<u64> = [4242].into_iter().collect();
+        let mut builder = TableIndexBuilder::new(Some(&targets));
+        for offset in 0..crate::config::MAX_NETWORK_TABLE_BACKGROUND_OBSERVATIONS as u64 + 32 {
+            builder.observe(0, 10_000 + offset, None);
+        }
+        builder.observe(1, 4242, Some(test_net_entry(4242)));
+
+        assert_eq!(
+            builder.background_observations,
+            crate::config::MAX_NETWORK_TABLE_BACKGROUND_OBSERVATIONS
+        );
+        assert!(
+            builder.observations.len()
+                <= crate::config::MAX_NETWORK_TABLE_BACKGROUND_OBSERVATIONS + targets.len()
+        );
+
+        let mut errors = Vec::new();
+        let index = builder.finish(&mut errors);
+        assert_eq!(index.len(), 1);
+        assert!(index.contains_key(&4242));
+        assert!(errors
+            .contains(&NetworkTableError { table: "tcp", error: NetworkReadError::LimitExceeded }));
+    }
+
+    #[test]
+    fn filtered_table_scan_keeps_target_rows_after_background_limit() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        write_empty_net_tables(root);
+        let header = "  sl local_address rem_address st tx_queue:rx_queue tr tm->when retrnsmt uid timeout inode\n";
+        let mut tcp = String::from(header);
+        for offset in 0..crate::config::MAX_NETWORK_TABLE_BACKGROUND_OBSERVATIONS + 32 {
+            tcp.push_str(&format!(
+                "   1: 0100007F:1F91 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 {} 1 0000000000000000 0 0 0 0 0\n",
+                10_000 + offset
+            ));
+        }
+        tcp.push_str(
+            "   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 4242 1 0000000000000000 0 0 0 0 0\n",
+        );
+        write(&root.join("321/net/tcp"), &tcp);
+        std::env::set_var("PROCPRISM_PROC_DIR", root.to_str().unwrap());
+
+        let targets: HashSet<u64> = [4242].into_iter().collect();
+        let (index, errors) =
+            load_table_index_filtered("321", &root.join("321/net"), Some(&targets));
+
+        std::env::remove_var("PROCPRISM_PROC_DIR");
+        assert_eq!(index.len(), 1);
+        assert!(index.contains_key(&4242));
+        assert!(errors
+            .contains(&NetworkTableError { table: "tcp", error: NetworkReadError::LimitExceeded }));
     }
 
     #[test]

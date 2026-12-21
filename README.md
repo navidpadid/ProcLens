@@ -193,7 +193,7 @@ Up/Down move  Enter select  p list  i PID  q/Esc cancel
 
 The chooser accepts `Up`/`Down` (or `j`/`k`) and `Enter`; `1`/`p`/`l` opens the
 process list, `2`/`i`/`m` opens the PID prompt, and `3`/`q`/`Esc` exits. When
-the terminal has room, the welcome banner, latest release, version, and GitHub
+the terminal has room, the welcome banner, release page, version, and GitHub
 star info appear above the selection; smaller terminals use a compact version
 header. Choosing the process list opens the picker:
 
@@ -272,29 +272,46 @@ or other sources are reported as `N/A`/partial rather than filled with zeroes.
 
 ## Release Binaries
 
-Download prebuilt binaries from GitHub Releases:
+Download verified ProcPrism artifacts from the
+[GitHub Releases page](https://github.com/navidpadid/ProcLens/releases). The
+repository name remains `ProcLens`, but current release assets use the
+`procprism` name. Historical ProcLens kernel-module assets are not ProcPrism
+packages; if no ProcPrism release is listed yet, build from source using the
+instructions above.
 
-- Latest release: https://github.com/navidpadid/ProcLens/releases/latest
-- All releases: https://github.com/navidpadid/ProcLens/releases
+Release assets include glibc binaries for `x86_64` and `aarch64`, a static
+`x86_64` musl binary, Debian/RPM packages, a source archive, a CycloneDX SBOM,
+shell completions, a man page, Homebrew and AUR recipes, and signed provenance
+attestations. There is no kernel-version restriction.
 
-> Prebuilt binaries are provided for `x86_64` and `aarch64` Linux. No kernel version restriction.
-
-
-After downloading, the preferred installation/update path is to use the bundled installer scripts:
+After downloading the binary archive, verify it and use the bundled installer:
 
 ```bash
 tar xzf procprism-vX.Y.Z-linux.tar.gz
+sha256sum -c procprism-vX.Y.Z-linux.tar.gz.sha256
 cd procprism-vX.Y.Z-linux
+sha256sum -c SHA256SUMS
 sudo ./install.sh
 procprism --version
 ```
 
-Manual install/run is still possible if needed:
+`install.sh` supports `--arch amd64|arm64|amd64-musl` and `--prefix DIR`;
+`uninstall.sh` accepts `--prefix`. Manual execution remains possible:
 
 ```bash
-./amd64/procprism <PID>  # x86_64
-./arm64/procprism <PID>  # aarch64
-./amd64/procprism        # live dashboard
+./amd64/procprism <PID>  # x86_64 glibc
+./arm64/procprism <PID>  # aarch64 glibc
+./amd64-musl/procprism   # static x86_64 musl
+```
+
+Package-channel commands and `gh attestation verify` examples for provenance,
+SBOM, source, and package attestations are documented in
+[docs/RELEASE.md](docs/RELEASE.md). A local Nix flake is also provided:
+
+```bash
+nix profile install .#
+# or, after the first release tag exists:
+nix profile install github:navidpadid/ProcLens/v0.1.0
 ```
 
 See `procprism --help` for usage.
@@ -420,17 +437,23 @@ flowchart TB
 
 ```
 ProcLens/
-├── .github/            # CI/CD workflows (GitHub Actions)
-├── docs/               # Detailed documentation
+├── .github/            # CI/CD workflows, issue templates, release scripts
+├── docs/               # Contracts, support, security, release, and design docs
+├── schemas/            # Versioned public JSON Schema
+├── packaging/          # Nix, Homebrew, and AUR packaging
+├── fuzz/               # Parser fuzz targets
+├── examples/           # Asset generator and multi-thread test helper
 ├── src/                # Rust source (collector, procfs, dashboard, xray, insights, live, ui)
 │   ├── system.rs       # System CPU, memory, vmstat, load, and PSI sampling
 │   ├── process_extra.rs # Extended status, smaps rollup, cgroups, namespaces, security
-│   ├── fd.rs           # Bounded file-descriptor inventory and limits
-│   └── bin/test_multithread.rs  # Rust helper for multi-thread testing
+│   ├── cgroup.rs       # Target cgroup v2 discovery, limits, and pressure
+│   ├── scope.rs        # Process, cgroup, network-namespace, and host scope labels
+│   ├── cli.rs          # Stable CLI definition and generated-asset source
+│   └── fd.rs           # Bounded file-descriptor inventory and limits
 ├── Cargo.toml          # Rust manifest
 ├── devbox.json         # Devbox toolchain environment
 ├── build/              # Build artifacts
-└── Makefile            # Task interface (build/test/lint/e2e)
+└── Makefile            # Task interface (build/test/lint/e2e/package)
 ```
 
 ## Output Notes
@@ -469,17 +492,26 @@ Runs all unit, integration, PTY, and release-pipeline tests.
 
 ## Documentation
 
-- [TESTING.md](docs/TESTING.md) - Unit tests and troubleshooting
+- [CONTRACTS.md](docs/CONTRACTS.md) - Stable CLI, output, JSON schema, and deprecation contracts
+- [TESTING.md](docs/TESTING.md) - Unit tests, stress/soak checks, and troubleshooting
 - [TECHNICAL.md](docs/TECHNICAL.md) - Userspace data sources, memory layout, limitations
 - [KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md) - Current limitations and issue-tracking status
+- [SUPPORT.md](docs/SUPPORT.md) - Platform, libc, container, and release support policy
+- [DESIGN_PLAN.md](docs/DESIGN_PLAN.md) - Accepted roadmap and production-readiness milestones
 - [CODE_QUALITY.md](docs/CODE_QUALITY.md) - Static analysis, code formatting, best practices
 - [SCRIPTS.md](docs/SCRIPTS.md) - Devbox and automation scripts
-- [RELEASE.md](docs/RELEASE.md) - Version release process and guidelines
+- [RELEASE.md](docs/RELEASE.md) - Release, verification, upgrade, and rollback procedures
+- [PRIVACY.md](docs/PRIVACY.md) - Local-only data policy and safe diagnostic sharing
+- [MIGRATION.md](docs/MIGRATION.md) - Moving from the legacy ProcLens kernel module
 - [AGENTS.md](AGENTS.md) - Repository guidance for contributors and coding agents
 
 ## Contributing
 
-Contributions welcome! The project includes:
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) and the
+[Code of Conduct](CODE_OF_CONDUCT.md), use the bug/feature issue forms, and
+follow [GOVERNANCE.md](GOVERNANCE.md) for release and maintenance policy.
+Suspected vulnerabilities must use the private process in
+[SECURITY.md](SECURITY.md). The project includes:
 - Devbox for reproducible dev environments (`devbox shell`)
 - Make targets for build, test, lint, and Docker E2E workflows
 - `make check` with CI enforcement

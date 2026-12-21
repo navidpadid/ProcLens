@@ -6,6 +6,12 @@ use std::sync::OnceLock;
 pub const PID_INPUT_MAX: usize = 20;
 pub const MAX_SNAPSHOTS: usize = 120;
 pub const OVERVIEW_PLOT_WIDTH: usize = 32;
+pub const MAX_THREAD_DETAILS: usize = 4096;
+pub const MAX_SOCKET_FD_SCAN: usize = 16_384;
+pub const MAX_SOCKET_DETAILS: usize = 4096;
+pub const MAX_NETWORK_DEVICES: usize = 256;
+pub const MAX_NETWORK_TABLE_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_NETWORK_TABLE_BACKGROUND_OBSERVATIONS: usize = 16_384;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Theme {

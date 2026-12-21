@@ -1,0 +1,181 @@
+name: Packaging
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      source_sha:
+        description: Exact source commit to build
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  crate-and-assets:
+    name: crates.io package and CLI assets
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+
+      - name: Validate generated assets
+        run: make test-assets
+
+      - name: Verify crates.io package
+        run: make package-check
+
+      - name: Install from the crate
+        run: |
+          root="$(mktemp -d)"
+          cargo install --path . --root "$root" --locked
+          test -x "$root/bin/procprism"
+          test ! -e "$root/bin/test_multithread"
+          "$root/bin/procprism" --version
+
+  deb-rpm:
+    name: Debian and RPM packages (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-22.04
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+
+      - name: Install package builders
+        run: |
+          cargo install cargo-deb --version 2.12.0 --locked
+          cargo install cargo-generate-rpm --version 0.16.1 --locked
+
+      - name: Build packages
+        run: |
+          make package-deb
+          make package-rpm
+          mkdir -p dist/packages
+          cp target/debian/*.deb dist/packages/
+          cp target/generate-rpm/*.rpm dist/packages/
+
+      - name: Install on Debian
+        run: |
+          docker run --rm -v "$PWD/dist/packages:/packages:ro" \
+            debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c \
+            sh -eu -c 'apt-get update >/dev/null && apt-get install -y /packages/*.deb >/dev/null && procprism --version && test -s /usr/share/man/man1/procprism.1.gz && test -s /usr/share/bash-completion/completions/procprism'
+
+      - name: Install on Fedora
+        run: |
+          docker run --rm -v "$PWD/dist/packages:/packages:ro" \
+            fedora:40@sha256:3c86d25fef9d2001712bc3d9b091fc40cf04be4767e48f1aa3b785bf58d300ed \
+            sh -eu -c 'dnf install -y /packages/*.rpm >/dev/null && procprism --version && test -s /usr/share/man/man1/procprism.1 && test -s /usr/share/bash-completion/completions/procprism'
+
+      - name: Upload packages
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: packages-${{ matrix.arch }}
+          path: dist/packages/
+          if-no-files-found: error
+          retention-days: 30
+
+  nix:
+    name: Nix flake
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Build and check flake
+        run: |
+          nix build .# --print-build-logs
+          ./result/bin/procprism --version
+          test -s result/share/man/man1/procprism.1.gz
+          nix flake check
+
+  homebrew:
+    name: Homebrew formula
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+
+      - name: Set up Homebrew
+        uses: Homebrew/actions/setup-homebrew@0b16b605ebbe8881267b416ec353d8c56db035f2 # 2026.12.16.1
+
+      - name: Render and install local formula
+        run: |
+          version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)"
+          archive="$RUNNER_TEMP/procprism-$version.tar.gz"
+          git archive --format=tar.gz --prefix="ProcLens-$version/" \
+            --output="$archive" HEAD
+          sha256="$(sha256sum "$archive" | awk '{print $1}')"
+          bash packaging/scripts/render.sh "$version" \
+            "file://$archive" "$sha256" "$RUNNER_TEMP/rendered"
+          brew install --build-from-source "$RUNNER_TEMP/rendered/homebrew/procprism.rb"
+          brew test procprism
+          procprism --version
+
+  aur:
+    name: Arch User Repository package
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+
+      - name: Build and install in Arch Linux
+        run: |
+          version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)"
+          archive="$RUNNER_TEMP/procprism-$version.tar.gz"
+          git archive --format=tar.gz --prefix="ProcLens-$version/" \
+            --output="$archive" HEAD
+          sha256="$(sha256sum "$archive" | awk '{print $1}')"
+          bash packaging/scripts/render.sh "$version" \
+            "file:///tmp/procprism-$version.tar.gz" "$sha256" "$RUNNER_TEMP/rendered"
+          docker run --rm \
+            -v "$RUNNER_TEMP/rendered/aur:/pkg" \
+            -v "$archive:/tmp/procprism-$version.tar.gz:ro" \
+            archlinux:base-devel@sha256:77c25013573c376b92eb96021aa0e2920d7430c0cb81c44dcfe98838d4b05b4a \
+            bash -eu -c '
+              pacman -Sy --noconfirm --needed base-devel git sudo >/dev/null
+              useradd -m builder
+              echo "builder ALL=(ALL) NOPASSWD: ALL" >> /etc/sudoers
+              chown -R builder:builder /pkg
+              cd /pkg
+              sudo -u builder makepkg -si --noconfirm
+              procprism --version
+              test -s /usr/share/man/man1/procprism.1.gz
+            '

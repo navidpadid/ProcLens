@@ -808,7 +808,7 @@ fn startup_chooser_navigates_and_opens_process_list() {
     wait_for_startup_chooser(&mut child, &mut output);
     assert!(contains(&output, b"Live process list"));
     assert!(contains(&output, b"Enter a PID"));
-    assert!(contains(&output, b"latest release:"));
+    assert!(contains(&output, b"releases:"));
     assert!(contains(&output, b"version:"));
     assert!(contains(&output, b"like ProcPrism?"));
 
@@ -948,4 +948,91 @@ fn picker_resize_keeps_synchronized_frame_bounded() {
     let frame = &output[start..start + end];
     let line_count = frame.iter().filter(|&&byte| byte == b'\n').count() + 1;
     assert!(line_count <= 6, "resized frame has {line_count} lines: {frame:?}");
+}
+
+fn child_rss_kib(pid: pid_t) -> Option<u64> {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    status
+        .lines()
+        .find(|line| line.starts_with("VmRSS:"))
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|value| value.parse().ok())
+}
+
+#[test]
+#[ignore = "soak test; run through make soak"]
+fn live_soak_tracks_memory_growth_and_input_latency() {
+    let seconds = std::env::var("PROCPRISM_SOAK_SECS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(20);
+    let max_growth_kib = std::env::var("PROCPRISM_SOAK_MAX_RSS_GROWTH_KIB")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(32 * 1024);
+    let max_latency_ms = std::env::var("PROCPRISM_SOAK_MAX_LATENCY_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(750);
+
+    let proc = fake_proc(&[123]);
+    let mut child = spawn_pty(proc.path(), None);
+    child.set_winsize(32, 120);
+    let mut output = Vec::new();
+    open_process_list(&mut child, &mut output);
+    child.send(b"\r");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
+        output,
+        b"PROC PRISM - LIVE VIEW"
+    )));
+
+    let warmup = Instant::now();
+    while warmup.elapsed() < Duration::from_secs(2) {
+        let _ = child.read_available(&mut output, Duration::from_millis(100));
+    }
+    let baseline = child_rss_kib(child.pid).unwrap_or(0);
+    let mut max_latency = Duration::ZERO;
+    let mut xray = false;
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(seconds) {
+        output.clear();
+        let input_started = Instant::now();
+        if xray {
+            child.send(b"1");
+            assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
+                output,
+                b"PROC PRISM - LIVE VIEW"
+            )));
+        } else {
+            child.send(b"x");
+            assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| contains(
+                output,
+                b"PROC PRISM - X-RAY"
+            )));
+        }
+        max_latency = max_latency.max(input_started.elapsed());
+        xray = !xray;
+        let _ = child.read_available(&mut output, Duration::from_millis(200));
+    }
+    let final_rss = child_rss_kib(child.pid).unwrap_or(baseline);
+
+    child.send(b"q");
+    let status = child
+        .wait_with_output(&mut output, Duration::from_secs(5))
+        .expect("live process did not exit after q");
+    assert!(libc::WIFEXITED(status), "child did not exit normally: {status}");
+    assert_eq!(libc::WEXITSTATUS(status), 0);
+    assert!(child.slave_is_cooked(), "live mode left terminal in raw mode");
+
+    let growth = final_rss.saturating_sub(baseline);
+    println!(
+        "{{\"duration_s\":{seconds},\"baseline_rss_kib\":{baseline},\"final_rss_kib\":{final_rss},\"growth_kib\":{growth},\"max_input_latency_ms\":{}}}",
+        max_latency.as_millis()
+    );
+    assert!(growth <= max_growth_kib, "RSS grew by {growth} KiB");
+    assert!(
+        max_latency <= Duration::from_millis(max_latency_ms),
+        "input latency reached {:?}",
+        max_latency
+    );
 }

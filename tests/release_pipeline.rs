@@ -66,11 +66,45 @@ fn release_tag_creation_fails_when_local_tag_exists() {
 fn release_bundle_has_verified_archive_and_installer_validation() {
     let package = TempDir::new().unwrap();
     let root = package.path();
-    for arch in ["amd64", "arm64"] {
+    for arch in ["amd64", "arm64", "amd64-musl"] {
         let binary_dir = root.join(format!("dist/artifacts/binaries-{arch}"));
         fs::create_dir_all(&binary_dir).unwrap();
         write_executable(&binary_dir.join("procprism"), "#!/bin/sh\necho 'procprism 1.2.3'\n");
     }
+    let assets = root.join("dist/artifacts/assets");
+    fs::create_dir_all(assets.join("man")).unwrap();
+    for asset in
+        ["procprism.bash", "_procprism", "procprism.fish", "procprism.elv", "_procprism.ps1"]
+    {
+        fs::write(assets.join(asset), format!("{asset}\n")).unwrap();
+    }
+    fs::write(assets.join("man/procprism.1"), ".TH procprism 1\n").unwrap();
+    let sbom_dir = root.join("dist/artifacts/sbom");
+    fs::create_dir_all(&sbom_dir).unwrap();
+    fs::write(
+        sbom_dir.join("procprism-sbom.cdx.json"),
+        r#"{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "metadata": {
+    "component": {"name": "procprism", "version": "1.2.3"},
+    "properties": [
+      {"name": "procprism:release_tag", "value": "v1.2.3"},
+      {"name": "procprism:source_sha", "value": "0123456789012345678901234567890123456789"}
+    ]
+  },
+  "components": [{"name": "serde", "version": "1.0.0"}]
+}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("schemas")).unwrap();
+    fs::copy(
+        repo_root().join("schemas/procprism-v1.schema.json"),
+        root.join("schemas/procprism-v1.schema.json"),
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("docs")).unwrap();
+    fs::copy(repo_root().join("docs/CONTRACTS.md"), root.join("docs/CONTRACTS.md")).unwrap();
     fs::copy(repo_root().join("LICENSE"), root.join("LICENSE")).unwrap();
     let github_output = root.join("github-output");
     fs::write(&github_output, "").unwrap();
@@ -118,10 +152,18 @@ fn release_bundle_has_verified_archive_and_installer_validation() {
     for entry in [
         "amd64/procprism",
         "arm64/procprism",
+        "amd64-musl/procprism",
+        "completions/procprism.bash",
+        "completions/_procprism",
+        "man/procprism.1",
+        "schemas/procprism-v1.schema.json",
+        "docs/CONTRACTS.md",
+        "sbom/procprism.cdx.json",
         "install.sh",
         "uninstall.sh",
         "README-QUICKSTART.md",
         "LICENSE",
+        "SHA256SUMS",
     ] {
         assert!(package_dir.join(entry).is_file(), "missing {entry}");
     }
@@ -146,7 +188,7 @@ fn release_bundle_has_verified_archive_and_installer_validation() {
     let installer = fs::read_to_string(package_dir.join("install.sh")).unwrap();
     assert!(installer.contains("tmp=\"$(mktemp /usr/local/bin/.procprism.XXXXXX)\""));
     assert!(installer.contains("install -m 0755 \"$src_bin\" \"$tmp\""));
-    assert!(installer.contains("mv -f \"$tmp\" /usr/local/bin/procprism"));
+    assert!(installer.contains("mv -f \"$tmp\" \"$bin_dir/procprism\""));
     assert!(!installer.contains("install -m 0755 \"$src_bin\" /usr/local/bin/procprism"));
 }
 
@@ -159,6 +201,11 @@ fn e2e_uses_explicit_ca_bundle_build_branches() {
     ));
     assert!(script.contains("docker build -f Dockerfile.e2e -t procprism-e2e ."));
     run(Command::new("bash").arg("-n").arg(repo_root().join("tests/e2e.sh")));
+
+    let dockerfile = fs::read_to_string(repo_root().join("Dockerfile.e2e")).unwrap();
+    assert!(dockerfile.contains("cargo build --release --example test_multithread"));
+    assert!(dockerfile.contains("target/release/examples/test_multithread"));
+    assert!(!dockerfile.contains("cp target/release/test_multithread"));
 }
 
 #[test]
@@ -169,6 +216,8 @@ fn release_workflow_serializes_main_and_verifies_source() {
     assert!(workflow
         .contains("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'"));
     assert!(workflow.contains("source_sha: ${{ steps.source.outputs.sha }}"));
+    assert!(workflow.contains("git merge-base --is-ancestor"));
+    assert!(workflow.contains("is not on origin/main"));
     assert!(workflow.contains("ref: ${{ needs.prepare_release.outputs.source_sha }}"));
     assert!(workflow.contains("overwrite_files: false"));
     assert!(workflow.contains("fail_on_unmatched_files: true"));
@@ -177,12 +226,156 @@ fn release_workflow_serializes_main_and_verifies_source() {
     assert!(build_job.contains("- verify"));
     let publish_job = workflow.split("publish_release:").nth(1).unwrap();
     assert!(publish_job.contains("- verify"));
-    assert!(workflow.contains("uses: dtolnay/rust-toolchain@1.75.0"));
+    assert!(workflow.contains("toolchain: 1.75.0"));
     assert!(workflow.contains("run: make test-msrv"));
+    assert!(workflow.contains("run: make validate-schema"));
+    assert!(workflow.contains("run: make package-check"));
+    assert!(workflow.contains("x86_64-unknown-linux-musl"));
+    assert!(workflow.contains("alpine:3.20@sha256:"));
+    assert!(workflow.contains("actions/attest@"));
+    assert!(workflow.contains("run: cargo publish --locked"));
+    assert!(workflow.contains("dist/artifacts/packages-amd64/*.deb"));
+    assert!(workflow.contains("dist/artifacts/packages-arm64/*.rpm"));
+    assert!(workflow.contains("procprism.rb"));
+    assert!(workflow.contains("procprism.SRCINFO"));
+    assert!(workflow.contains("steps.recipes.outputs.source_archive"));
+    assert!(workflow.contains("--predicate-type https://cyclonedx.org/bom"));
+    assert!(!workflow.contains("--predicate-type https://cyclonedx.org/bom/v1.5"));
+    assert!(workflow.contains("runner: ubuntu-22.04-arm"));
+    assert!(workflow.contains("source_sha: ${{ needs.prepare_release.outputs.source_sha }}"));
+
+    let packaging =
+        fs::read_to_string(repo_root().join(".github/workflows/packaging.yml")).unwrap();
+    assert!(packaging.contains("Exact source commit to build"));
+    assert_eq!(packaging.matches("ref: ${{ inputs.source_sha || github.sha }}").count(), 5);
 
     let ci = fs::read_to_string(repo_root().join(".github/workflows/ci.yml")).unwrap();
-    assert!(ci.contains("uses: dtolnay/rust-toolchain@1.75.0"));
+    assert!(ci.contains("toolchain: 1.75.0"));
     assert!(ci.contains("run: make test-msrv"));
+}
+
+#[test]
+fn workflows_pin_third_party_actions_to_full_commits() {
+    for entry in fs::read_dir(repo_root().join(".github/workflows")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("yml") {
+            continue;
+        }
+        let workflow = fs::read_to_string(&path).unwrap();
+        for line in workflow.lines().filter(|line| line.trim_start().starts_with("uses:")) {
+            let uses = line.trim_start().trim_start_matches("uses:").trim();
+            if uses.starts_with("./") {
+                continue;
+            }
+            let reference = uses
+                .rsplit_once('@')
+                .map(|(_, reference)| reference)
+                .unwrap_or_else(|| panic!("action without a ref in {}: {line}", path.display()));
+            let sha = reference.split_whitespace().next().unwrap();
+            assert_eq!(sha.len(), 40, "unpinned action in {}: {line}", path.display());
+            assert!(
+                sha.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                "non-SHA action ref in {}: {line}",
+                path.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn procprism_version_ignores_legacy_proc_lens_tags() {
+    let repo = TempDir::new().unwrap();
+    run(Command::new("git").arg("init").arg("--quiet").current_dir(repo.path()));
+    run(Command::new("git")
+        .args(["config", "user.name", "ProcPrism Tests"])
+        .current_dir(repo.path()));
+    run(Command::new("git")
+        .args(["config", "user.email", "procprism@example.invalid"])
+        .current_dir(repo.path()));
+    fs::write(repo.path().join("Makefile"), "legacy\n").unwrap();
+    run(Command::new("git").args(["add", "Makefile"]).current_dir(repo.path()));
+    run(Command::new("git").args(["commit", "--quiet", "-m", "legacy"]).current_dir(repo.path()));
+    run(Command::new("git").args(["tag", "v3.0.1"]).current_dir(repo.path()));
+    fs::write(
+        repo.path().join("Cargo.toml"),
+        "[package]\nname = \"procprism\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    run(Command::new("git").args(["add", "Cargo.toml"]).current_dir(repo.path()));
+    run(Command::new("git")
+        .args(["commit", "--quiet", "-m", "userspace"])
+        .current_dir(repo.path()));
+    run(Command::new("git").args(["tag", "v0.1.0"]).current_dir(repo.path()));
+
+    let output = repo.path().join("version-output");
+    fs::write(&output, "").unwrap();
+    run(Command::new("bash")
+        .arg(repo_root().join(".github/scripts/release/get-current-version.sh"))
+        .current_dir(repo.path())
+        .env("GITHUB_OUTPUT", &output));
+    let version = fs::read_to_string(output).unwrap();
+    assert!(version.contains("tag=v0.1.0"), "{version}");
+    assert!(version.contains("version=0.1.0"), "{version}");
+
+    let valid = Command::new("bash")
+        .arg(repo_root().join(".github/scripts/release/validate-release-version.sh"))
+        .current_dir(repo.path())
+        .env("RELEASE_VERSION", "0.1.0")
+        .output()
+        .unwrap();
+    assert!(valid.status.success());
+    let invalid = Command::new("bash")
+        .arg(repo_root().join(".github/scripts/release/validate-release-version.sh"))
+        .current_dir(repo.path())
+        .env("RELEASE_VERSION", "3.0.2")
+        .output()
+        .unwrap();
+    assert!(!invalid.status.success());
+}
+
+#[test]
+fn source_archive_and_recipes_use_the_same_checksum() {
+    let output_dir = TempDir::new().unwrap();
+    let github_output = output_dir.path().join("github-output");
+    let output = run(Command::new("bash")
+        .arg(repo_root().join(".github/scripts/release/prepare-package-recipes.sh"))
+        .current_dir(repo_root())
+        .env("RELEASE_TAG", "v0.1.0")
+        .env("RELEASE_VERSION", "0.1.0")
+        .env("SOURCE_SHA", "HEAD")
+        .env("GITHUB_REPOSITORY", "navidpadid/ProcLens")
+        .env("GITHUB_OUTPUT", &github_output)
+        .arg(output_dir.path()));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Created"));
+
+    let source_archive = output_dir.path().join("procprism-v0.1.0-source.tar.gz");
+    let recipe_dir = output_dir.path().join("package-recipes");
+    assert!(source_archive.is_file());
+    assert!(recipe_dir.join("homebrew/procprism.rb").is_file());
+    assert!(recipe_dir.join("aur/PKGBUILD").is_file());
+    assert!(recipe_dir.join("aur/.SRCINFO").is_file());
+    assert!(recipe_dir.join("aur/procprism.SRCINFO").is_file());
+    assert_eq!(
+        fs::read(recipe_dir.join("aur/.SRCINFO")).unwrap(),
+        fs::read(recipe_dir.join("aur/procprism.SRCINFO")).unwrap()
+    );
+
+    let listing = run(Command::new("tar").arg("-tzf").arg(&source_archive));
+    let listing = String::from_utf8_lossy(&listing.stdout);
+    assert!(listing.contains("ProcLens-0.1.0/Cargo.toml"));
+    assert!(listing.contains("ProcLens-0.1.0/src/main.rs"));
+
+    let checksum = run(Command::new("sha256sum").arg(&source_archive));
+    let checksum = String::from_utf8_lossy(&checksum.stdout);
+    let checksum = checksum.split_whitespace().next().unwrap();
+    let source_url = "https://github.com/navidpadid/ProcLens/releases/download/v0.1.0/procprism-v0.1.0-source.tar.gz";
+    let formula = fs::read_to_string(recipe_dir.join("homebrew/procprism.rb")).unwrap();
+    assert!(formula.contains(source_url));
+    assert!(formula.contains(checksum));
+    let pkgbuild = fs::read_to_string(recipe_dir.join("aur/PKGBUILD")).unwrap();
+    assert!(pkgbuild.contains(source_url));
+    assert!(pkgbuild.contains(checksum));
+    assert!(fs::read_to_string(github_output).unwrap().contains("procprism-v0.1.0-source.tar.gz"));
 }
 
 #[test]

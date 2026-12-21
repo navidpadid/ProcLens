@@ -1,61 +1,5 @@
-use clap::{ArgAction, Parser};
+use procprism::cli::{self, Args};
 use procprism::{collector, config, json, live, render, util};
-use std::path::PathBuf;
-
-#[derive(Parser, Debug)]
-#[command(
-    name = "procprism",
-    version = env!("PROCPRISM_VERSION"),
-    about = "Pure userspace process inspector"
-)]
-struct Args {
-    /// PID to inspect (one-shot mode). Omit for live dashboard.
-    pid: Option<String>,
-
-    /// Limit one-shot output to a section (repeatable or comma-separated).
-    #[arg(short = 's', long = "section", value_name = "SECTION", value_delimiter = ',')]
-    sections: Vec<String>,
-
-    /// Print a compact one-shot report.
-    #[arg(long, action = ArgAction::SetTrue)]
-    compact: bool,
-
-    /// Emit a stable versioned JSON document for one-shot output.
-    #[arg(long, action = ArgAction::SetTrue)]
-    json: bool,
-
-    /// Select the UI color theme.
-    #[arg(long, value_name = "THEME", value_parser = ["dark", "light", "mono"])]
-    theme: Option<String>,
-
-    /// Use ASCII-only terminal rendering.
-    #[arg(long, action = ArgAction::SetTrue, conflicts_with = "no_ascii")]
-    ascii: bool,
-
-    /// Disable configured ASCII-only terminal rendering.
-    #[arg(long, action = ArgAction::SetTrue)]
-    no_ascii: bool,
-
-    /// Persist the effective theme and ASCII setting.
-    #[arg(long, action = ArgAction::SetTrue)]
-    save_config: bool,
-
-    /// Read and write configuration at this path.
-    #[arg(long, value_name = "PATH")]
-    config: Option<PathBuf>,
-}
-
-fn parse_sections(values: &[String]) -> Result<Vec<render::Section>, String> {
-    let mut sections = Vec::new();
-    for value in values {
-        let section =
-            render::Section::parse(value).ok_or_else(|| format!("invalid section: {value}"))?;
-        if !sections.contains(&section) {
-            sections.push(section);
-        }
-    }
-    Ok(sections)
-}
 
 fn main() {
     #[cfg(unix)]
@@ -63,7 +7,7 @@ fn main() {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
 
-    let args = Args::parse();
+    let args = <Args as clap::Parser>::parse();
     if let Some(path) = args.config.clone() {
         config::set_config_path(path);
     }
@@ -78,11 +22,11 @@ fn main() {
     }
     config::apply_settings(settings);
 
-    let sections = match parse_sections(&args.sections) {
+    let sections = match cli::parse_sections(&args.sections) {
         Ok(sections) => sections,
         Err(error) => {
             eprintln!("error: {}", util::terminal_safe(&error));
-            eprintln!("hint: choose from all, process, memory, network, io, threads");
+            eprintln!("hint: choose from all, process, memory, network, io, threads, cgroup");
             std::process::exit(2);
         }
     };

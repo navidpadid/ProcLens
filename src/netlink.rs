@@ -106,6 +106,8 @@ mod imp {
     use netlink_sys::{protocols::NETLINK_SOCK_DIAG, Socket, SocketAddr};
 
     const NETLINK_TIMEOUT: Duration = Duration::from_millis(250);
+    const MAX_TCP_DIAG_ENTRIES: usize = 65_536;
+    const MAX_UNIX_DIAG_ENTRIES: usize = 65_536;
 
     pub fn available_for(pid: &str) -> bool {
         use std::os::unix::fs::MetadataExt;
@@ -253,8 +255,15 @@ mod imp {
                                 "truncated TCP_INFO attribute",
                             )
                         })?;
+                        let inode = response.header.inode as u64;
+                        if !stats.contains_key(&inode) && stats.len() >= MAX_TCP_DIAG_ENTRIES {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "TCP sock_diag entry limit exceeded",
+                            ));
+                        }
                         stats.insert(
-                            response.header.inode as u64,
+                            inode,
                             TcpDiagStats {
                                 if_index: response.header.socket_id.interface_id,
                                 ..tcp
@@ -278,6 +287,12 @@ mod imp {
         let mut entries = Vec::new();
         dump_messages(request, |message| {
             if let SockDiagMessage::UnixResponse(response) = message {
+                if entries.len() >= MAX_UNIX_DIAG_ENTRIES {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Unix sock_diag entry limit exceeded",
+                    ));
+                }
                 entries.push(unix_entry_from_response(&response));
             }
             Ok(())

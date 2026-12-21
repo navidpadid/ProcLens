@@ -213,6 +213,11 @@ fn parse_description(bytes: &[u8]) -> Option<ExecutableDescription> {
     })
 }
 
+#[cfg(feature = "fuzzing")]
+pub(crate) fn fuzz_parse_description(bytes: &[u8]) {
+    let _ = parse_description(bytes);
+}
+
 impl ExecutableDescription {
     fn layout(&self, maps: &[MapEntry], exe_path: &str) -> Option<ExecutableLayout> {
         let bias = if self.elf_type == ET_EXEC {

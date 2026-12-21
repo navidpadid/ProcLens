@@ -6,9 +6,20 @@ if [[ -z "${GITHUB_OUTPUT:-}" ]]; then
 	exit 1
 fi
 
-latest_tag="$(git describe --tags --abbrev=0 2>/dev/null || echo "v0.0.0")"
+latest_tag=""
+while IFS= read -r tag; do
+	[[ -n "$tag" ]] || continue
+	if git show "$tag:Cargo.toml" 2>/dev/null | grep -q '^name = "procprism"$'; then
+		latest_tag="$tag"
+		break
+	fi
+done < <(git tag --sort=-version:refname 2>/dev/null || true)
+
+if [[ -z "$latest_tag" ]]; then
+	latest_tag="v0.0.0"
+fi
 version="${latest_tag#v}"
 
 echo "tag=$latest_tag" >> "$GITHUB_OUTPUT"
 echo "version=$version" >> "$GITHUB_OUTPUT"
-echo "Current version: $version"
+echo "Current ProcPrism version: $version"

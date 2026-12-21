@@ -5,6 +5,40 @@ edition = "2021"
 description = "Pure userspace Rust process inspector"
 license = "MIT"
 rust-version = "1.75"
+readme = "README.md"
+repository = "https://github.com/navidpadid/ProcLens"
+homepage = "https://github.com/navidpadid/ProcLens"
+documentation = "https://github.com/navidpadid/ProcLens/blob/main/docs/TECHNICAL.md"
+keywords = ["linux", "process", "procfs", "monitoring", "tui"]
+categories = ["command-line-utilities", "os::linux-apis"]
+include = [
+    "AGENTS.md",
+    "src/**",
+    "benches/**",
+    "examples/**",
+    "tests/**",
+    "docs/**",
+    "schemas/**",
+    "packaging/**",
+    ".github/**",
+    "build.rs",
+    "Cargo.toml",
+    "Cargo.lock",
+    "CHANGELOG.md",
+    "CODE_OF_CONDUCT.md",
+    "CONTRIBUTING.md",
+    "Dockerfile.e2e",
+    "GOVERNANCE.md",
+    "LICENSE",
+    "Makefile",
+    "README.md",
+    "SECURITY.md",
+    "rustfmt.toml",
+]
+
+[features]
+fuzzing = []
+asset-gen = ["dep:clap_complete", "dep:clap_mangen"]
 
 [dependencies]
 clap = { version = "=4.5.4", features = ["derive"] }
@@ -14,6 +48,8 @@ crossterm = "0.27"
 goblin = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+clap_complete = { version = "=4.5.3", optional = true }
+clap_mangen = { version = "=0.2.20", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 netlink-packet-core = "0.7"
@@ -29,3 +65,46 @@ criterion = "0.5"
 [[bench]]
 name = "snapshot"
 harness = false
+
+[[example]]
+name = "generate_assets"
+required-features = ["asset-gen"]
+
+[[example]]
+name = "test_multithread"
+
+[package.metadata.deb]
+name = "procprism"
+maintainer = "Navid Malekghaini <navid.malekghaini@navid-malekghaini.r8.ubvm.nutanix.com>"
+copyright = "2026, ProcPrism contributors"
+license-file = ["LICENSE", "0"]
+section = "utils"
+priority = "optional"
+extended-description = "Inspect process memory, CPU, sockets, I/O, threads, descriptors, and cgroup v2 pressure through Linux procfs without a kernel module."
+depends = "$auto"
+assets = [
+    ["target/release/procprism", "usr/bin/procprism", "755"],
+    ["build/assets/man/procprism.1", "usr/share/man/man1/procprism.1", "644"],
+    ["build/assets/procprism.bash", "usr/share/bash-completion/completions/procprism", "644"],
+    ["build/assets/_procprism", "usr/share/zsh/vendor-completions/_procprism", "644"],
+    ["build/assets/procprism.fish", "usr/share/fish/vendor_completions.d/procprism.fish", "644"],
+    ["schemas/procprism-v1.schema.json", "usr/share/procprism/schemas/procprism-v1.schema.json", "644"],
+    ["docs/CONTRACTS.md", "usr/share/doc/procprism/CONTRACTS.md", "644"],
+    ["README.md", "usr/share/doc/procprism/README.md", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "procprism"
+license = "MIT"
+summary = "Pure userspace Linux process inspector"
+assets = [
+    { source = "target/release/procprism", dest = "/usr/bin/procprism", mode = "0755" },
+    { source = "build/assets/man/procprism.1", dest = "/usr/share/man/man1/procprism.1", mode = "0644" },
+    { source = "build/assets/procprism.bash", dest = "/usr/share/bash-completion/completions/procprism", mode = "0644" },
+    { source = "build/assets/_procprism", dest = "/usr/share/zsh/vendor-completions/_procprism", mode = "0644" },
+    { source = "build/assets/procprism.fish", dest = "/usr/share/fish/vendor_completions.d/procprism.fish", mode = "0644" },
+    { source = "schemas/procprism-v1.schema.json", dest = "/usr/share/procprism/schemas/procprism-v1.schema.json", mode = "0644" },
+    { source = "docs/CONTRACTS.md", dest = "/usr/share/doc/procprism/CONTRACTS.md", mode = "0644" },
+    { source = "README.md", dest = "/usr/share/doc/procprism/README.md", mode = "0644" },
+]
+auto-req = "no"

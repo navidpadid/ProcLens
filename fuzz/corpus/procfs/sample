@@ -1,0 +1,11 @@
+123 (my proc) S 1 123 123 0 -1 4194304 100 0 5 0 10 20 0 0 20 0 1 0 12345 1000 100 0 0 0
+Name:	foo
+VmRSS:	1024 kB
+rchar: 1000
+wchar: 2000
+syscr: 1
+syscw: 2
+read_bytes: 3
+write_bytes: 4
+cancelled_write_bytes: 0
+00400000-00401000 r-xp 00000000 00:00 0 /bin/foo

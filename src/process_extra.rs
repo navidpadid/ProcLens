@@ -2,7 +2,10 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+use crate::cgroup::parse_cgroups;
 use crate::config::proc_root;
+
+pub use crate::cgroup::CgroupEntry;
 
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct ProcessExtra {
@@ -61,13 +64,6 @@ pub struct SmapsRollup {
     pub swap_kb: Option<u64>,
     pub swap_pss_kb: Option<u64>,
     pub locked_kb: Option<u64>,
-}
-
-#[derive(Debug, Clone, Default, serde::Serialize)]
-pub struct CgroupEntry {
-    pub id: u32,
-    pub controllers: Vec<String>,
-    pub path: String,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize)]
@@ -133,6 +129,17 @@ impl ProcessExtra {
     pub fn collect(pid: &str) -> Self {
         let root = proc_root();
         let base = root.join(pid);
+        let (cgroups, cgroup_error) = read_cgroups(&base);
+        Self::collect_with_cgroups(pid, cgroups, cgroup_error)
+    }
+
+    pub fn collect_with_cgroups(
+        pid: &str,
+        cgroups: Vec<CgroupEntry>,
+        cgroup_error: Option<String>,
+    ) -> Self {
+        let root = proc_root();
+        let base = root.join(pid);
         let (status, mut security) = fs::read(base.join("status"))
             .ok()
             .map(|bytes| parse_status(&String::from_utf8_lossy(&bytes)))
@@ -141,7 +148,6 @@ impl ProcessExtra {
 
         let schedstat = read_schedstat(&base);
         let (smaps_rollup, smaps_error) = read_smaps_rollup(&base);
-        let (cgroups, cgroup_error) = read_cgroups(&base);
         let namespaces =
             NAMESPACE_KINDS.iter().map(|kind| read_namespace(&root, &base, kind)).collect();
         let paths = ProcessPaths {
@@ -335,45 +341,6 @@ fn read_smaps_rollup(base: &Path) -> (Option<SmapsRollup>, Option<String>) {
         },
         Err(error) => (None, Some(error)),
     }
-}
-
-fn parse_cgroups(content: &str) -> (Vec<CgroupEntry>, Option<String>) {
-    let mut entries = Vec::new();
-    let mut first_error = None;
-
-    for (index, line) in content.lines().enumerate() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let mut parts = line.splitn(3, ':');
-        let id = parts.next().unwrap_or("").trim();
-        let controllers = parts.next();
-        let path = parts.next();
-        let parsed = match (controllers, path) {
-            (Some(controllers), Some(path)) => match id.parse::<u32>() {
-                Ok(id) => Some(CgroupEntry {
-                    id,
-                    controllers: if controllers.is_empty() {
-                        Vec::new()
-                    } else {
-                        controllers.split(',').map(str::to_string).collect()
-                    },
-                    path: path.to_string(),
-                }),
-                Err(_) => None,
-            },
-            _ => None,
-        };
-        match parsed {
-            Some(entry) => entries.push(entry),
-            None if first_error.is_none() => {
-                first_error = Some(format!("invalid cgroup line {}: {line}", index + 1))
-            }
-            None => {}
-        }
-    }
-
-    (entries, first_error)
 }
 
 fn read_cgroups(base: &Path) -> (Vec<CgroupEntry>, Option<String>) {

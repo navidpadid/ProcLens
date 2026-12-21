@@ -403,7 +403,7 @@ pub(crate) fn render_parts(
     } else {
         lines.extend(match state.view {
             XrayView::Insights => insights_view(snapshot, history, state.baseline.as_ref(), width),
-            XrayView::System => system_view(&snapshot.system, width),
+            XrayView::System => system_view(snapshot, width),
             XrayView::Files => files_view(snapshot, width),
             XrayView::Timeline => {
                 timeline_view(snapshot, history, state.baseline.as_ref(), width, snapshot_total)
@@ -792,7 +792,8 @@ fn finding_panels(findings: &[Insight], width: usize) -> Vec<Line> {
     lines
 }
 
-fn system_view(system: &SystemSnapshot, width: usize) -> Vec<Line> {
+fn system_view(snapshot: &Snapshot, width: usize) -> Vec<Line> {
+    let system = &snapshot.system;
     let mut lines = Vec::new();
     if !system.cpu.available || !system.memory.available {
         let mut missing = Vec::new();
@@ -806,6 +807,8 @@ fn system_view(system: &SystemSnapshot, width: usize) -> Vec<Line> {
         lines.push(Line::new());
     }
     lines.extend(system_cards(system, width));
+    lines.push(Line::new());
+    lines.extend(crate::dashboard::cgroup_panel(snapshot, width));
     lines.push(Line::new());
     lines.extend(cpu_panel(system, width));
     lines.push(Line::new());
@@ -852,7 +855,7 @@ fn system_cards(system: &SystemSnapshot, width: usize) -> Vec<Line> {
         system.cpu.cores.len().to_string()
     };
     let cpu_card = ui::metric_card(
-        "System CPU",
+        "Host CPU",
         "busy",
         Line::new().styled(cpu, Style::new().tone(Tone::Accent).bold()),
         Line::new().styled(
@@ -878,7 +881,7 @@ fn system_cards(system: &SystemSnapshot, width: usize) -> Vec<Line> {
         .filter(|(_, total)| *total > 0)
         .map(|(used, total)| used as f64 * 100.0 / total as f64);
     let memory_card = ui::metric_card(
-        "System memory",
+        "Host memory",
         "used",
         Line::new().styled(
             used_ratio.map(|ratio| format!("{ratio:.2}%")).unwrap_or_else(|| "N/A".to_string()),
@@ -1094,11 +1097,11 @@ fn pressure_panel(system: &SystemSnapshot, width: usize) -> Vec<Line> {
         psi_line("Memory", &system.pressure.memory, width),
         psi_line("I/O", &system.pressure.io, width),
         Line::new().styled(
-            "PSI values are system-wide stall percentages; 0.00% is best.",
+            "Host-wide PSI stall percentages; 0.00% is best.",
             Style::new().tone(Tone::Muted),
         ),
     ];
-    ui::panel_with_right("Pressure stall information", "10s / 60s / 5m", &content, width)
+    ui::panel_with_right("Pressure stall information (host)", "10s / 60s / 5m", &content, width)
 }
 
 fn files_view(snapshot: &Snapshot, width: usize) -> Vec<Line> {

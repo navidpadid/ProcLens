@@ -7,8 +7,10 @@ make test
 ```
 
 Tests pure helpers and procfs parsing with fake `/proc` fixtures via `PROCPRISM_PROC_DIR`.
-Current suite inventory: 226 unit + 28 integration + 19 PTY + 6 release-pipeline
-tests, plus 14 Docker E2E assertions. PTY lifecycle tests and the real-`/proc`
+Current suite inventory: 245 unit + 37 integration + 20 PTY + 9
+release-pipeline + 3 stress + 1 performance-budget tests, plus 17 Docker E2E
+assertions. The PTY count includes the ignored long-running soak test, and the
+stress/performance tests are opt-in. PTY lifecycle tests and the real-`/proc`
 executable-layout test are gated to Linux; fake-procfs unit and integration tests
 remain platform-safe.
 
@@ -36,8 +38,8 @@ PROCPRISM_PROC_DIR=/tmp/fake_proc ./target/release/procprism 123
 make e2e
 ```
 
-Builds a Linux image and runs 14 assertions covering one-shot sections, the
-multi-threaded helper, missing-PID errors, and help/version. If your network
+Builds a Linux image and runs 17 assertions covering one-shot sections, the
+multi-threaded helper, missing-PID errors, cgroup scope, and help/version. If your network
 intercepts TLS, provide a CA bundle:
 
 ```bash
@@ -177,10 +179,17 @@ behavior, and `status: unavailable` handling. The one test that inspects a live
   descriptor/system/security data, baseline pinning, command palette, help, and
   `NO_COLOR=1`
 - `tests/release_pipeline.rs` — local tag-collision failure, release archive
-  contents/checksum smoke tests, installer `--arch` validation, explicit
-  CA-bundle Docker build branches, serialized main-only release workflow
-  structure with source-SHA verification gates, one-leading-`v` version
-  normalization, and Makefile failure propagation
+  contents/checksum smoke tests, source-archive and rendered recipe checksum
+  agreement, installer `--arch` validation, explicit CA-bundle Docker build
+  branches, correct multi-thread example packaging, serialized main-only
+  release workflow structure with source-SHA verification gates,
+  package/provenance/SBOM checks, version filtering and Cargo version agreement,
+  full-SHA action pins, one-leading-`v` version normalization, and Makefile
+  failure propagation
+- `tests/stress.rs`, `tests/perf_budget.rs`, and the ignored PTY soak test —
+  large descriptor/thread inventories, rapid process exit, repeated-capture
+  memory bounds, capture/JSON latency budgets, and long-running live input
+  latency/memory checks
 
 ## Repeated and Real-Kernel Checks
 
@@ -188,7 +197,11 @@ behavior, and `status: unavailable` handling. The one test that inspects a live
 make format-check
 make lint
 make test
-bash -n tests/e2e.sh .github/scripts/release/*.sh
+make test-assets
+make validate-schema
+make package-check
+bash -n tests/e2e.sh packaging/scripts/render.sh .github/scripts/release/*.sh
+make fuzz
 make test-release
 make test-msrv
 
@@ -196,6 +209,11 @@ for run in $(seq 1 20); do
     make test-integration || exit 1
     make test-pty || exit 1
 done
+
+# Opt-in bounded-resource and latency checks:
+make stress
+make perf-budget
+PROCPRISM_SOAK_SECS=20 make soak
 ```
 
 For the final real-kernel matrix, run the release binary as a non-root user

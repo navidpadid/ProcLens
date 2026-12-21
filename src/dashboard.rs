@@ -1,3 +1,4 @@
+use crate::cgroup::{CgroupLimit, CgroupSnapshot};
 use crate::collector::{NetworkBrief, Snapshot, SocketInfo, ThreadInfo, View};
 use crate::config::MAX_SNAPSHOTS;
 use crate::render;
@@ -351,6 +352,137 @@ fn process_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
         labeled("Command line:   ", command, Tone::Plain),
     ];
     ui::panel_with_right("Process", &snapshot.pid, &content, width)
+}
+
+fn cgroup_bytes(value: Option<u64>) -> String {
+    value.map(|value| util::format_compact_size(value, None)).unwrap_or_else(|| "N/A".to_string())
+}
+
+fn cgroup_limit(limit: Option<CgroupLimit>, bytes: bool) -> String {
+    match limit {
+        Some(CgroupLimit::Limited(value)) if bytes => cgroup_bytes(Some(value)),
+        Some(CgroupLimit::Limited(value)) => value.to_string(),
+        Some(CgroupLimit::Unlimited) => "max".to_string(),
+        None => "N/A".to_string(),
+    }
+}
+
+fn cgroup_cpu_max(cgroup: &CgroupSnapshot) -> String {
+    let Some(cpu_max) = &cgroup.cpu_max else {
+        return "N/A".to_string();
+    };
+    let quota = cgroup_limit(cpu_max.quota, false);
+    let period =
+        cpu_max.period_us.map(|value| value.to_string()).unwrap_or_else(|| "N/A".to_string());
+    match (cpu_max.quota, cpu_max.period_us) {
+        (Some(CgroupLimit::Limited(quota_us)), Some(period_us)) if period_us > 0 => {
+            format!("{quota} {period} ({:.2} CPUs)", quota_us as f64 / period_us as f64)
+        }
+        _ => format!("{quota} {period}"),
+    }
+}
+
+fn cgroup_pressure(resource: &crate::system::PsiResource) -> String {
+    if !resource.available {
+        return "N/A".to_string();
+    }
+    resource
+        .some
+        .as_ref()
+        .map(|some| format!("{:.2}% some", some.avg10 as f64 / 100.0))
+        .unwrap_or_else(|| "N/A".to_string())
+}
+
+pub(crate) fn cgroup_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
+    let cgroup = &snapshot.cgroup;
+    let inner = width.saturating_sub(4).max(1);
+    let mut content = vec![ui::key_value("Scope", "cgroup", inner, Tone::Info)];
+    if !cgroup.available {
+        let reason = cgroup
+            .error
+            .as_deref()
+            .or(cgroup.membership_error.as_deref())
+            .unwrap_or("cgroup metrics unavailable");
+        content.push(ui::key_value(
+            "Status",
+            &format!("unavailable ({})", safe(reason)),
+            inner,
+            Tone::Warning,
+        ));
+        if let Some(path) = cgroup.path.as_deref() {
+            content.push(ui::key_value("Path", &safe(path), inner, Tone::Muted));
+        }
+        return ui::panel_with_right("Cgroup", "local", &content, width);
+    }
+
+    content.push(ui::key_value(
+        "Path",
+        &safe(cgroup.path.as_deref().unwrap_or("N/A")),
+        inner,
+        Tone::Muted,
+    ));
+    content.push(ui::key_value(
+        "Memory current",
+        &cgroup_bytes(cgroup.memory_current_bytes),
+        inner,
+        Tone::Info,
+    ));
+    content.push(ui::key_value(
+        "Memory max",
+        &cgroup_limit(cgroup.memory_max, true),
+        inner,
+        Tone::Info,
+    ));
+    content.push(ui::key_value("CPU max", &cgroup_cpu_max(cgroup), inner, Tone::Accent));
+    content.push(ui::key_value(
+        "CPU throttled",
+        &if cgroup.cpu_stat.available {
+            format!(
+                "{} periods / {} throttled / {} us",
+                cgroup
+                    .cpu_stat
+                    .nr_periods
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| "N/A".to_string()),
+                cgroup
+                    .cpu_stat
+                    .nr_throttled
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| "N/A".to_string()),
+                cgroup
+                    .cpu_stat
+                    .throttled_us
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| "N/A".to_string())
+            )
+        } else {
+            "N/A".to_string()
+        },
+        inner,
+        Tone::Warning,
+    ));
+    content.push(ui::key_value(
+        "PIDs current/max",
+        &format!(
+            "{} / {}",
+            cgroup.pids_current.map(|value| value.to_string()).unwrap_or_else(|| "N/A".to_string()),
+            cgroup_limit(cgroup.pids_max, false)
+        ),
+        inner,
+        Tone::Success,
+    ));
+    content.push(ui::key_value(
+        "Pressure",
+        &format!(
+            "cpu {} · memory {} · io {}",
+            cgroup_pressure(&cgroup.pressure.cpu),
+            cgroup_pressure(&cgroup.pressure.memory),
+            cgroup_pressure(&cgroup.pressure.io)
+        ),
+        inner,
+        Tone::Muted,
+    ));
+    ui::panel_with_right("Cgroup", "local limits", &content, width)
 }
 
 fn top_hotspots(threads: &[ThreadInfo]) -> Vec<&ThreadInfo> {
@@ -1705,6 +1837,8 @@ fn overview(
 
     let cards = vec![cpu_card, memory_card, network_card, io_card];
     let mut lines = card_grid(cards, columns, gap);
+    lines.push(Line::new());
+    lines.extend(cgroup_panel(snapshot, width));
     if !show_details {
         lines.push(Line::new());
         lines.extend(process_panel(snapshot, width));
@@ -1831,6 +1965,8 @@ fn memory_view(
         card_width,
     );
     let mut lines = card_grid(vec![rss_card, vsz_card, swap_card, fault_card], columns, gap);
+    lines.push(Line::new());
+    lines.extend(cgroup_panel(snapshot, width));
     lines.push(Line::new());
     if width >= 100 {
         let panel_width = grid_card_width(width, 2, gap);

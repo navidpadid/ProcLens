@@ -1,0 +1,48 @@
+name: Feature request
+description: Propose a focused ProcPrism improvement
+title: "feat: "
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Explain the diagnostic problem first. Large interface, capture-format, or
+        collection changes should be discussed before implementation.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What Linux process, container, or automation problem should this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe the user-facing behavior, scope, and explicit unavailable states.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Include existing ProcPrism options, external tools, or smaller workarounds.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - One-shot or JSON contract
+        - Classic live dashboard
+        - X-Ray diagnostics
+        - Procfs, netlink, cgroup, or ELF collection
+        - Packaging and installation
+        - Documentation and contributor experience
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Add sanitized examples or links. Do not include secrets or private process/network data.

@@ -1,3 +1,4 @@
+use crate::cgroup::{CgroupLimit, CgroupSnapshot};
 use crate::collector::{NetworkBrief, Snapshot, ThreadInfo};
 use crate::config::{color_code, C_BOLD, C_CYAN, C_MAGENTA, C_RESET, C_YELLOW};
 use crate::procfs::IoReadError;
@@ -11,6 +12,7 @@ pub enum Section {
     Network,
     Io,
     Threads,
+    Cgroup,
 }
 
 impl Section {
@@ -22,6 +24,7 @@ impl Section {
             "network" | "net" | "sockets" => Some(Self::Network),
             "io" | "i/o" => Some(Self::Io),
             "threads" | "thread" => Some(Self::Threads),
+            "cgroup" | "cgroups" | "limits" => Some(Self::Cgroup),
             _ => None,
         }
     }
@@ -41,10 +44,7 @@ pub fn print_logo() {
     emitln!("#       #    #  #     # #     # #       #    #   #  #     # #     #");
     emitln!("#       #     # #######  #####  #       #     # ###  #####  #     #");
     emitln!();
-    emitln!(
-        "latest release:{} https://github.com/navidpadid/ProcLens/releases/latest",
-        color_code(C_RESET)
-    );
+    emitln!("releases:{} https://github.com/navidpadid/ProcLens/releases", color_code(C_RESET));
     emitln!("version:{} {}", color_code(C_RESET), env!("PROCPRISM_VERSION"));
     emitln!("like ProcPrism?{} consider giving it a star on GitHub.", color_code(C_RESET));
     emitln!("{}", color_code(C_RESET));
@@ -312,6 +312,21 @@ fn print_network(snap: &Snapshot) {
         emitln!("drops: N/A (UDP drop counters incomplete)");
     }
     emitln!("drops_complete: {}", nb.drops_complete);
+    if nb.socket_scan_truncated {
+        emitln!("socket_scan: partial (first {} FDs retained)", crate::config::MAX_SOCKET_FD_SCAN);
+    }
+    if nb.socket_details_truncated {
+        emitln!(
+            "socket_details: partial (first {} FDs retained)",
+            crate::config::MAX_SOCKET_DETAILS
+        );
+    }
+    if nb.net_devices_truncated {
+        emitln!(
+            "net_devices: partial (first {} interfaces retained)",
+            crate::config::MAX_NETWORK_DEVICES
+        );
+    }
     if nb.net_devices.is_empty() {
         emitln!("net_devices: none");
     } else {
@@ -526,6 +541,12 @@ fn print_threads(snap: &Snapshot) {
     }
     emitln!("-----------------------------------------------------------------");
     emitln!("Total threads: {}", snap.thread_count);
+    if snap.threads_truncated {
+        emitln!(
+            "Thread details: partial (first {} threads retained)",
+            crate::config::MAX_THREAD_DETAILS
+        );
+    }
     emitln!("CPU bar scale: 0..{}.{:02}%", cpu_ceiling / 100, cpu_ceiling % 100);
     if snap.threads.iter().any(|thread| thread.cpu_valid && thread.cpu_lifetime_average) {
         emitln!("CPU values are lifetime averages.");
@@ -571,6 +592,10 @@ pub fn print_threads_view(snap: &Snapshot) {
     print_threads(snap);
 }
 
+pub fn print_cgroup_view(snap: &Snapshot) {
+    print_cgroup(snap);
+}
+
 pub fn print_process_view(snap: &Snapshot) {
     emitln!();
     emitln!(
@@ -613,6 +638,9 @@ pub fn print_selected(snap: &Snapshot, sections: &[Section]) {
         emitln!("THREAD INFORMATION");
         print_threads(snap);
     }
+    if Section::includes(sections, Section::Cgroup) {
+        print_cgroup_view(snap);
+    }
 }
 
 pub fn print_compact(snap: &Snapshot, sections: &[Section]) {
@@ -654,6 +682,9 @@ pub fn print_compact(snap: &Snapshot, sections: &[Section]) {
         emitln!("network.udp: {}", network.udp_count);
         emitln!("network.unix: {}", network.unix_count);
         emitln!("network.rate_scope: {}", network.rate_scope.label());
+        emitln!("network.socket_scan_truncated: {}", network.socket_scan_truncated);
+        emitln!("network.socket_details_truncated: {}", network.socket_details_truncated);
+        emitln!("network.net_devices_truncated: {}", network.net_devices_truncated);
         if network.rates_valid {
             emitln!("network.rx_bps: {}", network.rx_bps);
             emitln!("network.tx_bps: {}", network.tx_bps);
@@ -679,8 +710,12 @@ pub fn print_compact(snap: &Snapshot, sections: &[Section]) {
             emitln!("io.status: unavailable ({})", io_unavailable_reason(io.error.as_ref()));
         }
     }
+    if Section::includes(sections, Section::Cgroup) {
+        print_compact_cgroup(&snap.cgroup);
+    }
     if Section::includes(sections, Section::Threads) {
         emitln!("threads.total: {}", snap.thread_count);
+        emitln!("threads.truncated: {}", snap.threads_truncated);
         for thread in snap.threads.iter().take(8) {
             emitln!(
                 "thread: tid={} name={} cpu={} state={} priority={} nice={} affinity={}",
@@ -698,6 +733,209 @@ pub fn print_compact(snap: &Snapshot, sections: &[Section]) {
             );
         }
     }
+}
+
+fn format_limit(limit: Option<CgroupLimit>) -> String {
+    match limit {
+        Some(CgroupLimit::Limited(value)) => value.to_string(),
+        Some(CgroupLimit::Unlimited) => "max".to_string(),
+        None => "N/A".to_string(),
+    }
+}
+
+fn format_byte_limit(limit: Option<CgroupLimit>) -> String {
+    match limit {
+        Some(CgroupLimit::Limited(value)) => util::format_compact_size(value, None),
+        Some(CgroupLimit::Unlimited) => "max".to_string(),
+        None => "N/A".to_string(),
+    }
+}
+
+fn format_cpu_max(cgroup: &CgroupSnapshot) -> String {
+    let Some(cpu_max) = &cgroup.cpu_max else {
+        return "N/A".to_string();
+    };
+    let quota = format_limit(cpu_max.quota);
+    let period =
+        cpu_max.period_us.map(|value| value.to_string()).unwrap_or_else(|| "N/A".to_string());
+    match cpu_max.quota {
+        Some(CgroupLimit::Limited(quota_us)) => match cpu_max.period_us {
+            Some(period_us) if period_us > 0 => {
+                format!("{quota} {period} ({:.2} CPUs)", quota_us as f64 / period_us as f64)
+            }
+            _ => format!("{quota} {period}"),
+        },
+        _ => format!("{quota} {period}"),
+    }
+}
+
+fn pressure_summary(resource: &crate::system::PsiResource) -> String {
+    if !resource.available {
+        return resource
+            .error
+            .as_deref()
+            .map(|error| format!("N/A ({})", util::terminal_safe(error)))
+            .unwrap_or_else(|| "N/A".to_string());
+    }
+    resource
+        .some
+        .as_ref()
+        .map(|some| format!("{:.2}% some (avg10)", some.avg10 as f64 / 100.0))
+        .unwrap_or_else(|| "N/A".to_string())
+}
+
+fn print_cgroup(snap: &Snapshot) {
+    let cgroup = &snap.cgroup;
+    emitln!();
+    emitln!(
+        "{}==============================================================={}",
+        color_code(C_CYAN),
+        color_code(C_RESET)
+    );
+    emitln!("CGROUP INFORMATION (scope: cgroup)");
+    emitln!("===============================================================");
+    emitln!(
+        "Version:          {}",
+        match cgroup.version {
+            crate::cgroup::CgroupVersion::Unknown => "unknown",
+            crate::cgroup::CgroupVersion::V1 => "v1",
+            crate::cgroup::CgroupVersion::V2 => "v2",
+        }
+    );
+    emitln!(
+        "Path:             {}",
+        cgroup.path.as_deref().map(util::terminal_safe).unwrap_or_else(|| "N/A".to_string())
+    );
+    if !cgroup.available {
+        emitln!(
+            "Status:           unavailable ({})",
+            util::terminal_safe(
+                cgroup
+                    .error
+                    .as_deref()
+                    .or(cgroup.membership_error.as_deref())
+                    .unwrap_or("cgroup metrics unavailable")
+            )
+        );
+        return;
+    }
+    emitln!("Status:           available");
+    emitln!(
+        "Memory current:   {}",
+        cgroup
+            .memory_current_bytes
+            .map(|value| util::format_compact_size(value, None))
+            .unwrap_or_else(|| "N/A".to_string())
+    );
+    emitln!("Memory max:       {}", format_byte_limit(cgroup.memory_max));
+    emitln!("CPU max:          {}", format_cpu_max(cgroup));
+    if cgroup.cpu_stat.available {
+        emitln!(
+            "CPU throttled:    {} periods / {} throttled / {} us",
+            cgroup
+                .cpu_stat
+                .nr_periods
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "N/A".to_string()),
+            cgroup
+                .cpu_stat
+                .nr_throttled
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "N/A".to_string()),
+            cgroup
+                .cpu_stat
+                .throttled_us
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "N/A".to_string())
+        );
+    } else {
+        emitln!("CPU throttled:    N/A");
+    }
+    emitln!(
+        "PIDs current/max: {} / {}",
+        cgroup.pids_current.map(|value| value.to_string()).unwrap_or_else(|| "N/A".to_string()),
+        format_limit(cgroup.pids_max)
+    );
+    emitln!("CPU pressure:     {}", pressure_summary(&cgroup.pressure.cpu));
+    emitln!("Memory pressure:  {}", pressure_summary(&cgroup.pressure.memory));
+    emitln!("I/O pressure:     {}", pressure_summary(&cgroup.pressure.io));
+    for error in &cgroup.source_errors {
+        emitln!(
+            "Source {}: {}",
+            util::terminal_safe(&error.source),
+            util::terminal_safe(&error.message)
+        );
+    }
+}
+
+fn print_compact_cgroup(cgroup: &CgroupSnapshot) {
+    emitln!("cgroup.scope: cgroup");
+    emitln!(
+        "cgroup.version: {}",
+        match cgroup.version {
+            crate::cgroup::CgroupVersion::Unknown => "unknown",
+            crate::cgroup::CgroupVersion::V1 => "v1",
+            crate::cgroup::CgroupVersion::V2 => "v2",
+        }
+    );
+    emitln!("cgroup.available: {}", cgroup.available);
+    emitln!(
+        "cgroup.path: {}",
+        cgroup.path.as_deref().map(util::terminal_safe).unwrap_or_else(|| "N/A".to_string())
+    );
+    if let Some(error) = cgroup.error.as_deref().or(cgroup.membership_error.as_deref()) {
+        emitln!("cgroup.error: {}", util::terminal_safe(error));
+    }
+    emitln!(
+        "cgroup.memory_current_bytes: {}",
+        cgroup
+            .memory_current_bytes
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "N/A".to_string())
+    );
+    emitln!(
+        "cgroup.memory_max: {}",
+        match cgroup.memory_max {
+            Some(CgroupLimit::Limited(value)) => value.to_string(),
+            Some(CgroupLimit::Unlimited) => "max".to_string(),
+            None => "N/A".to_string(),
+        }
+    );
+    emitln!(
+        "cgroup.cpu_max: {}",
+        cgroup
+            .cpu_max
+            .as_ref()
+            .map(|cpu_max| format!(
+                "{} {}",
+                format_limit(cpu_max.quota),
+                cpu_max
+                    .period_us
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| "N/A".to_string())
+            ))
+            .unwrap_or_else(|| "N/A".to_string())
+    );
+    emitln!(
+        "cgroup.cpu_nr_throttled: {}",
+        cgroup
+            .cpu_stat
+            .nr_throttled
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "N/A".to_string())
+    );
+    emitln!(
+        "cgroup.pids_current: {}",
+        cgroup.pids_current.map(|value| value.to_string()).unwrap_or_else(|| "N/A".to_string())
+    );
+    emitln!(
+        "cgroup.pids_max: {}",
+        match cgroup.pids_max {
+            Some(CgroupLimit::Limited(value)) => value.to_string(),
+            Some(CgroupLimit::Unlimited) => "max".to_string(),
+            None => "N/A".to_string(),
+        }
+    );
 }
 
 fn optional_compact(value: Option<u64>) -> String {

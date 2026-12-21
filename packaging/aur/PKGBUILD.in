@@ -1,0 +1,30 @@
+pkgname=procprism
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="Pure userspace Linux process inspector"
+arch=('x86_64' 'aarch64')
+url="https://github.com/navidpadid/ProcLens"
+license=('MIT')
+depends=('gcc-libs')
+makedepends=('cargo' 'make')
+source=("$pkgname-$pkgver.tar.gz::@SOURCE_URL@")
+sha256sums=('@SHA256@')
+
+build() {
+  cd "$srcdir"/ProcLens-*/
+  make build PROCPRISM_VERSION="$pkgver"
+  make assets PROCPRISM_VERSION="$pkgver"
+}
+
+package() {
+  cd "$srcdir"/ProcLens-*/
+  install -Dm755 build/procprism "$pkgdir/usr/bin/procprism"
+  install -Dm644 build/assets/man/procprism.1 "$pkgdir/usr/share/man/man1/procprism.1"
+  install -Dm644 build/assets/procprism.bash "$pkgdir/usr/share/bash-completion/completions/procprism"
+  install -Dm644 build/assets/_procprism "$pkgdir/usr/share/zsh/site-functions/_procprism"
+  install -Dm644 build/assets/procprism.fish "$pkgdir/usr/share/fish/vendor_completions.d/procprism.fish"
+  install -Dm644 schemas/procprism-v1.schema.json "$pkgdir/usr/share/procprism/schemas/procprism-v1.schema.json"
+  install -Dm644 docs/CONTRACTS.md "$pkgdir/usr/share/doc/procprism/CONTRACTS.md"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/procprism/README.md"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/procprism/LICENSE"
+}

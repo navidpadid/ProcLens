@@ -1,0 +1,27 @@
+class Procprism < Formula
+  desc "Pure userspace Linux process inspector"
+  homepage "https://github.com/navidpadid/ProcLens"
+  version "@VERSION@"
+  url "@SOURCE_URL@"
+  sha256 "@SHA256@"
+  license "MIT"
+
+  depends_on "rust" => :build
+  depends_on :linux
+
+  def install
+    system "make", "build", "PROCPRISM_VERSION=#{version}"
+    system "make", "assets", "PROCPRISM_VERSION=#{version}"
+    bin.install "build/procprism"
+    man1.install "build/assets/man/procprism.1"
+    bash_completion.install "build/assets/procprism.bash" => "procprism"
+    zsh_completion.install "build/assets/_procprism"
+    fish_completion.install "build/assets/procprism.fish"
+    (share/"procprism/schemas").install "schemas/procprism-v1.schema.json"
+    (share/"doc/procprism").install "docs/CONTRACTS.md", "README.md"
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/procprism --version")
+  end
+end

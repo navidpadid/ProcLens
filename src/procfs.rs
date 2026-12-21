@@ -36,25 +36,29 @@ fn parse_kb_value(line: &str) -> Option<u64> {
 pub fn read_status(pid: &str) -> Result<Status> {
     let path = proc_file(pid, "status");
     let content = read_file(&path)?;
-    let mut s = Status::default();
+    Ok(parse_status_content(&content))
+}
+
+pub(crate) fn parse_status_content(content: &str) -> Status {
+    let mut status = Status::default();
     for line in content.lines() {
         if line.starts_with("Uid:") {
-            s.uid = line.split_whitespace().nth(1).and_then(|value| value.parse().ok());
+            status.uid = line.split_whitespace().nth(1).and_then(|value| value.parse().ok());
         } else if line.starts_with("VmRSS:") {
-            s.vm_rss_kb = parse_kb_value(line);
+            status.vm_rss_kb = parse_kb_value(line);
         } else if line.starts_with("VmSize:") {
-            s.vm_size_kb = parse_kb_value(line);
+            status.vm_size_kb = parse_kb_value(line);
         } else if line.starts_with("VmSwap:") {
-            s.vm_swap_kb = parse_kb_value(line);
+            status.vm_swap_kb = parse_kb_value(line);
         } else if line.starts_with("RssAnon:") {
-            s.rss_anon_kb = parse_kb_value(line);
+            status.rss_anon_kb = parse_kb_value(line);
         } else if line.starts_with("RssFile:") {
-            s.rss_file_kb = parse_kb_value(line);
+            status.rss_file_kb = parse_kb_value(line);
         } else if line.starts_with("RssShmem:") {
-            s.rss_shmem_kb = parse_kb_value(line);
+            status.rss_shmem_kb = parse_kb_value(line);
         }
     }
-    Ok(s)
+    status
 }
 
 // ── Stat ──
@@ -93,6 +97,10 @@ where
 pub fn read_stat(pid: &str) -> Result<Stat> {
     let path = proc_file(pid, "stat");
     let content = read_file(&path)?;
+    parse_stat_content(&content)
+}
+
+pub(crate) fn parse_stat_content(content: &str) -> Result<Stat> {
     // comm is in parentheses and may contain spaces/parens
     // format: pid (comm) state ppid ...
     let lparen = content.find('(').context("no '(' in stat")?;
@@ -165,6 +173,10 @@ pub fn read_io(pid: &str) -> IoStats {
         }
     };
 
+    parse_io_content(&content)
+}
+
+pub(crate) fn parse_io_content(content: &str) -> IoStats {
     let mut io = IoStats { available: true, ..Default::default() };
     let mut required_fields = 0u8;
     for line in content.lines() {
@@ -368,6 +380,10 @@ fn next_maps_field<'a>(rest: &mut &'a str) -> &'a str {
 pub fn read_maps(pid: &str) -> Result<Vec<MapEntry>> {
     let path = proc_file(pid, "maps");
     let content = read_file(&path)?;
+    Ok(parse_maps_content(&content))
+}
+
+pub(crate) fn parse_maps_content(content: &str) -> Vec<MapEntry> {
     let mut entries = Vec::new();
     for line in content.split_terminator('\n') {
         // format: 00400000-0040b000 r--p 00000000 00:00 0  /usr/bin/foo
@@ -385,7 +401,7 @@ pub fn read_maps(pid: &str) -> Result<Vec<MapEntry>> {
             entries.push(MapEntry { start, end, perms, offset, device, inode, pathname });
         }
     }
-    Ok(entries)
+    entries
 }
 
 // ── OOM Score Adj ──
@@ -396,19 +412,57 @@ pub fn read_oom_score_adj(pid: &str) -> Option<i32> {
 
 // ── Task PIDs ──
 pub fn read_task_pids(pid: &str) -> Vec<String> {
+    read_task_pids_limited(pid, crate::config::MAX_THREAD_DETAILS).0
+}
+
+pub fn read_task_pids_limited(pid: &str, limit: usize) -> (Vec<String>, bool) {
+    use std::cmp::Ordering;
+    use std::collections::BinaryHeap;
+
+    struct TidEntry(u32, String);
+    impl PartialEq for TidEntry {
+        fn eq(&self, other: &Self) -> bool {
+            self.0 == other.0
+        }
+    }
+    impl Eq for TidEntry {}
+    impl PartialOrd for TidEntry {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+    impl Ord for TidEntry {
+        fn cmp(&self, other: &Self) -> Ordering {
+            self.0.cmp(&other.0)
+        }
+    }
+
     let path = proc_root().join(pid).join("task");
-    let mut tids = Vec::new();
+    let mut total = 0usize;
+    let mut tids = BinaryHeap::with_capacity(limit.saturating_add(1));
     if let Ok(entries) = std::fs::read_dir(&path) {
-        for e in entries.flatten() {
-            if let Ok(name) = e.file_name().into_string() {
-                if name.bytes().all(|byte| byte.is_ascii_digit()) {
-                    tids.push((name.parse::<u32>().unwrap_or(0), name));
+        for entry in entries.flatten() {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if !name.bytes().all(|byte| byte.is_ascii_digit()) {
+                continue;
+            }
+            let tid = name.parse::<u32>().unwrap_or(0);
+            total = total.saturating_add(1);
+            if tids.len() < limit {
+                tids.push(TidEntry(tid, name));
+            } else if let Some(mut largest) = tids.peek_mut() {
+                if tid < largest.0 {
+                    *largest = TidEntry(tid, name);
                 }
             }
         }
     }
-    tids.sort_unstable_by_key(|(tid, _)| *tid);
-    tids.into_iter().map(|(_, name)| name).collect()
+    let truncated = total > limit;
+    let mut tids = tids.into_vec();
+    tids.sort_unstable_by_key(|entry| entry.0);
+    (tids.into_iter().map(|entry| entry.1).collect(), truncated)
 }
 
 // ── Thread stat ──
@@ -877,5 +931,23 @@ write_bytes: 6
         assert_eq!(format_cpuset(&[0b0000_1111]).as_deref(), Some("0-3"));
         assert_eq!(format_cpuset(&[0b1010_0101, 0b0000_0011]).as_deref(), Some("0,2,5,7-9"));
         assert_eq!(format_cpuset(&[0, 0]), None);
+    }
+
+    #[test]
+    fn test_task_pid_limit_keeps_lowest_tids() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = setup_fake_proc(&[
+            ("123/task/500/stat", ""),
+            ("123/task/100/stat", ""),
+            ("123/task/400/stat", ""),
+            ("123/task/200/stat", ""),
+            ("123/task/300/stat", ""),
+        ]);
+        std::env::set_var("PROCPRISM_PROC_DIR", dir.path().to_str().unwrap());
+        let (tids, truncated) = read_task_pids_limited("123", 2);
+        assert_eq!(tids, vec!["100", "200"]);
+        assert!(truncated);
+        assert_eq!(read_task_pids("123").len(), 5);
+        std::env::remove_var("PROCPRISM_PROC_DIR");
     }
 }

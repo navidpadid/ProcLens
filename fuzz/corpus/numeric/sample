@@ -1,0 +1,9 @@
+some avg10=1.00 avg60=0.50 avg300=0.25 total=10
+full avg10=0.50 avg60=0.25 avg300=0.10 total=5
+max 100000
+usage_usec 10
+user_usec 6
+system_usec 4
+nr_periods 2
+nr_throttled 1
+throttled_usec 3

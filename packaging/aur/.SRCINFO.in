@@ -1,0 +1,18 @@
+pkgbase = procprism
+	pkgdesc = Pure userspace Linux process inspector
+	pkgver = @VERSION@
+	pkgrel = 1
+	url = https://github.com/navidpadid/ProcLens
+	arch = x86_64
+	arch = aarch64
+	license = MIT
+	makedepends = cargo
+	makedepends = make
+	depends = gcc-libs
+	optdepends = procps-ng: process management utilities
+	provides = procprism
+	conflicts = procprism
+	source = procprism-@VERSION@.tar.gz::@SOURCE_URL@
+	sha256sums = @SHA256@
+
+pkgname = procprism

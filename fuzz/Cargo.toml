@@ -1,0 +1,49 @@
+[package]
+name = "procprism-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+procprism = { path = "..", features = ["fuzzing"] }
+
+[[bin]]
+name = "procfs"
+path = "fuzz_targets/procfs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "net"
+path = "fuzz_targets/net.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "elf"
+path = "fuzz_targets/elf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "numeric"
+path = "fuzz_targets/numeric.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "escapes"
+path = "fuzz_targets/escapes.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

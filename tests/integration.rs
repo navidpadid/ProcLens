@@ -516,7 +516,7 @@ fn compact_and_section_outputs_skip_unselected_sections() {
         .stdout(predicate::str::contains("memory.rss_kb: 1024"))
         .stdout(predicate::str::contains("PROCESS INFORMATION").not())
         .stdout(predicate::str::contains("THREAD INFORMATION").not())
-        .stdout(predicate::str::contains("latest release:").not());
+        .stdout(predicate::str::contains("releases:").not());
 
     Command::cargo_bin("procprism")
         .unwrap()
@@ -642,4 +642,500 @@ fn executable_layout_uses_real_kernel_maps_paths() {
             "missing ELF layout for {name:?}:\n{stdout}"
         );
     }
+}
+
+fn fake_cgroup(proc: &TempDir) -> TempDir {
+    let cgroup = TempDir::new().unwrap();
+    write(&proc.path().join("123/cgroup"), "0::/demo/worker\n");
+    let root = cgroup.path().join("demo/worker");
+    write(&root.join("cgroup.controllers"), "cpu memory pids\n");
+    write(&root.join("memory.current"), "1048576\n");
+    write(&root.join("memory.max"), "2097152\n");
+    write(&root.join("cpu.max"), "200000 100000\n");
+    write(
+        &root.join("cpu.stat"),
+        "usage_usec 100\nuser_usec 60\nsystem_usec 40\nnr_periods 5\nnr_throttled 2\nthrottled_usec 7\n",
+    );
+    write(&root.join("pids.current"), "3\n");
+    write(&root.join("pids.max"), "max\n");
+    write(&root.join("cpu.pressure"), "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n");
+    write(
+        &root.join("memory.pressure"),
+        "some avg10=1.00 avg60=0.50 avg300=0.25 total=10\nfull avg10=0.50 avg60=0.25 avg300=0.10 total=5\n",
+    );
+    write(
+        &root.join("io.pressure"),
+        "some avg10=2.00 avg60=1.00 avg300=0.50 total=20\nfull avg10=1.00 avg60=0.50 avg300=0.25 total=10\n",
+    );
+    cgroup
+}
+
+#[test]
+fn cgroup_json_has_scope_limits_and_throttling() {
+    let proc = fake_proc();
+    let cgroup = fake_cgroup(&proc);
+    let output = Command::cargo_bin("procprism")
+        .unwrap()
+        .env("PROCPRISM_PROC_DIR", proc.path())
+        .env("PROCPRISM_CGROUP_DIR", cgroup.path())
+        .arg("--json")
+        .arg("123")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["schema_version"], 1);
+    assert_eq!(json["process"]["scope"], "process");
+    assert_eq!(json["process_extra"]["scope"], "process");
+    assert_eq!(json["memory"]["scope"], "process");
+    assert_eq!(json["network"]["scope"], "network_namespace");
+    assert_eq!(json["system"]["scope"], "host");
+    assert_eq!(json["cgroup"]["scope"], "cgroup");
+    assert_eq!(json["cgroup"]["version"], "v2");
+    assert_eq!(json["cgroup"]["available"], true);
+    assert_eq!(json["cgroup"]["path"], "/demo/worker");
+    assert_eq!(json["cgroup"]["memory_current_bytes"], 1_048_576);
+    assert_eq!(json["cgroup"]["memory_max"]["state"], "limited");
+    assert_eq!(json["cgroup"]["memory_max"]["value"], 2_097_152);
+    assert_eq!(json["cgroup"]["cpu_max"]["quota"]["state"], "limited");
+    assert_eq!(json["cgroup"]["cpu_max"]["quota"]["value"], 200_000);
+    assert_eq!(json["cgroup"]["cpu_max"]["period_us"], 100_000);
+    assert_eq!(json["cgroup"]["cpu_stat"]["nr_throttled"], 2);
+    assert_eq!(json["cgroup"]["pids_current"], 3);
+    assert_eq!(json["cgroup"]["pids_max"]["state"], "unlimited");
+    assert_eq!(json["cgroup"]["pressure"]["memory"]["full"]["total_us"], 5);
+}
+
+#[test]
+fn cgroup_section_and_compact_output_are_filtered() {
+    let proc = fake_proc();
+    let cgroup = fake_cgroup(&proc);
+    Command::cargo_bin("procprism")
+        .unwrap()
+        .env("PROCPRISM_PROC_DIR", proc.path())
+        .env("PROCPRISM_CGROUP_DIR", cgroup.path())
+        .arg("--section")
+        .arg("cgroup")
+        .arg("123")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("CGROUP INFORMATION (scope: cgroup)"))
+        .stdout(predicate::str::contains("Status:           available"))
+        .stdout(predicate::str::contains("Memory current:"))
+        .stdout(predicate::str::contains("PROCESS INFORMATION").not());
+
+    Command::cargo_bin("procprism")
+        .unwrap()
+        .env("PROCPRISM_PROC_DIR", proc.path())
+        .env("PROCPRISM_CGROUP_DIR", cgroup.path())
+        .arg("--compact")
+        .arg("--section")
+        .arg("cgroup")
+        .arg("123")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("cgroup.scope: cgroup"))
+        .stdout(predicate::str::contains("cgroup.available: true"))
+        .stdout(predicate::str::contains("cgroup.memory_current_bytes: 1048576"))
+        .stdout(predicate::str::contains("cgroup.cpu_max: 200000 100000"))
+        .stdout(predicate::str::contains("cgroup.pids_max: max"))
+        .stdout(predicate::str::contains("process.pid").not());
+}
+
+#[test]
+fn fake_proc_without_cgroup_override_reports_unavailable() {
+    let proc = fake_proc();
+    write(&proc.path().join("123/cgroup"), "0::/demo/worker\n");
+    let output = Command::cargo_bin("procprism")
+        .unwrap()
+        .env("PROCPRISM_PROC_DIR", proc.path())
+        .env_remove("PROCPRISM_CGROUP_DIR")
+        .arg("--json")
+        .arg("123")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["cgroup"]["available"], false);
+    assert!(json["cgroup"]["error"].as_str().unwrap().contains("PROCPRISM_CGROUP_DIR"));
+
+    let output = Command::cargo_bin("procprism")
+        .unwrap()
+        .env("PROCPRISM_PROC_DIR", proc.path())
+        .env_remove("PROCPRISM_CGROUP_DIR")
+        .args(["--section", "cgroup", "123"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Status:           unavailable ("), "{stdout}");
+    assert!(stdout.contains("PROCPRISM_CGROUP_DIR"), "{stdout}");
+}
+
+#[test]
+fn json_schema_contract_covers_the_complete_document() {
+    let proc = fake_proc();
+    let cgroup = fake_cgroup(&proc);
+    let output = Command::cargo_bin("procprism")
+        .unwrap()
+        .env("PROCPRISM_PROC_DIR", proc.path())
+        .env("PROCPRISM_CGROUP_DIR", cgroup.path())
+        .arg("--json")
+        .arg("123")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
+    let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("../schemas/procprism-v1.schema.json")).unwrap();
+
+    let object = document.as_object().unwrap();
+    let properties = schema["properties"].as_object().unwrap();
+    let mut emitted = object.keys().map(String::as_str).collect::<Vec<_>>();
+    let mut declared = properties.keys().map(String::as_str).collect::<Vec<_>>();
+    emitted.sort_unstable();
+    declared.sort_unstable();
+    assert_eq!(emitted, declared, "top-level schema drift");
+
+    for (section, definition) in [
+        ("process", "process"),
+        ("memory", "memory"),
+        ("io", "io"),
+        ("threads", "threads"),
+        ("cgroup", "cgroup"),
+    ] {
+        let emitted = object[section].as_object().unwrap();
+        let definition = &schema["$defs"][definition];
+        assert_eq!(definition["additionalProperties"], false, "{section}");
+        let mut emitted_keys = emitted.keys().map(String::as_str).collect::<Vec<_>>();
+        let mut declared_keys = definition["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        emitted_keys.sort_unstable();
+        declared_keys.sort_unstable();
+        assert_eq!(emitted_keys, declared_keys, "{section} schema drift");
+        for required in definition["required"].as_array().unwrap() {
+            let required = required.as_str().unwrap();
+            assert!(emitted.contains_key(required), "{section} missing {required}");
+        }
+    }
+}
+
+#[test]
+fn cli_contract_separates_stdout_stderr_and_exit_codes() {
+    Command::cargo_bin("procprism")
+        .unwrap()
+        .arg("--help")
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("Usage: procprism"))
+        .stderr(predicate::str::is_empty());
+
+    Command::cargo_bin("procprism")
+        .unwrap()
+        .arg("--version")
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains("procprism"))
+        .stderr(predicate::str::is_empty());
+
+    Command::cargo_bin("procprism")
+        .unwrap()
+        .arg("--definitely-invalid")
+        .assert()
+        .code(2)
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains("unexpected argument"));
+
+    Command::cargo_bin("procprism")
+        .unwrap()
+        .args(["--section", "unknown", "123"])
+        .assert()
+        .code(2)
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains("error: invalid section: unknown"))
+        .stderr(predicate::str::contains(
+            "hint: choose from all, process, memory, network, io, threads, cgroup",
+        ));
+
+    Command::cargo_bin("procprism")
+        .unwrap()
+        .arg("not-a-pid")
+        .assert()
+        .code(1)
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains("error: invalid PID"))
+        .stderr(predicate::str::contains("hint: pass a numeric PID"));
+}
+
+#[test]
+fn json_filtered_output_contains_only_metadata_and_selected_sections() {
+    let proc = fake_proc();
+    let cgroup = fake_cgroup(&proc);
+    let output = Command::cargo_bin("procprism")
+        .unwrap()
+        .env("PROCPRISM_PROC_DIR", proc.path())
+        .env("PROCPRISM_CGROUP_DIR", cgroup.path())
+        .args(["--json", "--section", "cgroup", "123"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let mut keys = document.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "capture_finished_at",
+            "captured_at",
+            "cgroup",
+            "extended",
+            "pid",
+            "schema_version",
+            "view",
+        ]
+    );
+}
+
+fn json_type_matches(kind: &str, value: &serde_json::Value) -> bool {
+    match kind {
+        "null" => value.is_null(),
+        "boolean" => value.is_boolean(),
+        "object" => value.is_object(),
+        "array" => value.is_array(),
+        "string" => value.is_string(),
+        "integer" => value.is_i64() || value.is_u64(),
+        "number" => value.is_number(),
+        _ => false,
+    }
+}
+
+fn json_schema_validate(
+    root: &serde_json::Value,
+    schema: &serde_json::Value,
+    value: &serde_json::Value,
+    path: &str,
+) -> Result<(), String> {
+    if let Some(reference) = schema.get("$ref").and_then(serde_json::Value::as_str) {
+        let pointer = reference
+            .strip_prefix('#')
+            .ok_or_else(|| format!("{path}: unsupported $ref {reference}"))?;
+        let target =
+            root.pointer(pointer).ok_or_else(|| format!("{path}: unresolved $ref {reference}"))?;
+        return json_schema_validate(root, target, value, path);
+    }
+
+    if let Some(branches) = schema.get("anyOf").and_then(serde_json::Value::as_array) {
+        let mut errors = Vec::new();
+        for branch in branches {
+            match json_schema_validate(root, branch, value, path) {
+                Ok(()) => return Ok(()),
+                Err(error) => errors.push(error),
+            }
+        }
+        return Err(format!("{path}: no anyOf branch matched ({})", errors.join("; ")));
+    }
+
+    if let Some(expected) = schema.get("const") {
+        if value != expected {
+            return Err(format!("{path}: expected constant {expected}, found {value}"));
+        }
+    }
+
+    if let Some(variants) = schema.get("enum").and_then(serde_json::Value::as_array) {
+        if !variants.iter().any(|variant| variant == value) {
+            return Err(format!("{path}: {value} is not in enum {variants:?}"));
+        }
+    }
+
+    if let Some(kind) = schema.get("type") {
+        let matches = match kind {
+            serde_json::Value::String(kind) => json_type_matches(kind, value),
+            serde_json::Value::Array(kinds) => kinds
+                .iter()
+                .any(|kind| kind.as_str().is_some_and(|kind| json_type_matches(kind, value))),
+            _ => false,
+        };
+        if !matches {
+            return Err(format!("{path}: expected type {kind}, found {value}"));
+        }
+    }
+
+    if let Some(minimum) = schema.get("minimum").and_then(serde_json::Value::as_f64) {
+        if let Some(actual) = value.as_f64() {
+            if actual < minimum {
+                return Err(format!("{path}: {value} is less than minimum {minimum}"));
+            }
+        }
+    }
+
+    if let Some(required) = schema.get("required").and_then(serde_json::Value::as_array) {
+        let object = value
+            .as_object()
+            .ok_or_else(|| format!("{path}: expected object for required properties"))?;
+        for key in required {
+            let key =
+                key.as_str().ok_or_else(|| format!("{path}: non-string required property"))?;
+            if !object.contains_key(key) {
+                return Err(format!("{path}: missing required property {key}"));
+            }
+        }
+    }
+
+    if let Some(properties) = schema.get("properties").and_then(serde_json::Value::as_object) {
+        if let Some(object) = value.as_object() {
+            for (key, child_schema) in properties {
+                if let Some(child) = object.get(key) {
+                    json_schema_validate(root, child_schema, child, &format!("{path}.{key}"))?;
+                }
+            }
+        }
+    }
+
+    if let Some(additional) = schema.get("additionalProperties") {
+        if let Some(object) = value.as_object() {
+            let properties = schema.get("properties").and_then(serde_json::Value::as_object);
+            for (key, child) in object {
+                let declared = properties.is_some_and(|properties| properties.contains_key(key));
+                if declared {
+                    continue;
+                }
+                if additional == false {
+                    return Err(format!("{path}: unexpected property {key}"));
+                }
+                if additional.is_object() {
+                    json_schema_validate(root, additional, child, &format!("{path}.{key}"))?;
+                }
+            }
+        }
+    }
+
+    if let Some(items) = schema.get("items") {
+        if let Some(array) = value.as_array() {
+            for (index, child) in array.iter().enumerate() {
+                json_schema_validate(root, items, child, &format!("{path}[{index}]"))?;
+            }
+        }
+    }
+
+    if let Some(pattern) = schema.get("pattern").and_then(serde_json::Value::as_str) {
+        if let Some(text) = value.as_str() {
+            let matches = match pattern {
+                "^[1-9][0-9]*$" => {
+                    let mut chars = text.chars();
+                    matches!(chars.next(), Some('1'..='9')) && chars.all(|ch| ch.is_ascii_digit())
+                }
+                _ => return Err(format!("{path}: unsupported test pattern {pattern}")),
+            };
+            if !matches {
+                return Err(format!("{path}: {text:?} does not match {pattern}"));
+            }
+        }
+    }
+
+    if let Some(min_length) = schema.get("minLength").and_then(serde_json::Value::as_u64) {
+        if let Some(length) = value.as_str().map(|text| text.chars().count() as u64) {
+            if length < min_length {
+                return Err(format!("{path}: string is shorter than {min_length}"));
+            }
+        }
+    }
+
+    if let Some(max_length) = schema.get("maxLength").and_then(serde_json::Value::as_u64) {
+        if let Some(length) = value.as_str().map(|text| text.chars().count() as u64) {
+            if length > max_length {
+                return Err(format!("{path}: string is longer than {max_length}"));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn assert_json_matches_schema(
+    root: &serde_json::Value,
+    schema: &serde_json::Value,
+    value: &serde_json::Value,
+    path: &str,
+) {
+    if let Err(error) = json_schema_validate(root, schema, value, path) {
+        panic!("{error}");
+    }
+}
+
+fn schema_document() -> serde_json::Value {
+    serde_json::from_str(include_str!("../schemas/procprism-v1.schema.json")).unwrap()
+}
+
+fn json_snapshot_for_schema(proc: &TempDir, cgroup: Option<&TempDir>) -> serde_json::Value {
+    let mut command = Command::cargo_bin("procprism").unwrap();
+    command.env("PROCPRISM_PROC_DIR", proc.path()).arg("--json").arg("123");
+    if let Some(cgroup) = cgroup {
+        command.env("PROCPRISM_CGROUP_DIR", cgroup.path());
+    }
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn missing_io_json_error_matches_schema() {
+    let proc = fake_proc();
+    fs::remove_file(proc.path().join("123/io")).unwrap();
+    let document = json_snapshot_for_schema(&proc, None);
+    let schema = schema_document();
+
+    assert_eq!(document["io"]["available"], false);
+    assert_eq!(document["io"]["error"], "not_found");
+    assert_json_matches_schema(
+        &schema,
+        &schema["$defs"]["io"]["properties"]["error"],
+        &document["io"]["error"],
+        "io.error",
+    );
+}
+
+#[test]
+fn permission_denied_io_json_error_matches_schema() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let proc = fake_proc();
+    let io_path = proc.path().join("123/io");
+    let original_permissions = fs::metadata(&io_path).unwrap().permissions();
+    fs::set_permissions(&io_path, fs::Permissions::from_mode(0o000)).unwrap();
+
+    if fs::read_to_string(&io_path).is_ok() {
+        fs::set_permissions(&io_path, original_permissions).unwrap();
+        eprintln!("skipping permission-denied assertion: current user can read mode-000 files");
+        return;
+    }
+
+    let document = json_snapshot_for_schema(&proc, None);
+    fs::set_permissions(&io_path, original_permissions).unwrap();
+    let schema = schema_document();
+
+    assert_eq!(document["io"]["available"], false);
+    assert_eq!(document["io"]["error"], "permission_denied");
+    assert_json_matches_schema(
+        &schema,
+        &schema["$defs"]["io"]["properties"]["error"],
+        &document["io"]["error"],
+        "io.error",
+    );
+}
+
+#[test]
+fn cgroup_json_values_match_schema_branches() {
+    let proc = fake_proc();
+    let cgroup = fake_cgroup(&proc);
+    let document = json_snapshot_for_schema(&proc, Some(&cgroup));
+    let schema = schema_document();
+
+    assert_json_matches_schema(&schema, &schema, &document, "$");
 }

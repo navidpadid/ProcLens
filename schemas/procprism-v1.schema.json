@@ -1,0 +1,912 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/navidpadid/ProcLens/schemas/procprism-v1.schema.json",
+  "title": "ProcPrism one-shot snapshot v1",
+  "description": "Versioned public JSON contract. Missing data is represented by null and explicit availability/completeness fields; consumers must not interpret null as zero.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "pid",
+    "view",
+    "captured_at",
+    "capture_finished_at",
+    "extended"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "pid": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]*$"
+    },
+    "view": {
+      "type": "string",
+      "minLength": 1
+    },
+    "captured_at": {
+      "type": "string",
+      "minLength": 1
+    },
+    "capture_finished_at": {
+      "type": "string",
+      "minLength": 1
+    },
+    "extended": {
+      "type": "boolean"
+    },
+    "process": {
+      "$ref": "#/$defs/process"
+    },
+    "process_extra": {
+      "$ref": "#/$defs/processExtra"
+    },
+    "fd_inventory": {
+      "$ref": "#/$defs/fdInventory"
+    },
+    "memory": {
+      "$ref": "#/$defs/memory"
+    },
+    "network": {
+      "$ref": "#/$defs/network"
+    },
+    "io": {
+      "$ref": "#/$defs/io"
+    },
+    "threads": {
+      "$ref": "#/$defs/threads"
+    },
+    "cgroup": {
+      "$ref": "#/$defs/cgroup"
+    },
+    "system": {
+      "$ref": "#/$defs/system"
+    }
+  },
+  "$defs": {
+    "scope": {
+      "type": "string",
+      "enum": [
+        "process",
+        "cgroup",
+        "network_namespace",
+        "host"
+      ]
+    },
+    "nullableString": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "nullableBoolean": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "nonNegativeInteger": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "nullableNonNegativeInteger": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "sourceError": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "message"
+      ],
+      "properties": {
+        "source": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    },
+    "process": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scope",
+        "pid",
+        "start_time_ticks",
+        "comm",
+        "cpu_permyriad",
+        "cpu_valid",
+        "cpu_lifetime_average",
+        "cmdline"
+      ],
+      "properties": {
+        "scope": {
+          "const": "process"
+        },
+        "pid": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "start_time_ticks": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "comm": {
+          "type": "string"
+        },
+        "cpu_permyriad": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "cpu_valid": {
+          "type": "boolean"
+        },
+        "cpu_lifetime_average": {
+          "type": "boolean"
+        },
+        "cmdline": {
+          "type": "string"
+        }
+      }
+    },
+    "memoryPressure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rss_kb",
+        "anon_kb",
+        "file_kb",
+        "shmem_kb",
+        "vsz_kb",
+        "swap_kb",
+        "major_faults",
+        "minor_faults",
+        "oom_score_adj"
+      ],
+      "properties": {
+        "rss_kb": {
+          "$ref": "#/$defs/nullableNonNegativeInteger"
+        },
+        "anon_kb": {
+          "$ref": "#/$defs/nullableNonNegativeInteger"
+        },
+        "file_kb": {
+          "$ref": "#/$defs/nullableNonNegativeInteger"
+        },
+        "shmem_kb": {
+          "$ref": "#/$defs/nullableNonNegativeInteger"
+        },
+        "vsz_kb": {
+          "$ref": "#/$defs/nullableNonNegativeInteger"
+        },
+        "swap_kb": {
+          "$ref": "#/$defs/nullableNonNegativeInteger"
+        },
+        "major_faults": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "minor_faults": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "oom_score_adj": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      }
+    },
+    "memoryLayout": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code_start",
+        "code_end",
+        "data_start",
+        "data_end",
+        "bss_start",
+        "bss_end",
+        "heap_start",
+        "heap_end",
+        "stack_start",
+        "stack_end",
+        "elf_base"
+      ],
+      "properties": {
+        "code_start": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "code_end": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "data_start": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "data_end": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "bss_start": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "bss_end": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "heap_start": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "heap_end": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "stack_start": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "stack_end": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "elf_base": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        }
+      }
+    },
+    "memory": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scope",
+        "pressure",
+        "layout"
+      ],
+      "properties": {
+        "scope": {
+          "const": "process"
+        },
+        "pressure": {
+          "$ref": "#/$defs/memoryPressure"
+        },
+        "layout": {
+          "$ref": "#/$defs/memoryLayout"
+        }
+      }
+    },
+    "io": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scope",
+        "rchar",
+        "wchar",
+        "syscr",
+        "syscw",
+        "read_bytes",
+        "write_bytes",
+        "cancelled_write_bytes",
+        "avg_read_per_syscall",
+        "avg_write_per_syscall",
+        "io_intensity",
+        "read_bps",
+        "write_bps",
+        "rates_valid",
+        "available",
+        "error"
+      ],
+      "properties": {
+        "scope": {
+          "const": "process"
+        },
+        "rchar": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "wchar": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "syscr": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "syscw": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "read_bytes": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "write_bytes": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "cancelled_write_bytes": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "avg_read_per_syscall": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "avg_write_per_syscall": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "io_intensity": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "read_bps": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "write_bps": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "rates_valid": {
+          "type": "boolean"
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    "thread": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tid",
+        "name",
+        "cpu_permyriad",
+        "cpu_valid",
+        "cpu_lifetime_average",
+        "state",
+        "priority",
+        "priority_valid",
+        "nice",
+        "nice_valid",
+        "affinity",
+        "affinity_valid"
+      ],
+      "properties": {
+        "tid": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "name": {
+          "type": "string"
+        },
+        "cpu_permyriad": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "cpu_valid": {
+          "type": "boolean"
+        },
+        "cpu_lifetime_average": {
+          "type": "boolean"
+        },
+        "state": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1
+        },
+        "priority": {
+          "type": "integer"
+        },
+        "priority_valid": {
+          "type": "boolean"
+        },
+        "nice": {
+          "type": "integer"
+        },
+        "nice_valid": {
+          "type": "boolean"
+        },
+        "affinity": {
+          "type": "string"
+        },
+        "affinity_valid": {
+          "type": "boolean"
+        }
+      }
+    },
+    "threads": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scope",
+        "count",
+        "truncated",
+        "items"
+      ],
+      "properties": {
+        "scope": {
+          "const": "process"
+        },
+        "count": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/thread"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      }
+    },
+    "cgroupEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "controllers",
+        "path"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "controllers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "path": {
+          "type": "string"
+        }
+      }
+    },
+    "cgroupLimit": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "state",
+            "value"
+          ],
+          "properties": {
+            "state": {
+              "const": "limited"
+            },
+            "value": {
+              "$ref": "#/$defs/nonNegativeInteger"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "state"
+          ],
+          "properties": {
+            "state": {
+              "const": "unlimited"
+            }
+          }
+        }
+      ]
+    },
+    "cpuMax": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "quota",
+            "period_us"
+          ],
+          "properties": {
+            "quota": {
+              "$ref": "#/$defs/cgroupLimit"
+            },
+            "period_us": {
+              "$ref": "#/$defs/nullableNonNegativeInteger"
+            }
+          }
+        }
+      ]
+    },
+    "cpuStat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "available",
+        "usage_us",
+        "user_us",
+        "system_us",
+        "nr_periods",
+        "nr_throttled",
+        "throttled_us",
+        "nr_bursts",
+        "burst_us"
+      ],
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "usage_us": {
+          "$ref": "#/$defs/nullableNonNegativeInteger"
+        },
+        "user_us": {
+          "$ref": "#/$defs/nullableNonNegativeInteger"
+        },
+        "system_us": {
+          "$ref": "#/$defs/nullableNonNegativeInteger"
+        },
+        "nr_periods": {
+          "$ref": "#/$defs/nullableNonNegativeInteger"
+        },
+        "nr_throttled": {
+          "$ref": "#/$defs/nullableNonNegativeInteger"
+        },
+        "throttled_us": {
+          "$ref": "#/$defs/nullableNonNegativeInteger"
+        },
+        "nr_bursts": {
+          "$ref": "#/$defs/nullableNonNegativeInteger"
+        },
+        "burst_us": {
+          "$ref": "#/$defs/nullableNonNegativeInteger"
+        }
+      }
+    },
+    "psiLine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "avg10",
+        "avg60",
+        "avg300",
+        "total_us"
+      ],
+      "properties": {
+        "avg10": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "avg60": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "avg300": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "total_us": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        }
+      }
+    },
+    "psiResource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "available",
+        "error",
+        "some",
+        "full"
+      ],
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "error": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "some": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/psiLine"
+            }
+          ]
+        },
+        "full": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/psiLine"
+            }
+          ]
+        }
+      }
+    },
+    "pressure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cpu",
+        "memory",
+        "io"
+      ],
+      "properties": {
+        "cpu": {
+          "$ref": "#/$defs/psiResource"
+        },
+        "memory": {
+          "$ref": "#/$defs/psiResource"
+        },
+        "io": {
+          "$ref": "#/$defs/psiResource"
+        }
+      }
+    },
+    "cgroup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scope",
+        "version",
+        "available",
+        "path",
+        "entries",
+        "membership_error",
+        "error",
+        "source_errors",
+        "memory_current_bytes",
+        "memory_max",
+        "cpu_max",
+        "cpu_stat",
+        "pids_current",
+        "pids_max",
+        "pressure"
+      ],
+      "properties": {
+        "scope": {
+          "const": "cgroup"
+        },
+        "version": {
+          "enum": [
+            "unknown",
+            "v1",
+            "v2"
+          ]
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "path": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/cgroupEntry"
+          }
+        },
+        "membership_error": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "error": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "source_errors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/sourceError"
+          }
+        },
+        "memory_current_bytes": {
+          "$ref": "#/$defs/nullableNonNegativeInteger"
+        },
+        "memory_max": {
+          "$ref": "#/$defs/cgroupLimit"
+        },
+        "cpu_max": {
+          "$ref": "#/$defs/cpuMax"
+        },
+        "cpu_stat": {
+          "$ref": "#/$defs/cpuStat"
+        },
+        "pids_current": {
+          "$ref": "#/$defs/nullableNonNegativeInteger"
+        },
+        "pids_max": {
+          "$ref": "#/$defs/cgroupLimit"
+        },
+        "pressure": {
+          "$ref": "#/$defs/pressure"
+        }
+      }
+    },
+    "system": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "scope",
+        "uptime_secs",
+        "load",
+        "cpu",
+        "memory",
+        "vmstat",
+        "pressure",
+        "errors"
+      ],
+      "properties": {
+        "scope": {
+          "const": "host"
+        },
+        "uptime_secs": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "load": {
+          "type": "object"
+        },
+        "cpu": {
+          "type": "object"
+        },
+        "memory": {
+          "type": "object"
+        },
+        "vmstat": {
+          "type": "object"
+        },
+        "pressure": {
+          "$ref": "#/$defs/pressure"
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/sourceError"
+          }
+        }
+      }
+    },
+    "network": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scope",
+        "summary",
+        "sockets"
+      ],
+      "properties": {
+        "scope": {
+          "const": "network_namespace"
+        },
+        "summary": {
+          "type": "object"
+        },
+        "sockets": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "fdInventory": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "scope",
+        "available",
+        "complete",
+        "error",
+        "total",
+        "counts",
+        "entries",
+        "entries_truncated",
+        "nofile"
+      ],
+      "properties": {
+        "scope": {
+          "const": "process"
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "error": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "total": {
+          "$ref": "#/$defs/nonNegativeInteger"
+        },
+        "counts": {
+          "type": "object"
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "entries_truncated": {
+          "type": "boolean"
+        },
+        "nofile": {
+          "type": "object"
+        }
+      }
+    },
+    "processExtra": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "scope",
+        "status",
+        "schedstat",
+        "smaps_rollup",
+        "smaps_error",
+        "cgroups",
+        "cgroup_error",
+        "namespaces",
+        "security",
+        "paths"
+      ],
+      "properties": {
+        "scope": {
+          "const": "process"
+        },
+        "status": {
+          "type": "object"
+        },
+        "schedstat": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object"
+            }
+          ]
+        },
+        "smaps_rollup": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object"
+            }
+          ]
+        },
+        "smaps_error": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "cgroups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/cgroupEntry"
+          }
+        },
+        "cgroup_error": {
+          "$ref": "#/$defs/nullableString"
+        },
+        "namespaces": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "security": {
+          "type": "object"
+        },
+        "paths": {
+          "type": "object"
+        }
+      }
+    }
+  }
+}
