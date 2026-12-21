@@ -283,11 +283,13 @@ semantic truecolor colors with an ANSI-256 fallback, section tabs, framed panels
 key hints, selected-row highlighting, and width-safe legacy section headings
 without changing one-shot report text or layout. `dashboard.rs` composes those
 primitives into responsive metric-card grids for Overview, Memory, Network, I/O,
-and Threads, with compact and narrow-terminal fallbacks. Redraws happen only after a
-capture, input, or resize. Each redraw is wrapped in a synchronized terminal
-update
-(`CSI ?2026`), replaces line contents with `EL`/`ED` instead of clearing the
-whole screen, and is written in one operation. Frames larger than the terminal
+and Threads, with compact and narrow-terminal fallbacks. Classic section switches
+render the selected UI view from the latest available snapshot instead of waiting
+for the next periodic capture, so the header, body, and footer change on the same
+input frame while capture metadata continues to describe the sample itself.
+Redraws happen only after a capture, input, or resize. Each redraw is wrapped in a
+synchronized terminal update (`CSI ?2026`), replaces line contents with `EL`/`ED`
+instead of clearing the whole screen, and is written in one operation. Frames larger than the terminal
 are clipped to a stable viewport with a `PgUp`/`PgDn` scrollable status line,
 so tall views never scroll the terminal during refresh. Classic and X-Ray
 rendering split a fixed navigation/status header from the scrollable body, so

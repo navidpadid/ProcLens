@@ -275,15 +275,15 @@ fn live_key_hints(items: &[(&str, &str)], width: usize) -> Line {
 
 #[cfg(test)]
 fn print_live_header(snap: &Snapshot, ring: &RingBuffer) {
-    print_live_header_status(snap, ring, false);
+    print_live_header_status(snap, ring, false, snap.view);
 }
 
-fn print_live_header_status(snap: &Snapshot, ring: &RingBuffer, stale: bool) {
+fn print_live_header_status(snap: &Snapshot, ring: &RingBuffer, stale: bool, view: View) {
     let (height, width) = tui::terminal_size().unwrap_or((24, 80));
     let compact = height <= 14;
     let label = Style::new().tone(Tone::Muted);
     let value = Style::new().tone(Tone::Accent).bold();
-    let (section_name, section_tone) = dashboard::section_title(snap.view);
+    let (section_name, section_tone) = dashboard::section_title(view);
     let browsing = ring.browse_offset > 0;
     let time_mode = if browsing { "HISTORY" } else { "LIVE" };
     let data_mode = if stale { "STALE" } else { "CURRENT" };
@@ -350,7 +350,7 @@ fn print_live_header_status(snap: &Snapshot, ring: &RingBuffer, stale: bool) {
     } else {
         &[("1", "Memory"), ("2", "Network"), ("3", "Threads"), ("4", "I/O"), ("5", "Overview")]
     };
-    let tabs_line = ui::tabs("Sections: ", tab_labels, view_tab_index(snap.view), width);
+    let tabs_line = ui::tabs("Sections: ", tab_labels, view_tab_index(view), width);
     let xray_tabs_line = ui::tabs("Advanced: ", &[("x", "X-Ray")], usize::MAX, width);
     let mode =
         if browsing { "Time: browsing history (auto-refresh paused)" } else { "Time: live follow" };
@@ -389,7 +389,7 @@ fn print_live_header_status(snap: &Snapshot, ring: &RingBuffer, stale: bool) {
                 ("PgUp/PgDn", "scroll"),
             ]
         };
-        if matches!(snap.view, View::Threads | View::Network) {
+        if matches!(view, View::Threads | View::Network) {
             hints_items.push(("s", "sort"));
             hints_items.push(("n/N", "page"));
             hints_items.push(("/", "filter"));
@@ -413,7 +413,7 @@ fn print_live_header_status(snap: &Snapshot, ring: &RingBuffer, stale: bool) {
                 .truncate(width),
         ]
     };
-    for line in ui::panel_with_right(title, snap.view.name(), &content, width) {
+    for line in ui::panel_with_right(title, view.name(), &content, width) {
         emitln!("{}", line.render());
     }
 }
@@ -476,8 +476,13 @@ fn details_visible(height: usize, detail_override: Option<bool>) -> bool {
     detail_override.unwrap_or(height > 20)
 }
 
+struct SnapshotView<'a> {
+    snapshot: &'a Snapshot,
+    view: View,
+}
+
 fn render_live_frame(
-    snap: &Snapshot,
+    current: SnapshotView<'_>,
     ring: &RingBuffer,
     xray_state: &XrayState,
     capture_error: Option<&str>,
@@ -485,8 +490,10 @@ fn render_live_frame(
     page_lines: &mut usize,
     detail_override: Option<bool>,
 ) {
-    let header =
-        crate::frame::capture(|| print_live_header_status(snap, ring, capture_error.is_some()));
+    let SnapshotView { snapshot: snap, view } = current;
+    let header = crate::frame::capture(|| {
+        print_live_header_status(snap, ring, capture_error.is_some(), view)
+    });
     let (height, width) = tui::terminal_size().unwrap_or((24, 80));
     let show_details = details_visible(height, detail_override);
     let history_end = ring.len().saturating_sub(ring.browse_offset);
@@ -508,8 +515,9 @@ fn render_live_frame(
                 body.push('\n');
             }
         }
-        body.push_str(&dashboard::render_live(
+        body.push_str(&dashboard::render_live_for_view(
             snap,
+            view,
             &history,
             width,
             capture_error.is_some(),
@@ -1509,7 +1517,7 @@ pub fn run_live() -> Result<()> {
                         );
                     } else {
                         render_live_frame(
-                            current,
+                            SnapshotView { snapshot: current, view },
                             &ring,
                             &xray_state,
                             capture_error.as_deref(),
@@ -2044,6 +2052,11 @@ mod tests {
         assert!(header.contains("[x] X-Ray"));
         assert!(header.contains("Time: live follow"));
         assert!(header.contains("Data: current"));
+
+        let switched =
+            crate::frame::capture(|| print_live_header_status(snap, &ring, false, View::Memory));
+        assert!(switched.contains("Current section: Memory"), "{switched}");
+        assert!(switched.contains("[1] Memory"), "{switched}");
 
         let body = crate::frame::capture(|| print_live_snapshot(snap, &ring));
         let polished = ui::polish_legacy_content(&body, 80);

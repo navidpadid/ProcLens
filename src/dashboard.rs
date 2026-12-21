@@ -1381,7 +1381,7 @@ fn thread_table_panel(snapshot: &Snapshot, width: usize, tables: &TableViewState
     )
 }
 
-fn footer(snapshot: &Snapshot, width: usize, stale: bool) -> Line {
+fn footer(snapshot: &Snapshot, view: View, width: usize, stale: bool) -> Line {
     let left = Line::new()
         .styled(" ● ", Style::new().tone(if stale { Tone::Danger } else { Tone::Success }))
         .styled(
@@ -1393,7 +1393,7 @@ fn footer(snapshot: &Snapshot, width: usize, stale: bool) -> Line {
             Style::new().tone(Tone::Muted),
         );
     let right = Line::new().styled(
-        format!("{}  •  {}", snapshot.view.name(), snapshot.capture_finished_at),
+        format!("{}  •  {}", view.name(), snapshot.capture_finished_at),
         Style::new().tone(Tone::Subtext),
     );
     let content = if width < 60 { left } else { ui::split(left, right, width) };
@@ -2020,9 +2020,18 @@ fn threads_view(
 
 #[cfg(test)]
 pub(crate) fn render(snapshot: &Snapshot, history: &[&Snapshot], width: usize) -> String {
-    render_with_status(snapshot, history, width, false, &TableViewState::default(), true)
+    render_with_status(
+        snapshot,
+        snapshot.view,
+        history,
+        width,
+        false,
+        &TableViewState::default(),
+        true,
+    )
 }
 
+#[cfg(test)]
 pub(crate) fn render_live(
     snapshot: &Snapshot,
     history: &[&Snapshot],
@@ -2031,11 +2040,24 @@ pub(crate) fn render_live(
     tables: &TableViewState,
     show_details: bool,
 ) -> String {
-    render_with_status(snapshot, history, width, stale, tables, show_details)
+    render_with_status(snapshot, snapshot.view, history, width, stale, tables, show_details)
+}
+
+pub(crate) fn render_live_for_view(
+    snapshot: &Snapshot,
+    view: View,
+    history: &[&Snapshot],
+    width: usize,
+    stale: bool,
+    tables: &TableViewState,
+    show_details: bool,
+) -> String {
+    render_with_status(snapshot, view, history, width, stale, tables, show_details)
 }
 
 fn render_with_status(
     snapshot: &Snapshot,
+    view: View,
     history: &[&Snapshot],
     width: usize,
     stale: bool,
@@ -2043,7 +2065,7 @@ fn render_with_status(
     show_details: bool,
 ) -> String {
     let width = width.max(1);
-    let mut lines = match snapshot.view {
+    let mut lines = match view {
         View::Overview => overview(snapshot, history, width, show_details),
         View::Memory => memory_view(snapshot, history, width, show_details),
         View::Network => network_view(snapshot, history, width, tables, show_details),
@@ -2051,7 +2073,7 @@ fn render_with_status(
         View::Threads => threads_view(snapshot, width, tables, show_details),
     };
     lines.push(Line::new());
-    lines.push(footer(snapshot, width, stale));
+    lines.push(footer(snapshot, view, width, stale));
     lines
         .iter()
         .map(|line| {
@@ -2376,6 +2398,35 @@ mod tests {
                 assert!(filtered.contains("f:\"worker-299\""), "{filtered}");
             }
         }
+    }
+
+    #[test]
+    fn classic_section_rendering_uses_ui_view_before_next_capture() {
+        let snapshot = snapshot(View::Overview);
+        let tables = TableViewState::default();
+        let memory = ui::strip_ansi(&render_live_for_view(
+            &snapshot,
+            View::Memory,
+            &[&snapshot],
+            100,
+            false,
+            &tables,
+            true,
+        ));
+        assert!(memory.contains("Memory layout"), "{memory}");
+        assert!(memory.contains("Memory  •"), "{memory}");
+
+        let network = ui::strip_ansi(&render_live_for_view(
+            &snapshot,
+            View::Network,
+            &[&snapshot],
+            100,
+            false,
+            &tables,
+            true,
+        ));
+        assert!(network.contains("Network"), "{network}");
+        assert!(!network.contains("Memory layout"), "{network}");
     }
 
     #[test]

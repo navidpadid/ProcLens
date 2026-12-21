@@ -7,7 +7,7 @@ make test
 ```
 
 Tests pure helpers and procfs parsing with fake `/proc` fixtures via `PROCPRISM_PROC_DIR`.
-Current suite inventory: 217 unit + 28 integration + 19 PTY + 6 release-pipeline
+Current suite inventory: 218 unit + 28 integration + 19 PTY + 6 release-pipeline
 tests, plus 14 Docker E2E assertions. PTY lifecycle tests and the real-`/proc`
 executable-layout test are gated to Linux; fake-procfs unit and integration tests
 remain platform-safe.
@@ -147,12 +147,14 @@ behavior, and `status: unavailable` handling. The one test that inspects a live
 - `live.rs` — hotspot ordering, common-scale bars, full-history scale selection,
   event-kind/modifier-aware key classification, escaped capture errors,
   history/time-cursor preservation across classic and X-Ray navigation,
-  split time/freshness status, and bidirectional classic-view cycling
+  split time/freshness status, bidirectional classic-view cycling, and
+  section headers that follow the selected UI view before the next capture
 - `dashboard.rs` — bounded responsive rendering for every live view, overview
   CPU/network/process context, explicit unavailable I/O states, semantic thread
   tables, shared network/I/O trend scales, partial network inventory reporting,
-  thread/socket sorting and filtering, 128-row pagination, and compact detail
-  collapse
+  thread/socket sorting and filtering, 128-row pagination, compact detail
+  collapse, and section bodies rendered from the selected UI view without
+  waiting for a new snapshot
 - `ui.rs` — display-cell-aware span truncation, responsive panel borders,
   ANSI/OSC stripping and measurement, metric cards, gauges, badges, notices,
   active-tab preservation at narrow widths, legacy section polishing, and filled
