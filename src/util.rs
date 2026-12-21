@@ -444,6 +444,64 @@ pub fn render_optional_sparkline_scaled(values: &[Option<u64>], ceiling: u64) ->
     out
 }
 
+pub fn render_optional_chart_scaled(
+    values: &[Option<u64>],
+    ceiling: u64,
+    width: usize,
+    height: usize,
+) -> Vec<String> {
+    if height == 0 {
+        return Vec::new();
+    }
+    if height == 1 {
+        let start = values.len().saturating_sub(width);
+        return vec![render_optional_sparkline_scaled(&values[start..], ceiling)];
+    }
+    if values.is_empty() || width == 0 {
+        return vec![String::new(); height];
+    }
+    if values.iter().all(Option::is_none) {
+        return vec!["·".repeat(values.len().min(width)); height];
+    }
+
+    let start = values.len().saturating_sub(width);
+    let values = &values[start..];
+    let ceiling = ceiling.max(1) as u128;
+    let total_eighths = height.saturating_mul(8) as u128;
+    let columns: Vec<Option<usize>> = values
+        .iter()
+        .map(|value| {
+            value.map(|value| {
+                let value = (value as u128).min(ceiling);
+                let units = (value * total_eighths / ceiling) as usize;
+                if value > 0 {
+                    units.max(1)
+                } else {
+                    0
+                }
+            })
+        })
+        .collect();
+    let levels = [' ', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    let mut rows = vec![String::with_capacity(values.len()); height];
+    for (row, line) in rows.iter_mut().enumerate() {
+        let row_base = (height - 1 - row).saturating_mul(8);
+        for column in &columns {
+            let Some(units) = column else {
+                line.push('·');
+                continue;
+            };
+            let units = units.saturating_sub(row_base).min(8);
+            if units == 0 {
+                line.push(if row_base == 0 { '\u{2581}' } else { ' ' });
+            } else {
+                line.push(levels[units - 1]);
+            }
+        }
+    }
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -496,6 +554,20 @@ mod tests {
         assert!(byte_scale_ceiling(1_000) > 1_000);
         assert_eq!(byte_scale_ceiling(u64::MAX), u64::MAX);
     }
+
+    #[test]
+    fn test_multiline_chart_scales_rows_and_preserves_gaps() {
+        let rows = render_optional_chart_scaled(&[Some(0), Some(5), Some(10), None], 10, 4, 3);
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|row| row.chars().count() == 4));
+        assert_eq!(rows[0], "  █·");
+        assert_eq!(rows[1], " ▄█·");
+        assert_eq!(rows[2], "\u{2581}██·");
+        assert_eq!(render_optional_chart_scaled(&[Some(1), Some(10)], 10, 2, 1), vec!["\u{2581}█"]);
+        assert_eq!(render_optional_chart_scaled(&[], 10, 8, 3), vec!["", "", ""]);
+        assert_eq!(render_optional_chart_scaled(&[None, None], 10, 8, 2), vec!["··", "··"]);
+    }
+
     #[test]
     fn test_region_visualization_reports_exact_bytes_and_tiny_percentages() {
         let region = MemoryRegion { name: "BSS", size: 1, exists: true };

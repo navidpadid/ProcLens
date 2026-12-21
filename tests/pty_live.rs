@@ -419,8 +419,11 @@ fn overview_first_frame_has_scaled_lanes_and_gaps() {
     let text = String::from_utf8_lossy(&output);
     assert!(text.contains("(scale 0.."));
     assert!(text.contains("N/A (no TCP lifetime counters)"));
-    assert!(text.contains("CPU Usage (lifetime avg):"));
     assert!(!text.contains("CPU Usage:       N/A"));
+    child.send(b"\x1b[6~");
+    assert!(child.pump_until(&mut output, Duration::from_secs(5), |output| {
+        contains(output, b"CPU Usage (lifetime avg):")
+    }));
     child.send(b"q");
     let status = child
         .wait_with_output(&mut output, Duration::from_secs(5))

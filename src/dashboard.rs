@@ -1,10 +1,12 @@
 use crate::collector::{NetworkBrief, Snapshot, SocketInfo, ThreadInfo, View};
-use crate::config::OVERVIEW_PLOT_WIDTH;
+use crate::config::MAX_SNAPSHOTS;
 use crate::render;
 use crate::ui::{self, Line, Style, Tone};
 use crate::util;
 
 pub(crate) const TABLE_PAGE_ROWS: usize = 128;
+const CHART_HEIGHT: usize = 4;
+const METRIC_CARD_BODY_LINES: usize = CHART_HEIGHT + 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum ThreadSort {
@@ -187,18 +189,96 @@ fn rate_ceiling(history: &[&Snapshot], value: impl Fn(&Snapshot) -> Option<u64>)
     util::byte_scale_ceiling(history_max(history, value))
 }
 
-fn tail(values: &[Option<u64>], width: usize) -> &[Option<u64>] {
-    let start = values.len().saturating_sub(width.max(1));
-    &values[start..]
+fn chart_lines(values: &[Option<u64>], ceiling: u64, width: usize, tone: Tone) -> Vec<Line> {
+    if values.is_empty() {
+        let mut lines = Vec::with_capacity(CHART_HEIGHT);
+        lines.push(Line::new().styled("collecting samples...", Style::new().tone(Tone::Muted)));
+        lines.resize(CHART_HEIGHT, Line::new());
+        return lines;
+    }
+    util::render_optional_chart_scaled(values, ceiling, width, CHART_HEIGHT)
+        .into_iter()
+        .map(|row| Line::new().styled(row, Style::new().tone(tone)))
+        .collect()
 }
 
-fn sparkline(values: &[Option<u64>], ceiling: u64, width: usize, tone: Tone) -> Line {
-    let plot = util::render_optional_sparkline_scaled(tail(values, width), ceiling.max(1));
-    if plot.is_empty() {
-        Line::new().styled("collecting samples...", Style::new().tone(Tone::Muted))
-    } else {
-        Line::new().styled(plot, Style::new().tone(tone))
+fn paired_chart_lines(
+    left: &[Option<u64>],
+    right: &[Option<u64>],
+    ceiling: u64,
+    width: usize,
+    labels: [&str; 2],
+    tones: [Tone; 2],
+) -> Vec<Line> {
+    let left_prefix = format!("{} ", labels[0]);
+    let right_prefix = format!("  {} ", labels[1]);
+    if left.is_empty() && right.is_empty() {
+        let mut lines = Vec::with_capacity(CHART_HEIGHT);
+        lines.push(
+            Line::new()
+                .styled(left_prefix, Style::new().tone(Tone::Muted))
+                .styled("collecting samples...", Style::new().tone(Tone::Muted)),
+        );
+        lines.resize(CHART_HEIGHT, Line::new());
+        return lines;
     }
+    let chart_width = width.saturating_sub(left_prefix.len() + right_prefix.len());
+    let left_width = chart_width / 2;
+    let right_width = chart_width.saturating_sub(left_width);
+    let left_rows = util::render_optional_chart_scaled(left, ceiling, left_width, CHART_HEIGHT);
+    let right_rows = util::render_optional_chart_scaled(right, ceiling, right_width, CHART_HEIGHT);
+    left_rows
+        .into_iter()
+        .zip(right_rows)
+        .enumerate()
+        .map(|(index, (left_row, right_row))| {
+            let left_label =
+                if index == 0 { left_prefix.clone() } else { " ".repeat(left_prefix.len()) };
+            let right_label =
+                if index == 0 { right_prefix.clone() } else { " ".repeat(right_prefix.len()) };
+            Line::new()
+                .styled(left_label, Style::new().tone(Tone::Muted))
+                .styled(left_row, Style::new().tone(tones[0]))
+                .styled(right_label, Style::new().tone(Tone::Muted))
+                .styled(right_row, Style::new().tone(tones[1]))
+                .truncate(width)
+        })
+        .collect()
+}
+
+fn metric_body(mut body: Vec<Line>) -> Vec<Line> {
+    body.resize(METRIC_CARD_BODY_LINES, Line::new());
+    body
+}
+
+fn chart_card(
+    title: &str,
+    right: &str,
+    primary: Line,
+    chart: Vec<Line>,
+    footer: Line,
+    width: usize,
+) -> Vec<Line> {
+    let mut body = Vec::with_capacity(METRIC_CARD_BODY_LINES);
+    body.push(primary);
+    body.extend(chart);
+    body.push(footer);
+    ui::metric_card_with_body(title, right, metric_body(body), width)
+}
+
+fn dual_chart_card(
+    title: &str,
+    right: &str,
+    primary: Line,
+    secondary: Line,
+    chart: Vec<Line>,
+    width: usize,
+) -> Vec<Line> {
+    let mut body = Vec::with_capacity(METRIC_CARD_BODY_LINES);
+    body.push(primary);
+    body.push(secondary);
+    body.extend(chart);
+    ui::metric_card_with_body(title, right, metric_body(body), width)
 }
 
 fn primary_value(value: String, ratio: Option<(u64, u64)>, tone: Tone, width: usize) -> Line {
@@ -1464,21 +1544,20 @@ fn overview(
     width: usize,
     show_details: bool,
 ) -> Vec<Line> {
-    let cpu_values = history_series(history, OVERVIEW_PLOT_WIDTH, |item| {
+    let cpu_values = history_series(history, MAX_SNAPSHOTS, |item| {
         item.basic.cpu_valid.then_some(item.basic.cpu_permyriad)
     });
-    let rss_values =
-        history_series(history, OVERVIEW_PLOT_WIDTH, |item| item.memory_pressure.rss_kb);
-    let rx_values = history_series(history, OVERVIEW_PLOT_WIDTH, |item| {
+    let rss_values = history_series(history, MAX_SNAPSHOTS, |item| item.memory_pressure.rss_kb);
+    let rx_values = history_series(history, MAX_SNAPSHOTS, |item| {
         item.network_brief.rates_valid.then_some(item.network_brief.rx_bps)
     });
-    let tx_values = history_series(history, OVERVIEW_PLOT_WIDTH, |item| {
+    let tx_values = history_series(history, MAX_SNAPSHOTS, |item| {
         item.network_brief.rates_valid.then_some(item.network_brief.tx_bps)
     });
-    let read_values = history_series(history, OVERVIEW_PLOT_WIDTH, |item| {
+    let read_values = history_series(history, MAX_SNAPSHOTS, |item| {
         item.io_stats.rates_valid.then_some(item.io_stats.read_bps)
     });
-    let write_values = history_series(history, OVERVIEW_PLOT_WIDTH, |item| {
+    let write_values = history_series(history, MAX_SNAPSHOTS, |item| {
         item.io_stats.rates_valid.then_some(item.io_stats.write_bps)
     });
     let cpu_scale = cpu_ceiling(history);
@@ -1514,11 +1593,11 @@ fn overview(
     } else {
         "live sample"
     };
-    let cpu_card = ui::metric_card(
+    let cpu_card = chart_card(
         "CPU",
         &format!("(scale 0..{})", percent(cpu_scale)),
         primary_value(cpu_value, cpu_ratio, cpu_tone(snapshot.basic.cpu_permyriad), inner),
-        sparkline(&cpu_values, cpu_scale, inner, Tone::Accent),
+        chart_lines(&cpu_values, cpu_scale, inner, Tone::Accent),
         split_line(
             Line::new().styled(cpu_mode, Style::new().tone(Tone::Muted)),
             Line::new()
@@ -1534,11 +1613,11 @@ fn overview(
         Tone::Info,
         inner,
     );
-    let memory_card = ui::metric_card(
+    let memory_card = chart_card(
         "Memory",
         &format!("(RSS scale 0..{})", kb(rss_scale)),
         memory_primary,
-        sparkline(&rss_values, rss_scale, inner, Tone::Info),
+        chart_lines(&rss_values, rss_scale, inner, Tone::Info),
         split_line(
             Line::new().styled(
                 format!("VSZ {}", optional_kb(snapshot.memory_pressure.vsz_kb)),
@@ -1564,22 +1643,19 @@ fn overview(
     } else {
         format!("N/A ({network_reason})")
     };
-    let plot_width = (inner.saturating_sub(10) / 2).clamp(3, 16);
-    let rx_plot =
-        util::render_optional_sparkline_scaled(tail(&rx_values, plot_width), network_scale);
-    let tx_plot =
-        util::render_optional_sparkline_scaled(tail(&tx_values, plot_width), network_scale);
-    let network_card = ui::metric_card(
+    let network_card = dual_chart_card(
         "Network",
         &format!("shared 0..{}", rate(network_scale)),
         labeled("↓ RX ", rx_label, Tone::Success),
         labeled("↑ TX ", tx_label, Tone::Sapphire),
-        Line::new()
-            .styled("rx ", Style::new().tone(Tone::Muted))
-            .styled(rx_plot, Style::new().tone(Tone::Success))
-            .styled("  tx ", Style::new().tone(Tone::Muted))
-            .styled(tx_plot, Style::new().tone(Tone::Sapphire))
-            .truncate(inner),
+        paired_chart_lines(
+            &rx_values,
+            &tx_values,
+            network_scale,
+            inner,
+            ["rx", "tx"],
+            [Tone::Success, Tone::Sapphire],
+        ),
         card_width,
     );
 
@@ -1593,30 +1669,39 @@ fn overview(
     } else {
         "N/A".to_string()
     };
-    let read_plot =
-        util::render_optional_sparkline_scaled(tail(&read_values, plot_width), io_scale);
-    let write_plot =
-        util::render_optional_sparkline_scaled(tail(&write_values, plot_width), io_scale);
-    let io_footer = if !snapshot.io_stats.available {
-        Line::new()
-            .styled(format!("N/A ({})", io_reason(snapshot)), Style::new().tone(Tone::Muted))
-            .truncate(inner)
+    let io_card = if snapshot.io_stats.available {
+        dual_chart_card(
+            "I/O",
+            &format!("shared 0..{}", rate(io_scale)),
+            labeled("Read   ", read_label, Tone::Warning),
+            labeled("Write  ", write_label, Tone::Peach),
+            paired_chart_lines(
+                &read_values,
+                &write_values,
+                io_scale,
+                inner,
+                ["r", "w"],
+                [Tone::Warning, Tone::Peach],
+            ),
+            card_width,
+        )
     } else {
-        Line::new()
-            .styled("r ", Style::new().tone(Tone::Muted))
-            .styled(read_plot, Style::new().tone(Tone::Warning))
-            .styled("  w ", Style::new().tone(Tone::Muted))
-            .styled(write_plot, Style::new().tone(Tone::Peach))
-            .truncate(inner)
+        ui::metric_card_with_body(
+            "I/O",
+            &format!("shared 0..{}", rate(io_scale)),
+            metric_body(vec![
+                labeled("Read   ", read_label, Tone::Warning),
+                labeled("Write  ", write_label, Tone::Peach),
+                Line::new()
+                    .styled(
+                        format!("N/A ({})", io_reason(snapshot)),
+                        Style::new().tone(Tone::Muted),
+                    )
+                    .truncate(inner),
+            ]),
+            card_width,
+        )
     };
-    let io_card = ui::metric_card(
-        "I/O",
-        &format!("shared 0..{}", rate(io_scale)),
-        labeled("Read   ", read_label, Tone::Warning),
-        labeled("Write  ", write_label, Tone::Peach),
-        io_footer,
-        card_width,
-    );
 
     let cards = vec![cpu_card, memory_card, network_card, io_card];
     let mut lines = card_grid(cards, columns, gap);
@@ -1657,14 +1742,19 @@ fn memory_view(
     show_details: bool,
 ) -> Vec<Line> {
     let rss_scale = rss_ceiling(history);
-    let rss_values =
-        history_series(history, OVERVIEW_PLOT_WIDTH, |item| item.memory_pressure.rss_kb);
+    let rss_values = history_series(history, MAX_SNAPSHOTS, |item| item.memory_pressure.rss_kb);
+    let vsz_values = history_series(history, MAX_SNAPSHOTS, |item| item.memory_pressure.vsz_kb);
+    let vsz_scale =
+        util::byte_scale_ceiling(history_max(history, |item| item.memory_pressure.vsz_kb));
+    let swap_values = history_series(history, MAX_SNAPSHOTS, |item| item.memory_pressure.swap_kb);
+    let swap_scale =
+        util::byte_scale_ceiling(history_max(history, |item| item.memory_pressure.swap_kb));
     let columns = columns_for(width, 4);
     let gap = 1;
     let card_width = grid_card_width(width, columns, gap);
     let inner = card_width.saturating_sub(4).max(1);
     let memory = &snapshot.memory_pressure;
-    let rss_card = ui::metric_card(
+    let rss_card = chart_card(
         "Resident",
         "RSS",
         primary_value(
@@ -1673,7 +1763,7 @@ fn memory_view(
             Tone::Info,
             inner,
         ),
-        sparkline(&rss_values, rss_scale, inner, Tone::Info),
+        chart_lines(&rss_values, rss_scale, inner, Tone::Info),
         split_line(
             Line::new().styled(
                 format!("Anon {}", optional_kb(memory.anon_kb)),
@@ -1687,40 +1777,57 @@ fn memory_view(
         ),
         card_width,
     );
-    let vsz_card = ui::metric_card(
+    let vsz_card = chart_card(
         "Virtual",
         "VSZ",
         primary_value(optional_kb(memory.vsz_kb), None, Tone::Sky, inner),
-        labeled("Swap ", optional_kb(memory.swap_kb), Tone::Peach),
-        Line::new().styled(
-            format!("Shared {}", optional_kb(memory.shmem_kb)),
-            Style::new().tone(Tone::Muted),
+        chart_lines(&vsz_values, vsz_scale, inner, Tone::Sky),
+        split_line(
+            Line::new().styled(
+                format!("Swap {}", optional_kb(memory.swap_kb)),
+                Style::new().tone(Tone::Muted),
+            ),
+            Line::new().styled(
+                format!("Shared {}", optional_kb(memory.shmem_kb)),
+                Style::new().tone(Tone::Subtext),
+            ),
+            inner,
         ),
         card_width,
     );
-    let swap_card = ui::metric_card(
+    let swap_card = chart_card(
         "Swap",
         "used",
         primary_value(optional_kb(memory.swap_kb), None, Tone::Peach, inner),
-        labeled(
-            "OOM score adj ",
-            memory
-                .oom_score_adj
-                .map(|value| value.to_string())
-                .unwrap_or_else(|| "unavailable".to_string()),
-            Tone::Warning,
+        chart_lines(&swap_values, swap_scale, inner, Tone::Peach),
+        split_line(
+            Line::new().styled(
+                format!(
+                    "OOM {}",
+                    memory
+                        .oom_score_adj
+                        .map(|value| value.to_string())
+                        .unwrap_or_else(|| "N/A".to_string())
+                ),
+                Style::new().tone(Tone::Muted),
+            ),
+            Line::new().styled(
+                format!("RSS {}", optional_kb(memory.rss_kb)),
+                Style::new().tone(Tone::Subtext),
+            ),
+            inner,
         ),
-        Line::new()
-            .styled(format!("RSS {}", optional_kb(memory.rss_kb)), Style::new().tone(Tone::Muted)),
         card_width,
     );
     let total_faults = util::calculate_total_faults(memory.major_faults, memory.minor_faults);
-    let fault_card = ui::metric_card(
+    let fault_card = ui::metric_card_with_body(
         "Page faults",
         "counters",
-        primary_value(total_faults.to_string(), None, Tone::Warning, inner),
-        labeled("Major ", memory.major_faults.to_string(), Tone::Warning),
-        labeled("Minor ", memory.minor_faults.to_string(), Tone::Subtext),
+        metric_body(vec![
+            primary_value(total_faults.to_string(), None, Tone::Warning, inner),
+            labeled("Major ", memory.major_faults.to_string(), Tone::Warning),
+            labeled("Minor ", memory.minor_faults.to_string(), Tone::Subtext),
+        ]),
         card_width,
     );
     let mut lines = card_grid(vec![rss_card, vsz_card, swap_card, fault_card], columns, gap);
@@ -1757,10 +1864,10 @@ fn network_view(
     show_details: bool,
 ) -> Vec<Line> {
     let network = &snapshot.network_brief;
-    let rx_values = history_series(history, OVERVIEW_PLOT_WIDTH, |item| {
+    let rx_values = history_series(history, MAX_SNAPSHOTS, |item| {
         item.network_brief.rates_valid.then_some(item.network_brief.rx_bps)
     });
-    let tx_values = history_series(history, OVERVIEW_PLOT_WIDTH, |item| {
+    let tx_values = history_series(history, MAX_SNAPSHOTS, |item| {
         item.network_brief.rates_valid.then_some(item.network_brief.tx_bps)
     });
     let rx_scale = rate_ceiling(history, |item| {
@@ -1799,24 +1906,26 @@ fn network_view(
     };
     let other =
         if network.inventory_complete { network.other_count.to_string() } else { "?".to_string() };
-    let sockets_card = ui::metric_card(
+    let sockets_card = ui::metric_card_with_body(
         "Sockets",
         inventory_state,
-        primary_value(
-            sockets_value,
-            None,
-            if network.fd_scan_available { Tone::Accent } else { Tone::Muted },
-            inner,
-        ),
-        labeled("TCP ", format!("{tcp}  UDP {udp}"), Tone::Success),
-        labeled("Unix ", format!("{unix}  Other {other}"), Tone::Subtext),
+        metric_body(vec![
+            primary_value(
+                sockets_value,
+                None,
+                if network.fd_scan_available { Tone::Accent } else { Tone::Muted },
+                inner,
+            ),
+            labeled("TCP ", format!("{tcp}  UDP {udp}"), Tone::Success),
+            labeled("Unix ", format!("{unix}  Other {other}"), Tone::Subtext),
+        ]),
         card_width,
     );
-    let rx_card = ui::metric_card(
+    let rx_card = chart_card(
         "Receive",
         "TCP RX/s",
         primary_value(rx_label, None, Tone::Success, inner),
-        sparkline(&rx_values, network_scale, inner, Tone::Success),
+        chart_lines(&rx_values, network_scale, inner, Tone::Success),
         Line::new().styled(
             if network.rates_valid {
                 format!("RX/TX shared scale 0..{}", rate(network_scale))
@@ -1827,11 +1936,11 @@ fn network_view(
         ),
         card_width,
     );
-    let tx_card = ui::metric_card(
+    let tx_card = chart_card(
         "Transmit",
         "TCP TX/s",
         primary_value(tx_label, None, Tone::Sapphire, inner),
-        sparkline(&tx_values, network_scale, inner, Tone::Sapphire),
+        chart_lines(&tx_values, network_scale, inner, Tone::Sapphire),
         Line::new().styled(
             if network.rates_valid {
                 format!("RX/TX shared scale 0..{}", rate(network_scale))
@@ -1847,17 +1956,19 @@ fn network_view(
         if queues_complete { network.tcp_queue_rx_bytes.to_string() } else { "N/A".to_string() };
     let queue_tx =
         if queues_complete { network.tcp_queue_tx_bytes.to_string() } else { "N/A".to_string() };
-    let drops_card = ui::metric_card(
+    let drops_card = ui::metric_card_with_body(
         "Drops",
         "UDP",
-        primary_value(
-            if network.drops_complete { network.drops.to_string() } else { "N/A".to_string() },
-            None,
-            if network.drops_complete { Tone::Warning } else { Tone::Muted },
-            inner,
-        ),
-        labeled("Queue RX ", queue_rx, Tone::Subtext),
-        labeled("Queue TX ", queue_tx, Tone::Subtext),
+        metric_body(vec![
+            primary_value(
+                if network.drops_complete { network.drops.to_string() } else { "N/A".to_string() },
+                None,
+                if network.drops_complete { Tone::Warning } else { Tone::Muted },
+                inner,
+            ),
+            labeled("Queue RX ", queue_rx, Tone::Subtext),
+            labeled("Queue TX ", queue_tx, Tone::Subtext),
+        ]),
         card_width,
     );
     let mut lines = card_grid(vec![sockets_card, rx_card, tx_card, drops_card], columns, gap);
@@ -1903,10 +2014,10 @@ fn io_view(
             Tone::Warning,
         );
     }
-    let read_values = history_series(history, OVERVIEW_PLOT_WIDTH, |item| {
+    let read_values = history_series(history, MAX_SNAPSHOTS, |item| {
         item.io_stats.rates_valid.then_some(item.io_stats.read_bps)
     });
-    let write_values = history_series(history, OVERVIEW_PLOT_WIDTH, |item| {
+    let write_values = history_series(history, MAX_SNAPSHOTS, |item| {
         item.io_stats.rates_valid.then_some(item.io_stats.write_bps)
     });
     let read_scale =
@@ -1920,11 +2031,11 @@ fn io_view(
     let inner = card_width.saturating_sub(4).max(1);
     let read_label = if io.rates_valid { rate(io.read_bps) } else { "N/A".to_string() };
     let write_label = if io.rates_valid { rate(io.write_bps) } else { "N/A".to_string() };
-    let read_card = ui::metric_card(
+    let read_card = chart_card(
         "Read rate",
         "block device",
         primary_value(read_label, None, Tone::Warning, inner),
-        sparkline(&read_values, io_scale, inner, Tone::Warning),
+        chart_lines(&read_values, io_scale, inner, Tone::Warning),
         Line::new().styled(
             if io.rates_valid {
                 format!("R/W shared scale 0..{}", rate(io_scale))
@@ -1935,11 +2046,11 @@ fn io_view(
         ),
         card_width,
     );
-    let write_card = ui::metric_card(
+    let write_card = chart_card(
         "Write rate",
         "block device",
         primary_value(write_label, None, Tone::Peach, inner),
-        sparkline(&write_values, io_scale, inner, Tone::Peach),
+        chart_lines(&write_values, io_scale, inner, Tone::Peach),
         Line::new().styled(
             if io.rates_valid {
                 format!("R/W shared scale 0..{}", rate(io_scale))
@@ -1950,20 +2061,24 @@ fn io_view(
         ),
         card_width,
     );
-    let read_total = ui::metric_card(
+    let read_total = ui::metric_card_with_body(
         "Read total",
         "read_bytes",
-        primary_value(util::format_size_with_unit(io.read_bytes), None, Tone::Info, inner),
-        labeled("rchar ", util::format_size_with_unit(io.rchar), Tone::Subtext),
-        labeled("syscr ", io.syscr.to_string(), Tone::Muted),
+        metric_body(vec![
+            primary_value(util::format_size_with_unit(io.read_bytes), None, Tone::Info, inner),
+            labeled("rchar ", util::format_size_with_unit(io.rchar), Tone::Subtext),
+            labeled("syscr ", io.syscr.to_string(), Tone::Muted),
+        ]),
         card_width,
     );
-    let write_total = ui::metric_card(
+    let write_total = ui::metric_card_with_body(
         "Write total",
         "write_bytes",
-        primary_value(util::format_size_with_unit(io.write_bytes), None, Tone::Sapphire, inner),
-        labeled("wchar ", util::format_size_with_unit(io.wchar), Tone::Subtext),
-        labeled("syscw ", io.syscw.to_string(), Tone::Muted),
+        metric_body(vec![
+            primary_value(util::format_size_with_unit(io.write_bytes), None, Tone::Sapphire, inner),
+            labeled("wchar ", util::format_size_with_unit(io.wchar), Tone::Subtext),
+            labeled("syscw ", io.syscw.to_string(), Tone::Muted),
+        ]),
         card_width,
     );
     let mut lines = card_grid(vec![read_card, write_card, read_total, write_total], columns, gap);
@@ -2403,6 +2518,34 @@ mod tests {
         let rendered = ui::strip_ansi(&render(&snapshot, &[&snapshot], 140));
         assert!(rendered.contains("Network") && rendered.contains("shared 0.."));
         assert!(rendered.contains("I/O"));
+    }
+
+    #[test]
+    fn chart_cards_use_tall_plots_and_label_paired_first_rows() {
+        let values = (0..12).map(|value| Some(value * 1_000)).collect::<Vec<_>>();
+        let chart = chart_lines(&values, 11_000, 12, Tone::Accent);
+        assert_eq!(chart.len(), CHART_HEIGHT);
+        assert!(chart.iter().all(|line| line.width() <= 12));
+        let chart_rows = render_lines(&chart);
+        assert!(chart_rows
+            .lines()
+            .take(CHART_HEIGHT - 1)
+            .any(|row| { row.chars().any(|symbol| symbol != ' ') }));
+
+        let paired = paired_chart_lines(
+            &values,
+            &values,
+            11_000,
+            40,
+            ["rx", "tx"],
+            [Tone::Success, Tone::Info],
+        );
+        assert_eq!(paired.len(), CHART_HEIGHT);
+        assert!(paired.iter().all(|line| line.width() <= 40));
+        let paired_rows = render_lines(&paired);
+        let rows = paired_rows.lines().collect::<Vec<_>>();
+        assert!(rows[0].contains("rx") && rows[0].contains("tx"));
+        assert!(rows.iter().skip(1).all(|row| !row.contains("rx") && !row.contains("tx")));
     }
 
     #[test]

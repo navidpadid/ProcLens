@@ -7,6 +7,8 @@ use crate::system::{PsiResource, SystemSnapshot};
 use crate::ui::{self, Line, Style, Tone};
 use crate::util;
 
+const TIMELINE_CHART_HEIGHT: usize = 3;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum XrayView {
     #[default]
@@ -1734,46 +1736,45 @@ fn timeline_trends(history: &[&Snapshot], width: usize) -> Vec<Line> {
         .iter()
         .map(|snapshot| snapshot.network_brief.rates_valid.then_some(snapshot.network_brief.rx_bps))
         .collect::<Vec<_>>();
-    let plot_width = width.saturating_sub(22).clamp(8, 80);
-    let lines = vec![
-        Line::new().styled("CPU      ", Style::new().tone(Tone::Muted)).append(trend_line(
-            &cpu,
-            10_000,
-            plot_width,
-            Tone::Accent,
-            if history.is_empty() { "collecting samples..." } else { "process CPU unavailable" },
-        )),
-        Line::new().styled("RSS      ", Style::new().tone(Tone::Muted)).append(trend_line(
-            &rss,
-            history
-                .iter()
-                .filter_map(|snapshot| snapshot.memory_pressure.rss_kb)
-                .max()
-                .unwrap_or(1),
-            plot_width,
-            Tone::Info,
-            if history.is_empty() { "collecting samples..." } else { "RSS unavailable" },
-        )),
-        Line::new().styled("SYS CPU  ", Style::new().tone(Tone::Muted)).append(trend_line(
-            &system_cpu,
-            10_000,
-            plot_width,
-            Tone::Warning,
-            if history.len() < 2 { "collecting samples..." } else { "system CPU unavailable" },
-        )),
-        Line::new().styled("TCP RX/s ", Style::new().tone(Tone::Muted)).append(trend_line(
-            &rx,
-            history
-                .iter()
-                .filter(|snapshot| snapshot.network_brief.rates_valid)
-                .map(|snapshot| snapshot.network_brief.rx_bps)
-                .max()
-                .unwrap_or(1),
-            plot_width,
-            Tone::Success,
-            if history.len() < 2 { "collecting samples..." } else { "network rates unavailable" },
-        )),
-    ];
+    let plot_width = width.saturating_sub(14).clamp(8, 120);
+    let mut lines = Vec::new();
+    lines.extend(trend_lines(
+        "CPU      ",
+        &cpu,
+        10_000,
+        plot_width,
+        Tone::Accent,
+        if history.is_empty() { "collecting samples..." } else { "process CPU unavailable" },
+    ));
+    lines.extend(trend_lines(
+        "RSS      ",
+        &rss,
+        history.iter().filter_map(|snapshot| snapshot.memory_pressure.rss_kb).max().unwrap_or(1),
+        plot_width,
+        Tone::Info,
+        if history.is_empty() { "collecting samples..." } else { "RSS unavailable" },
+    ));
+    lines.extend(trend_lines(
+        "SYS CPU  ",
+        &system_cpu,
+        10_000,
+        plot_width,
+        Tone::Warning,
+        if history.len() < 2 { "collecting samples..." } else { "system CPU unavailable" },
+    ));
+    lines.extend(trend_lines(
+        "TCP RX/s ",
+        &rx,
+        history
+            .iter()
+            .filter(|snapshot| snapshot.network_brief.rates_valid)
+            .map(|snapshot| snapshot.network_brief.rx_bps)
+            .max()
+            .unwrap_or(1),
+        plot_width,
+        Tone::Success,
+        if history.len() < 2 { "collecting samples..." } else { "network rates unavailable" },
+    ));
     ui::panel_with_right(
         "Retained trends",
         &format!("{} snapshot(s)", history.len()),
@@ -2030,22 +2031,35 @@ fn card_grid(cards: Vec<Vec<Line>>, width: usize) -> Vec<Line> {
     lines
 }
 
-fn trend_line(
+fn trend_lines(
+    label: &str,
     values: &[Option<u64>],
     ceiling: u64,
     width: usize,
     tone: Tone,
     empty_message: &str,
-) -> Line {
-    let start = values.len().saturating_sub(width);
-    let values = &values[start..];
-    if values.iter().all(Option::is_none) {
-        return Line::new().styled(empty_message, Style::new().tone(Tone::Muted));
+) -> Vec<Line> {
+    let label_width = util::display_width(label);
+    if values.is_empty() || values.iter().all(Option::is_none) {
+        let mut lines = Vec::with_capacity(TIMELINE_CHART_HEIGHT);
+        lines.push(
+            Line::new()
+                .styled(label.to_string(), Style::new().tone(Tone::Muted))
+                .styled(empty_message, Style::new().tone(Tone::Muted)),
+        );
+        lines.resize(TIMELINE_CHART_HEIGHT, Line::new());
+        return lines;
     }
-    Line::new().styled(
-        util::render_optional_sparkline_scaled(values, ceiling.max(1)),
-        Style::new().tone(tone),
-    )
+    util::render_optional_chart_scaled(values, ceiling, width, TIMELINE_CHART_HEIGHT)
+        .into_iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let prefix = if index == 0 { label.to_string() } else { " ".repeat(label_width) };
+            Line::new()
+                .styled(prefix, Style::new().tone(Tone::Muted))
+                .styled(row, Style::new().tone(tone))
+        })
+        .collect()
 }
 
 fn comparison_line(label: &str, delta: i128, suffix: &str, width: usize) -> Line {
@@ -2365,6 +2379,21 @@ mod tests {
             );
             assert!(lines.iter().all(|line| line.width() <= width));
         }
+    }
+
+    #[test]
+    fn trend_charts_use_multiple_rows_with_first_row_labels() {
+        let values = (0..12).map(|value| Some(value * 500)).collect::<Vec<_>>();
+        let lines = trend_lines("CPU      ", &values, 5_500, 24, Tone::Accent, "unavailable");
+        assert_eq!(lines.len(), TIMELINE_CHART_HEIGHT);
+        assert!(lines.iter().all(|line| line.width() <= 33));
+        let rendered = lines.iter().map(|line| ui::strip_ansi(&line.render())).collect::<Vec<_>>();
+        assert!(rendered[0].starts_with("CPU"));
+        assert!(rendered.iter().skip(1).all(|row| !row.contains("CPU")));
+        assert!(rendered
+            .iter()
+            .take(TIMELINE_CHART_HEIGHT - 1)
+            .any(|row| { row.chars().any(|symbol| symbol != ' ') }));
     }
 
     #[test]

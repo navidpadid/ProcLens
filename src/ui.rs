@@ -574,7 +574,16 @@ pub(crate) fn metric_card(
     footer: Line,
     width: usize,
 ) -> Vec<Line> {
-    panel_with_right(title, right, &[primary, secondary, footer], width)
+    metric_card_with_body(title, right, vec![primary, secondary, footer], width)
+}
+
+pub(crate) fn metric_card_with_body(
+    title: &str,
+    right: &str,
+    body: Vec<Line>,
+    width: usize,
+) -> Vec<Line> {
+    panel_with_right(title, right, &body, width)
 }
 
 pub(crate) fn join_horizontal(blocks: &[Vec<Line>], gap: usize) -> Vec<Line> {

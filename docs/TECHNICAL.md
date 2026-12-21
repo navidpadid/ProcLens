@@ -264,12 +264,15 @@ cell retain a one-cell marker, and invalid rows show `N/A` without a bar.
 
 ## Live Trends and Rendering
 
-Overview sparklines are zero-based and print an explicit ceiling for every
-lane. CPU uses 100% or the next whole 100%; byte/rate lanes use a deterministic
-headroom ceiling (normally the next power of two). Ceilings are computed from
-the full retained history, not only the visible 32 samples. Invalid samples
-remain `·` gaps and never affect the scale. Current values are printed
-separately from their scale labels.
+Live metric charts use multi-row block columns instead of a single sparkline
+row: classic dashboard plots are four rows tall, while X-Ray retained-trend
+plots are three rows tall. They are zero-based and print an explicit ceiling
+for every lane. CPU uses 100% or the next whole 100%; byte/rate lanes use a
+deterministic headroom ceiling (normally the next power of two). Ceilings are
+computed from the full retained history. Invalid samples remain `·` gaps and
+never affect the scale. Current values are printed separately from their scale
+labels; paired network/I/O lanes share a scale and put their labels on the
+first plot row.
 
 Live capture runs on a dedicated worker thread with a bounded command channel
 and generation-tagged responses. The UI requests one capture at a time, polls
