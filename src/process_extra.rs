@@ -4,7 +4,7 @@ use std::path::Path;
 
 use crate::config::proc_root;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct ProcessExtra {
     pub status: ExtendedStatus,
     pub schedstat: Option<SchedStat>,
@@ -17,7 +17,7 @@ pub struct ProcessExtra {
     pub paths: ProcessPaths,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct ExtendedStatus {
     pub vm_peak_kb: Option<u64>,
     pub vm_hwm_kb: Option<u64>,
@@ -34,14 +34,14 @@ pub struct ExtendedStatus {
     pub threads: Option<u64>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct SchedStat {
     pub running_ns: u64,
     pub waiting_ns: u64,
     pub timeslices: u64,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct SmapsRollup {
     pub rss_kb: Option<u64>,
     pub pss_kb: Option<u64>,
@@ -63,14 +63,14 @@ pub struct SmapsRollup {
     pub locked_kb: Option<u64>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct CgroupEntry {
     pub id: u32,
     pub controllers: Vec<String>,
     pub path: String,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct NamespaceEntry {
     pub kind: String,
     pub id: Option<u64>,
@@ -79,13 +79,13 @@ pub struct NamespaceEntry {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct CapabilitySet {
     pub raw: String,
     pub value: Option<u64>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct SecurityInfo {
     pub uid_real: Option<u32>,
     pub uid_effective: Option<u32>,
@@ -109,7 +109,7 @@ pub struct SecurityInfo {
     pub lsm_context: Option<String>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct ProcessPaths {
     pub cwd: Option<String>,
     pub root: Option<String>,

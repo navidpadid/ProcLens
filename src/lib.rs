@@ -8,6 +8,7 @@ mod dashboard;
 pub mod elf;
 mod fd;
 mod insights;
+pub mod json;
 pub mod live;
 pub mod net;
 mod netlink;

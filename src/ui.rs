@@ -27,6 +27,14 @@ pub(crate) enum Tone {
 
 impl Tone {
     fn rgb(self) -> (u8, u8, u8) {
+        match config::theme() {
+            config::Theme::Dark => self.dark_rgb(),
+            config::Theme::Light => self.light_rgb(),
+            config::Theme::Mono => self.mono_rgb(),
+        }
+    }
+
+    fn dark_rgb(self) -> (u8, u8, u8) {
         match self {
             Self::Plain => (205, 214, 244),
             Self::Accent => (148, 226, 213),
@@ -51,7 +59,56 @@ impl Tone {
         }
     }
 
+    fn light_rgb(self) -> (u8, u8, u8) {
+        match self {
+            Self::Plain => (76, 79, 105),
+            Self::Accent => (23, 146, 153),
+            Self::Muted => (156, 160, 176),
+            Self::Subtext => (108, 111, 133),
+            Self::Success => (64, 160, 43),
+            Self::Warning => (223, 142, 29),
+            Self::Info => (30, 102, 245),
+            Self::Danger => (210, 15, 57),
+            Self::Emphasis => (114, 135, 253),
+            Self::Rosewater => (220, 138, 118),
+            Self::Peach => (254, 100, 11),
+            Self::Sky => (4, 165, 229),
+            Self::Sapphire => (32, 159, 181),
+            Self::Border => (136, 57, 239),
+            Self::Surface0 => (204, 208, 218),
+            Self::Surface1 => (188, 192, 204),
+            Self::Surface2 => (172, 176, 190),
+            Self::Base => (239, 241, 245),
+            Self::Mantle => (230, 233, 239),
+            Self::Crust => (220, 224, 232),
+        }
+    }
+
+    fn mono_rgb(self) -> (u8, u8, u8) {
+        let gray = match self {
+            Self::Plain | Self::Subtext | Self::Emphasis => 230,
+            Self::Accent | Self::Success | Self::Warning | Self::Info | Self::Danger => 255,
+            Self::Rosewater | Self::Peach | Self::Sky | Self::Sapphire => 220,
+            Self::Muted | Self::Border => 190,
+            Self::Surface0 => 55,
+            Self::Surface1 => 75,
+            Self::Surface2 => 95,
+            Self::Base => 25,
+            Self::Mantle => 18,
+            Self::Crust => 10,
+        };
+        (gray, gray, gray)
+    }
+
     fn ansi256(self) -> u8 {
+        match config::theme() {
+            config::Theme::Dark => self.dark_ansi256(),
+            config::Theme::Light => self.light_ansi256(),
+            config::Theme::Mono => self.mono_ansi256(),
+        }
+    }
+
+    fn dark_ansi256(self) -> u8 {
         match self {
             Self::Plain => 189,
             Self::Accent => 116,
@@ -73,6 +130,46 @@ impl Tone {
             Self::Base => 235,
             Self::Mantle => 234,
             Self::Crust => 233,
+        }
+    }
+
+    fn light_ansi256(self) -> u8 {
+        match self {
+            Self::Plain => 238,
+            Self::Accent => 30,
+            Self::Muted => 247,
+            Self::Subtext => 242,
+            Self::Success => 64,
+            Self::Warning => 172,
+            Self::Info => 27,
+            Self::Danger => 161,
+            Self::Emphasis => 69,
+            Self::Rosewater => 174,
+            Self::Peach => 202,
+            Self::Sky => 38,
+            Self::Sapphire => 37,
+            Self::Border => 92,
+            Self::Surface0 => 252,
+            Self::Surface1 => 251,
+            Self::Surface2 => 250,
+            Self::Base => 255,
+            Self::Mantle => 254,
+            Self::Crust => 253,
+        }
+    }
+
+    fn mono_ansi256(self) -> u8 {
+        match self {
+            Self::Plain | Self::Subtext | Self::Emphasis => 252,
+            Self::Accent | Self::Success | Self::Warning | Self::Info | Self::Danger => 255,
+            Self::Rosewater | Self::Peach | Self::Sky | Self::Sapphire => 250,
+            Self::Muted | Self::Border => 246,
+            Self::Surface0 => 238,
+            Self::Surface1 => 240,
+            Self::Surface2 => 242,
+            Self::Base => 234,
+            Self::Mantle => 233,
+            Self::Crust => 232,
         }
     }
 

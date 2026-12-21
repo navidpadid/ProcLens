@@ -10,7 +10,8 @@ const O_APPEND: u32 = 0o2000;
 const O_NONBLOCK: u32 = 0o4000;
 const O_CLOEXEC: u32 = 0o2000000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FdKind {
     File,
     DeletedFile,
@@ -36,7 +37,7 @@ impl FdKind {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct FdEntry {
     pub fd: u32,
     pub kind: FdKind,
@@ -47,7 +48,7 @@ pub struct FdEntry {
     pub flag_text: String,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct FdCounts {
     pub total: usize,
     pub files: usize,
@@ -74,7 +75,8 @@ impl FdCounts {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum LimitValue {
     #[default]
     Unknown,
@@ -82,7 +84,7 @@ pub enum LimitValue {
     Value(u64),
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct NoFileLimit {
     pub soft: LimitValue,
     pub hard: LimitValue,
@@ -99,7 +101,7 @@ impl NoFileLimit {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct FdInventory {
     pub available: bool,
     pub complete: bool,

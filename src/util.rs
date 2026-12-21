@@ -41,6 +41,56 @@ pub fn terminal_safe(value: &str) -> String {
             c => out.push(c),
         }
     }
+    if crate::config::ascii_mode() {
+        ascii_text(&out)
+    } else {
+        out
+    }
+}
+
+pub fn ascii_text(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if ch.is_ascii() {
+            out.push(ch);
+            continue;
+        }
+        let replacement = match ch {
+            '─' | '━' | '═' | '—' | '–' | '−' => '-',
+            '▌' | '▐' => '>',
+            '▏' | '▎' | '▍' => '|',
+            '╭' | '╮' | '╰' | '╯' | '┌' | '┐' | '└' | '┘' | '├' | '┤' | '┬' | '┴' | '┼' => {
+                '+'
+            }
+            '│' | '┃' | '║' => '|',
+            '▰' => '#',
+            '█' => '@',
+            '▇' => '%',
+            '▆' => '#',
+            '▅' => '*',
+            '▄' => '+',
+            '▃' => '=',
+            '▂' => '-',
+            '\u{2581}' => '.',
+            '▱' | '·' | '•' | '∙' => '-',
+            '●' | '○' | '◆' | '◇' => '*',
+            '↑' | '▲' => '^',
+            '↓' | '▼' => 'v',
+            '←' | '◀' => '<',
+            '→' | '▶' => '>',
+            'Δ' => 'd',
+            '±' => '~',
+            '✓' => '+',
+            '✗' | '✕' => 'x',
+            c if is_zero_width(c) => continue,
+            c if is_wide(c) => {
+                out.push_str("??");
+                continue;
+            }
+            _ => '?',
+        };
+        out.push(replacement);
+    }
     out
 }
 
@@ -473,6 +523,19 @@ mod tests {
         assert_eq!(format_compact_size(512, None), "512 B");
         assert_eq!(format_compact_size(2048, None), "2 KB");
         assert_eq!(format_compact_size(1024, Some("/s")), "1 KB/s");
+    }
+
+    #[test]
+    fn ascii_text_preserves_layout_and_terminal_sequences() {
+        assert_eq!(ascii_text("╭─ ▌█▰ │"), "+- >@# |");
+        assert_eq!(
+            ascii_text("\u{2581}\u{2582}\u{2583}\u{2584}\u{2585}\u{2586}\u{2587}\u{2588} · ●"),
+            ".-=+*#%@ - *"
+        );
+        assert_eq!(ascii_text("↑/↓ ←/→ ΔCPU ±"), "^/v </> dCPU ~");
+        assert_eq!(ascii_text("\u{1b}[31m●\u{1b}[0m"), "\u{1b}[31m*\u{1b}[0m");
+        assert_eq!(ascii_text("café 界"), "caf? ??");
+        assert!(ascii_text("╭─ ▌█▰ │").is_ascii());
     }
     #[test]
     fn test_aggregates_saturate_instead_of_overflowing() {

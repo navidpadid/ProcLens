@@ -4,13 +4,13 @@ use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct SourceError {
     pub source: String,
     pub message: String,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct SystemSnapshot {
     pub uptime_secs: Option<f64>,
     pub load: LoadAverage,
@@ -21,7 +21,7 @@ pub struct SystemSnapshot {
     pub errors: Vec<SourceError>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct LoadAverage {
     pub available: bool,
     pub one: Option<f64>,
@@ -32,7 +32,7 @@ pub struct LoadAverage {
     pub last_pid: Option<u32>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct CpuTimes {
     pub user: u64,
     pub nice: u64,
@@ -65,7 +65,7 @@ impl CpuTimes {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize)]
 pub struct CpuUsage {
     pub busy: u32,
     pub user: u32,
@@ -74,13 +74,13 @@ pub struct CpuUsage {
     pub steal: u32,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct CoreCpu {
     pub times: CpuTimes,
     pub usage: Option<CpuUsage>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct CpuSnapshot {
     pub available: bool,
     pub aggregate: CpuTimes,
@@ -100,7 +100,7 @@ pub struct CpuSample {
     pub cores: BTreeMap<u32, CpuTimes>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct SystemMemory {
     pub available: bool,
     pub total_kb: Option<u64>,
@@ -131,7 +131,7 @@ pub struct SystemMemory {
     pub huge_page_size_kb: Option<u64>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct VmRates {
     pub valid: bool,
     pub faults_per_sec: u64,
@@ -141,7 +141,7 @@ pub struct VmRates {
     pub oom_kills_per_sec: u64,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct VmStat {
     pub available: bool,
     pub pgfault: Option<u64>,
@@ -168,7 +168,7 @@ pub struct VmSample {
     pub oom_kill: u64,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize)]
 pub struct PsiLine {
     pub avg10: u32,
     pub avg60: u32,
@@ -176,7 +176,7 @@ pub struct PsiLine {
     pub total_us: u64,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct PsiResource {
     pub available: bool,
     pub some: Option<PsiLine>,
@@ -184,7 +184,7 @@ pub struct PsiResource {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct SystemPressure {
     pub cpu: PsiResource,
     pub memory: PsiResource,

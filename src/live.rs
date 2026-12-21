@@ -20,7 +20,10 @@ use anyhow::{anyhow, Result};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::collections::VecDeque;
 use std::io::{self, Write};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const TERMINATION_SIGNALS: [libc::c_int; 4] =
@@ -113,6 +116,7 @@ fn handoff_matches(expected_start: Option<u64>, actual_start: u64) -> bool {
     expected_start.map_or(true, |expected| expected == actual_start)
 }
 
+#[cfg(test)]
 fn resume_follow(ring: &mut RingBuffer, sampler: &mut Sampler, force_capture: &mut bool) {
     if ring.browse_offset > 0 {
         ring.browse_offset = 0;
@@ -121,9 +125,35 @@ fn resume_follow(ring: &mut RingBuffer, sampler: &mut Sampler, force_capture: &m
     }
 }
 
+#[cfg(test)]
 fn reset_sampling_after_picker(sampler: &mut Sampler, force_capture: &mut bool) {
     *sampler = Sampler::new();
     *force_capture = true;
+}
+
+fn invalidate_capture(
+    generation: &mut u64,
+    awaiting_generation: &mut Option<u64>,
+    force_capture: &mut bool,
+    sampler_needs_reset: &mut bool,
+) {
+    *generation = generation.wrapping_add(1);
+    *awaiting_generation = None;
+    *force_capture = true;
+    *sampler_needs_reset = true;
+}
+
+fn resume_follow_async(
+    ring: &mut RingBuffer,
+    generation: &mut u64,
+    awaiting_generation: &mut Option<u64>,
+    force_capture: &mut bool,
+    sampler_needs_reset: &mut bool,
+) {
+    if ring.browse_offset > 0 {
+        ring.browse_offset = 0;
+        invalidate_capture(generation, awaiting_generation, force_capture, sampler_needs_reset);
+    }
 }
 
 fn show_classic_view(
@@ -534,6 +564,55 @@ fn render_live_error(
     page_lines: &mut usize,
 ) {
     let content = crate::frame::capture(|| print_live_error(pid, view, error));
+    let width = tui::terminal_size().map(|(_, width)| width).unwrap_or(80);
+    let content = ui::polish_legacy_content(&content, width);
+    tui::draw_frame(&content, scroll, page_lines);
+}
+
+fn print_live_waiting(pid: &str, view: View) {
+    let (_, width) = tui::terminal_size().unwrap_or((24, 80));
+    emitln!(
+        "{}",
+        ui::top_bar_with_status(
+            "PROC PRISM - LIVE VIEW (refresh: 1s)",
+            "● CONNECTING",
+            Tone::Warning,
+            width,
+        )
+        .render()
+    );
+    emitln!(
+        "{}",
+        Line::new()
+            .styled("PID: ", Style::new().tone(Tone::Muted))
+            .styled(pid, Style::new().tone(Tone::Accent).bold())
+            .styled("   Current section: ", Style::new().tone(Tone::Muted))
+            .styled(view.name(), Style::new().tone(Tone::Accent).bold())
+            .truncate(width)
+            .render()
+    );
+    for line in ui::panel(
+        "CAPTURE",
+        &[Line::new().styled(
+            "Waiting for the first snapshot; input remains responsive.",
+            Style::new().tone(Tone::Muted),
+        )],
+        width,
+    ) {
+        emitln!("{}", line.render());
+    }
+    emitln!(
+        "{}",
+        live_key_hints(
+            &[("1/2/3/4/5", "switch view"), ("0", "change PID"), ("Ctrl+C", "exit")],
+            width,
+        )
+        .render()
+    );
+}
+
+fn render_live_waiting(pid: &str, view: View, scroll: &mut usize, page_lines: &mut usize) {
+    let content = crate::frame::capture(|| print_live_waiting(pid, view));
     let width = tui::terminal_size().map(|(_, width)| width).unwrap_or(80);
     let content = ui::polish_legacy_content(&content, width);
     tui::draw_frame(&content, scroll, page_lines);
@@ -1166,6 +1245,101 @@ fn capture_once(pid: &str, _view: View) -> Result<()> {
     }
 }
 
+enum CaptureCommand {
+    Capture { generation: u64, pid: String, view: View, mode: CaptureMode, reset_before: bool },
+    Shutdown,
+}
+
+struct CaptureResponse {
+    generation: u64,
+    mode: CaptureMode,
+    result: Result<Snapshot, String>,
+}
+
+enum CaptureRequestError {
+    Full,
+    Stopped,
+}
+
+struct CaptureWorker {
+    commands: Option<SyncSender<CaptureCommand>>,
+    responses: Receiver<CaptureResponse>,
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl CaptureWorker {
+    fn new() -> Self {
+        let (command_tx, command_rx) = mpsc::sync_channel::<CaptureCommand>(8);
+        let (response_tx, response_rx) = mpsc::channel::<CaptureResponse>();
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            let mut sampler = Sampler::new();
+            while !worker_stop.load(Ordering::SeqCst) {
+                let command = match command_rx.recv() {
+                    Ok(command) => command,
+                    Err(_) => break,
+                };
+                match command {
+                    CaptureCommand::Capture { generation, pid, view, mode, reset_before } => {
+                        if reset_before {
+                            sampler.reset_samples();
+                        }
+                        let result =
+                            capture_snapshot_with_sampler_mode(&pid, view, &mut sampler, mode)
+                                .map_err(|error| format!("{error:#}"));
+                        if response_tx.send(CaptureResponse { generation, mode, result }).is_err() {
+                            break;
+                        }
+                    }
+                    CaptureCommand::Shutdown => break,
+                }
+            }
+        });
+        Self { commands: Some(command_tx), responses: response_rx, stop, handle: Some(handle) }
+    }
+
+    fn request(
+        &self,
+        generation: u64,
+        pid: &str,
+        view: View,
+        mode: CaptureMode,
+        reset_before: bool,
+    ) -> Result<(), CaptureRequestError> {
+        let command =
+            CaptureCommand::Capture { generation, pid: pid.to_string(), view, mode, reset_before };
+        let Some(commands) = &self.commands else {
+            return Err(CaptureRequestError::Stopped);
+        };
+        commands.try_send(command).map_err(|error| match error {
+            mpsc::TrySendError::Full(_) => CaptureRequestError::Full,
+            mpsc::TrySendError::Disconnected(_) => CaptureRequestError::Stopped,
+        })
+    }
+
+    fn try_recv(&self) -> Option<CaptureResponse> {
+        self.responses.try_recv().ok()
+    }
+
+    fn shutdown(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(commands) = self.commands.take() {
+            let _ = commands.try_send(CaptureCommand::Shutdown);
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for CaptureWorker {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
 pub fn run_live() -> Result<()> {
     let stdin_is_tty = crossterm::tty::IsTty::is_tty(&io::stdin());
     let stdout_is_tty = crossterm::tty::IsTty::is_tty(&io::stdout());
@@ -1217,13 +1391,16 @@ pub fn run_live() -> Result<()> {
     };
 
     let mut ring = RingBuffer::new();
-    let mut sampler = Sampler::new();
+    let mut worker = CaptureWorker::new();
+    let mut generation = 0u64;
+    let mut awaiting_generation: Option<u64> = None;
     let mut xray_state = XrayState::default();
     let mut capture_error: Option<String> = None;
     let mut process_start_time: Option<u64> = None;
     let mut handoff_identity = initial_start_time;
-    let mut last_capture: Option<Instant> = None;
+    let mut next_capture = Instant::now();
     let mut force_capture = true;
+    let mut sampler_needs_reset = false;
     let mut content_scroll = 0usize;
     let mut scroll_page = 1usize;
     let mut dirty = true;
@@ -1235,12 +1412,14 @@ pub fn run_live() -> Result<()> {
             if requested_termination_signal().is_some() {
                 break;
             }
-            if ring.browse_offset == 0
-                && (force_capture || last_capture.map_or(true, |last| last.elapsed() >= refresh))
-            {
-                let capture_mode =
-                    if xray_state.active { CaptureMode::Extended } else { CaptureMode::Standard };
-                match capture_snapshot_with_sampler_mode(&pid, view, &mut sampler, capture_mode) {
+
+            while let Some(response) = worker.try_recv() {
+                if awaiting_generation != Some(response.generation) {
+                    continue;
+                }
+                awaiting_generation = None;
+                let response_mode = response.mode;
+                match response.result {
                     Ok(snap) => {
                         if !handoff_matches(handoff_identity, snap.basic.start_time_ticks) {
                             capture_error =
@@ -1258,15 +1437,63 @@ pub fn run_live() -> Result<()> {
                             ring.push(snap);
                             capture_error = None;
                         }
-                        dirty = true;
                     }
                     Err(error) => {
-                        capture_error = Some(format!("{error:#}"));
-                        dirty = true;
+                        capture_error = Some(error);
                     }
                 }
-                last_capture = Some(Instant::now());
-                force_capture = false;
+                next_capture = Instant::now() + refresh;
+                let desired_mode =
+                    if xray_state.active { CaptureMode::Extended } else { CaptureMode::Standard };
+                if response_mode != desired_mode {
+                    force_capture = true;
+                }
+                dirty = true;
+            }
+
+            if ring.browse_offset == 0 && awaiting_generation.is_none() && force_capture {
+                let capture_mode =
+                    if xray_state.active { CaptureMode::Extended } else { CaptureMode::Standard };
+                generation = generation.wrapping_add(1);
+                match worker.request(generation, &pid, view, capture_mode, sampler_needs_reset) {
+                    Ok(()) => {
+                        awaiting_generation = Some(generation);
+                        force_capture = false;
+                        sampler_needs_reset = false;
+                    }
+                    Err(CaptureRequestError::Full) => {
+                        force_capture = true;
+                        next_capture = Instant::now() + Duration::from_millis(25);
+                    }
+                    Err(CaptureRequestError::Stopped) => {
+                        capture_error = Some("capture worker stopped unexpectedly".to_string());
+                        force_capture = false;
+                        next_capture = Instant::now() + refresh;
+                    }
+                }
+                dirty = true;
+            } else if ring.browse_offset == 0
+                && awaiting_generation.is_none()
+                && Instant::now() >= next_capture
+            {
+                let capture_mode =
+                    if xray_state.active { CaptureMode::Extended } else { CaptureMode::Standard };
+                generation = generation.wrapping_add(1);
+                match worker.request(generation, &pid, view, capture_mode, sampler_needs_reset) {
+                    Ok(()) => {
+                        awaiting_generation = Some(generation);
+                        force_capture = false;
+                        sampler_needs_reset = false;
+                    }
+                    Err(CaptureRequestError::Full) => {
+                        next_capture = Instant::now() + Duration::from_millis(25);
+                    }
+                    Err(CaptureRequestError::Stopped) => {
+                        capture_error = Some("capture worker stopped unexpectedly".to_string());
+                        next_capture = Instant::now() + refresh;
+                    }
+                }
+                dirty = true;
             }
 
             if dirty {
@@ -1293,12 +1520,18 @@ pub fn run_live() -> Result<()> {
                     }
                 } else if let Some(error) = &capture_error {
                     render_live_error(&pid, view, error, &mut content_scroll, &mut scroll_page);
+                } else {
+                    render_live_waiting(&pid, view, &mut content_scroll, &mut scroll_page);
                 }
                 dirty = false;
             }
 
-            let timeout = if ring.browse_offset == 0 {
-                last_capture.map_or(refresh, |last| refresh.saturating_sub(last.elapsed()))
+            let timeout = if awaiting_generation.is_some() {
+                Duration::from_millis(50)
+            } else if ring.browse_offset == 0 && force_capture {
+                Duration::from_millis(25)
+            } else if ring.browse_offset == 0 {
+                next_capture.saturating_duration_since(Instant::now())
             } else {
                 refresh
             }
@@ -1367,6 +1600,20 @@ pub fn run_live() -> Result<()> {
                                     xray_state.toggle_baseline(snapshot);
                                 }
                             }
+                            xray::CommandAction::CompareAt(index) => {
+                                if let Some(snapshot) = ring.buf.get(index.saturating_sub(1)) {
+                                    xray_state.baseline = Some(snapshot.clone());
+                                    xray_state.message = Some(format!(
+                                        "Pinned retained snapshot {index} at {} as baseline",
+                                        snapshot.capture_finished_at
+                                    ));
+                                } else {
+                                    xray_state.message = Some(format!(
+                                        "No retained snapshot {index} (have {})",
+                                        ring.len()
+                                    ));
+                                }
+                            }
                             xray::CommandAction::ThreadSort(sort) => {
                                 if let Some(sort) = sort {
                                     xray_state.tables.thread_sort = sort;
@@ -1409,12 +1656,64 @@ pub fn run_live() -> Result<()> {
                                 xray_state.tables.set_socket_filter(filter);
                                 xray_state.message = Some(message);
                             }
+                            xray::CommandAction::SetTheme(theme) => {
+                                let theme = theme.unwrap_or_else(|| crate::config::theme().next());
+                                crate::config::set_theme(theme);
+                                let settings = crate::config::Settings {
+                                    theme,
+                                    ascii: crate::config::ascii_mode(),
+                                };
+                                xray_state.message =
+                                    Some(match crate::config::save_settings(settings) {
+                                        Ok(path) => format!(
+                                            "Theme: {} (saved to {})",
+                                            theme.as_str(),
+                                            path.display()
+                                        ),
+                                        Err(error) => format!(
+                                            "Theme: {} (save failed: {error})",
+                                            theme.as_str()
+                                        ),
+                                    });
+                            }
+                            xray::CommandAction::SetAscii(ascii) => {
+                                let ascii = ascii.unwrap_or(!crate::config::ascii_mode());
+                                crate::config::set_ascii(ascii);
+                                let settings = crate::config::Settings {
+                                    theme: crate::config::theme(),
+                                    ascii,
+                                };
+                                xray_state.message =
+                                    Some(match crate::config::save_settings(settings) {
+                                        Ok(path) => format!(
+                                            "ASCII: {} (saved to {})",
+                                            if ascii { "on" } else { "off" },
+                                            path.display()
+                                        ),
+                                        Err(error) => format!(
+                                            "ASCII: {} (save failed: {error})",
+                                            if ascii { "on" } else { "off" }
+                                        ),
+                                    });
+                            }
                             xray::CommandAction::Follow => {
-                                resume_follow(&mut ring, &mut sampler, &mut force_capture);
+                                resume_follow_async(
+                                    &mut ring,
+                                    &mut generation,
+                                    &mut awaiting_generation,
+                                    &mut force_capture,
+                                    &mut sampler_needs_reset,
+                                );
                                 force_capture = true;
                             }
                             xray::CommandAction::Refresh => {
-                                resume_follow(&mut ring, &mut sampler, &mut force_capture);
+                                resume_follow_async(
+                                    &mut ring,
+                                    &mut generation,
+                                    &mut awaiting_generation,
+                                    &mut force_capture,
+                                    &mut sampler_needs_reset,
+                                );
                                 force_capture = true;
                             }
                             xray::CommandAction::Help => {
@@ -1617,11 +1916,23 @@ pub fn run_live() -> Result<()> {
                     if ring.browse_offset > 1 {
                         ring.browse_offset -= 1;
                     } else if ring.browse_offset == 1 {
-                        resume_follow(&mut ring, &mut sampler, &mut force_capture);
+                        resume_follow_async(
+                            &mut ring,
+                            &mut generation,
+                            &mut awaiting_generation,
+                            &mut force_capture,
+                            &mut sampler_needs_reset,
+                        );
                     }
                 }
                 KeyCode::Char('f') => {
-                    resume_follow(&mut ring, &mut sampler, &mut force_capture);
+                    resume_follow_async(
+                        &mut ring,
+                        &mut generation,
+                        &mut awaiting_generation,
+                        &mut force_capture,
+                        &mut sampler_needs_reset,
+                    );
                     force_capture = true;
                 }
                 KeyCode::Char('0') => {
@@ -1636,60 +1947,38 @@ pub fn run_live() -> Result<()> {
                             let same_pid = new_pid == pid;
                             let same_identity = new_start_time
                                 .map_or(true, |start| Some(start) == process_start_time);
-                            if same_pid && same_identity {
-                                reset_sampling_after_picker(&mut sampler, &mut force_capture);
-                                dirty = true;
-                                continue;
+                            if !same_pid || !same_identity {
+                                pid = new_pid;
+                                process_start_time = None;
+                                handoff_identity = new_start_time;
+                                xray_state.baseline = None;
+                                ring.clear();
+                                content_scroll = 0;
+                                capture_error = None;
                             }
-                            let mut new_sampler = Sampler::new();
-                            let capture_mode = if xray_state.active {
-                                CaptureMode::Extended
-                            } else {
-                                CaptureMode::Standard
-                            };
-                            match capture_snapshot_with_sampler_mode(
-                                &new_pid,
-                                view,
-                                &mut new_sampler,
-                                capture_mode,
-                            ) {
-                                Ok(snap) => {
-                                    if !handoff_matches(new_start_time, snap.basic.start_time_ticks)
-                                    {
-                                        capture_error = Some(
-                                            "selected process changed before capture".to_string(),
-                                        );
-                                        sampler.reset_samples();
-                                        last_capture = Some(Instant::now());
-                                    } else {
-                                        pid = new_pid;
-                                        sampler = new_sampler;
-                                        process_start_time = Some(snap.basic.start_time_ticks);
-                                        handoff_identity = None;
-                                        xray_state.baseline = None;
-                                        ring.clear();
-                                        content_scroll = 0;
-                                        ring.push(snap);
-                                        capture_error = None;
-                                        last_capture = Some(Instant::now());
-                                        force_capture = false;
-                                    }
-                                }
-                                Err(error) => {
-                                    capture_error =
-                                        Some(format!("failed to switch PID: {error:#}"));
-                                    sampler.reset_samples();
-                                    last_capture = Some(Instant::now());
-                                }
-                            }
+                            invalidate_capture(
+                                &mut generation,
+                                &mut awaiting_generation,
+                                &mut force_capture,
+                                &mut sampler_needs_reset,
+                            );
                         }
                         Ok(None) => {
-                            reset_sampling_after_picker(&mut sampler, &mut force_capture);
+                            invalidate_capture(
+                                &mut generation,
+                                &mut awaiting_generation,
+                                &mut force_capture,
+                                &mut sampler_needs_reset,
+                            );
                         }
                         Err(error) => {
                             capture_error = Some(error);
-                            sampler.reset_samples();
-                            last_capture = Some(Instant::now());
+                            invalidate_capture(
+                                &mut generation,
+                                &mut awaiting_generation,
+                                &mut force_capture,
+                                &mut sampler_needs_reset,
+                            );
                         }
                     }
                     dirty = true;
@@ -1701,6 +1990,7 @@ pub fn run_live() -> Result<()> {
         Ok(())
     })();
 
+    worker.shutdown();
     drop(terminal);
     drop(signal_guard);
     if let Some(signal) = requested_termination_signal() {

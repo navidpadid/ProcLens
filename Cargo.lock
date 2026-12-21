@@ -706,6 +706,8 @@ dependencies = [
  "netlink-packet-sock-diag",
  "netlink-sys",
  "predicates",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 

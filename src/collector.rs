@@ -8,7 +8,7 @@ use anyhow::Result;
 use std::collections::HashMap;
 use std::time::Instant;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct Snapshot {
     pub pid: String,
     pub view: View,
@@ -28,7 +28,8 @@ pub struct Snapshot {
     pub extended: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum View {
     Memory = 1,
     Network = 2,
@@ -38,7 +39,8 @@ pub enum View {
     Overview = 5,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CaptureMode {
     #[default]
     Standard,
@@ -57,7 +59,7 @@ impl View {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct BasicInfo {
     pub pid: u32,
     pub start_time_ticks: u64,
@@ -68,7 +70,7 @@ pub struct BasicInfo {
     pub cmdline: String,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct MemoryPressure {
     pub rss_kb: Option<u64>,
     pub anon_kb: Option<u64>,
@@ -81,7 +83,7 @@ pub struct MemoryPressure {
     pub oom_score_adj: Option<i32>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct MemoryLayout {
     pub code_start: u64,
     pub code_end: u64,
@@ -96,7 +98,8 @@ pub struct MemoryLayout {
     pub elf_base: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TrafficSource {
     TcpLifetime,
     Queue,
@@ -105,7 +108,8 @@ pub enum TrafficSource {
     Unavailable,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum NetworkRateScope {
     #[default]
     Unavailable,
@@ -121,7 +125,8 @@ impl NetworkRateScope {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum NetworkRateReason {
     #[default]
     NeedsLiveSamples,
@@ -179,13 +184,22 @@ impl NetworkReadError {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl serde::Serialize for NetworkReadError {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(&self.reason())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct NetworkTableError {
     pub table: &'static str,
     pub error: NetworkReadError,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct NetworkBrief {
     /// Unique socket inodes, matching the protocol counts.
     pub sockets_total: usize,
@@ -263,7 +277,7 @@ impl NetworkBrief {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct TopTalker {
     pub rank: usize,
     pub fd: u32,
@@ -274,7 +288,7 @@ pub struct TopTalker {
     pub total_bytes: u64,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct SocketInfo {
     pub fd: u32,
     pub inode: u64,
@@ -304,7 +318,7 @@ pub struct SocketInfo {
     pub remote: String,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct IoStats {
     pub rchar: u64,
     pub wchar: u64,
@@ -323,7 +337,7 @@ pub struct IoStats {
     pub error: Option<procfs::IoReadError>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct ThreadInfo {
     pub tid: u32,
     pub name: String,

@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-use std::fmt::Write as _;
 
 thread_local! {
     static BUFFER: RefCell<Option<String>> = const { RefCell::new(None) };
@@ -23,23 +22,33 @@ pub fn capture(render: impl FnOnce()) -> String {
     finish()
 }
 
+fn adapt(text: String) -> String {
+    if crate::config::ascii_mode() {
+        crate::util::ascii_text(&text)
+    } else {
+        text
+    }
+}
+
 pub fn text(args: std::fmt::Arguments<'_>) {
+    let text = adapt(args.to_string());
     BUFFER.with(|buffer| {
         if let Some(buffer) = buffer.borrow_mut().as_mut() {
-            let _ = buffer.write_fmt(args);
+            buffer.push_str(&text);
         } else {
-            std::print!("{args}");
+            std::print!("{text}");
         }
     });
 }
 
 pub fn line(args: std::fmt::Arguments<'_>) {
+    let text = adapt(args.to_string());
     BUFFER.with(|buffer| {
         if let Some(buffer) = buffer.borrow_mut().as_mut() {
-            let _ = buffer.write_fmt(args);
+            buffer.push_str(&text);
             buffer.push('\n');
         } else {
-            std::println!("{args}");
+            std::println!("{text}");
         }
     });
 }

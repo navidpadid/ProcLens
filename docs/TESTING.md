@@ -7,7 +7,7 @@ make test
 ```
 
 Tests pure helpers and procfs parsing with fake `/proc` fixtures via `PROCPRISM_PROC_DIR`.
-Current suite inventory: 214 unit + 22 integration + 19 PTY + 6 release-pipeline
+Current suite inventory: 217 unit + 28 integration + 19 PTY + 6 release-pipeline
 tests, plus 14 Docker E2E assertions. PTY lifecycle tests and the real-`/proc`
 executable-layout test are gated to Linux; fake-procfs unit and integration tests
 remain platform-safe.
@@ -97,8 +97,13 @@ behavior, and `status: unavailable` handling. The one test that inspects a live
 
 - `util.rs` — CPU/scale ceilings, zero-based sparklines with explicit ceilings,
   saturating region visualization, exact bytes/percentages, formatting helpers,
-  display-cell width/truncation for wide and combining Unicode, and
-  `terminal_safe` escaping of C0/C1, bidi/format, zero-width, and tag controls
+  display-cell width/truncation for wide and combining Unicode, ASCII fallback
+  that preserves ANSI sequences and display cells, and `terminal_safe` escaping
+  of C0/C1, bidi/format, zero-width, and tag controls
+- `config.rs` — theme parsing/cycling, tolerant config-file values, ASCII
+  boolean forms, and environment/config precedence helpers
+- `json.rs` — versioned stable section projection and explicit optional/source
+  states through integration tests
 - `procfs.rs` — status/stat/io/maps parsing, strict truncation rejection,
   numeric process enumeration, process summaries with real-UID parsing,
   exec/identity validation, and `clk_tck` fallback normalization
@@ -128,8 +133,9 @@ behavior, and `status: unavailable` handling. The one test that inspects a live
   thresholds, explicit visibility gaps, health summaries, and timeline events
 - `xray.rs` — bounded rendering at 24/48/80/132/180 columns, all four X-Ray
   views, health content, baseline identity checks and comparison banners,
-  UTF-8-safe wrapping, cursor-aware command editing, table commands, and
-  help/palette rendering
+  UTF-8-safe wrapping, cursor-aware command editing, table commands,
+  history-workspace/baseline selection, theme/ASCII commands, and help/palette
+  rendering
 - `process_picker.rs` — filter/sort/selection reconciliation, start-time
   identity, CPU refresh/pruning, preservation of last-good rows/selection/scroll
   across a failed scan, numeric UID rendering and `N/A` fallback,
@@ -153,7 +159,8 @@ behavior, and `status: unavailable` handling. The one test that inspects a live
   title/selection bars
 - `tests/integration.rs` — end-to-end output anchors via `assert_cmd`, including
   unavailable/unstable inventory, unknown-socket accounting, status-access
-  errors, `KPRIO`/`NICE`, relative memory sizes, and rate reasons
+  errors, `KPRIO`/`NICE`, relative memory sizes, rate reasons, versioned JSON,
+  compact/section filtering, persisted theme/ASCII config, and CLI overrides
 - `tests/pty_live.rs` — startup chooser navigation/process-list/manual-PID/cancel
   paths, picker navigation/filter/selection/manual fallback, 5-second automatic
   list refresh, chooser scrolling at 80×6, picker cancellation and `0`

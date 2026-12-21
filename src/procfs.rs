@@ -117,6 +117,22 @@ pub enum IoReadError {
     Other(std::io::ErrorKind),
 }
 
+impl serde::Serialize for IoReadError {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let label = match self {
+            Self::Unsupported => "unsupported".to_string(),
+            Self::InvalidData => "invalid_data".to_string(),
+            Self::PermissionDenied => "permission_denied".to_string(),
+            Self::NotFound => "not_found".to_string(),
+            Self::Other(kind) => format!("{kind:?}"),
+        };
+        serializer.serialize_str(&label)
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct IoStats {
     pub rchar: u64,

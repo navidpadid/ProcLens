@@ -1,4 +1,5 @@
 use crate::collector::{Snapshot, View};
+use crate::config::Theme;
 use crate::dashboard::{SocketSort, TableViewState, ThreadSort};
 use crate::fd::{FdInventory, LimitValue};
 use crate::insights::{self, HealthSummary, Insight, InsightSeverity, TimelineEvent};
@@ -170,8 +171,14 @@ const COMMAND_SUGGESTIONS: &[(&str, &str)] = &[
     ("thread-filter ", "filter thread table"),
     ("socket-filter ", "filter socket table"),
     ("pin", "pin/clear baseline"),
+    ("compare 12", "pin retained snapshot 12 as baseline"),
     ("follow", "resume live follow"),
     ("refresh", "capture now"),
+    ("theme", "cycle dark, light, and mono themes"),
+    ("theme dark", "save the dark theme"),
+    ("theme light", "save the light theme"),
+    ("theme mono", "save the monochrome theme"),
+    ("ascii", "toggle ASCII-only rendering"),
     ("help", "keyboard help"),
     ("quit", "leave ProcPrism"),
 ];
@@ -249,6 +256,9 @@ pub(crate) enum CommandAction {
     SocketSort(Option<SocketSort>),
     ThreadFilter(String),
     SocketFilter(String),
+    SetTheme(Option<Theme>),
+    SetAscii(Option<bool>),
+    CompareAt(usize),
     Follow,
     Refresh,
     Help,
@@ -295,6 +305,26 @@ pub(crate) fn parse_command(input: &str) -> CommandAction {
                     };
                     return sort.map_or(CommandAction::None, CommandAction::SocketSort);
                 }
+                "compare" | "baseline" | "pin" => {
+                    let index = argument.parse::<usize>().ok().filter(|index| *index > 0);
+                    return index.map_or(CommandAction::None, CommandAction::CompareAt);
+                }
+                "theme" => {
+                    if argument.is_empty() {
+                        return CommandAction::SetTheme(None);
+                    }
+                    return Theme::parse(argument)
+                        .map_or(CommandAction::None, |theme| CommandAction::SetTheme(Some(theme)));
+                }
+                "ascii" => {
+                    let value = match argument {
+                        "" => Some(None),
+                        "on" | "true" | "1" | "yes" => Some(Some(true)),
+                        "off" | "false" | "0" | "no" => Some(Some(false)),
+                        _ => None,
+                    };
+                    return value.map_or(CommandAction::None, CommandAction::SetAscii);
+                }
                 _ => {}
             }
         }
@@ -304,6 +334,8 @@ pub(crate) fn parse_command(input: &str) -> CommandAction {
             "quit" | "q" | "exit" => return CommandAction::Quit,
             "follow" | "live" => return CommandAction::Follow,
             "refresh" | "r" => return CommandAction::Refresh,
+            "theme" => return CommandAction::SetTheme(None),
+            "ascii" => return CommandAction::SetAscii(None),
             "pin" | "baseline" => return CommandAction::ToggleBaseline,
             "thread-filter" | "filter-threads" => {
                 return CommandAction::ThreadFilter(String::new());
@@ -371,7 +403,9 @@ pub(crate) fn render_parts(
             XrayView::Insights => insights_view(snapshot, history, state.baseline.as_ref(), width),
             XrayView::System => system_view(&snapshot.system, width),
             XrayView::Files => files_view(snapshot, width),
-            XrayView::Timeline => timeline_view(snapshot, history, state.baseline.as_ref(), width),
+            XrayView::Timeline => {
+                timeline_view(snapshot, history, state.baseline.as_ref(), width, snapshot_total)
+            }
         });
     }
     if state.command_open {
@@ -1594,14 +1628,96 @@ fn timeline_view(
     history: &[&Snapshot],
     baseline: Option<&Snapshot>,
     width: usize,
+    snapshot_total: usize,
 ) -> Vec<Line> {
     let mut lines = timeline_trends(history, width);
+    lines.push(Line::new());
+    lines.extend(history_workspace(snapshot, history, baseline, width, snapshot_total));
     lines.push(Line::new());
     lines.extend(baseline_panel(snapshot, baseline, width));
     lines.push(Line::new());
     let events = insights::timeline_events(history);
     lines.extend(event_panel(&events, width));
     lines
+}
+
+fn history_workspace(
+    snapshot: &Snapshot,
+    history: &[&Snapshot],
+    baseline: Option<&Snapshot>,
+    width: usize,
+    snapshot_total: usize,
+) -> Vec<Line> {
+    let mut content = Vec::new();
+    if history.is_empty() {
+        content
+            .push(Line::new().styled("No retained snapshots yet.", Style::new().tone(Tone::Muted)));
+    } else {
+        for (offset, retained) in history.iter().rev().take(12).enumerate() {
+            let index = history.len().saturating_sub(offset);
+            let current = std::ptr::eq(*retained, snapshot);
+            let pinned = baseline.is_some_and(|baseline| {
+                baseline.capture_finished_at == retained.capture_finished_at
+                    && baseline.basic.start_time_ticks == retained.basic.start_time_ticks
+            });
+            let marker = if current {
+                ">"
+            } else if pinned {
+                "*"
+            } else {
+                " "
+            };
+            let cpu = if retained.basic.cpu_valid {
+                format!(
+                    "{}.{:02}%",
+                    retained.basic.cpu_permyriad / 100,
+                    retained.basic.cpu_permyriad % 100
+                )
+            } else {
+                "N/A".to_string()
+            };
+            let rss = retained
+                .memory_pressure
+                .rss_kb
+                .map(|value| format!("{value} KiB"))
+                .unwrap_or_else(|| "N/A".to_string());
+            let flags = match (current, pinned) {
+                (true, true) => " current pinned",
+                (true, false) => " current",
+                (false, true) => " pinned",
+                (false, false) => "",
+            };
+            content.push(
+                Line::new()
+                    .styled(
+                        format!("{marker} #{index:<3} "),
+                        Style::new().tone(if current { Tone::Accent } else { Tone::Muted }).bold(),
+                    )
+                    .styled(
+                        util::terminal_safe(&retained.capture_finished_at),
+                        Style::new().tone(Tone::Subtext),
+                    )
+                    .styled(
+                        format!(
+                            "  CPU {cpu}  RSS {rss}  threads {}{}",
+                            retained.thread_count, flags
+                        ),
+                        Style::new().tone(if pinned { Tone::Info } else { Tone::Plain }),
+                    )
+                    .truncate(width.saturating_sub(4)),
+            );
+        }
+    }
+    let shown = history.len();
+    ui::panel_with_right(
+        "History workspace",
+        &format!(
+            "{} shown · {shown}/{snapshot_total} retained · Up/k older · Down/j newer · :compare N",
+            shown.min(12)
+        ),
+        &content,
+        width,
+    )
 }
 
 fn timeline_trends(history: &[&Snapshot], width: usize) -> Vec<Line> {
@@ -1852,7 +1968,9 @@ pub(crate) fn help_view(width: usize) -> Vec<Line> {
     let commands = [
         "insights, system, files, timeline",
         "overview, memory, network, threads, io",
-        "pin, follow, refresh, help, quit",
+        "pin, compare N, follow, refresh, help, quit",
+        "theme dark|light|mono, ascii on|off",
+        "theme and ASCII changes persist to the config file",
         "thread-sort cpu|name|state|tid",
         "socket-sort total|rx|tx|proto|state|local|remote",
         "thread-filter TEXT, socket-filter TEXT",
@@ -2256,12 +2374,16 @@ mod tests {
             (XrayView::Insights, "Health overview"),
             (XrayView::System, "CPU cores"),
             (XrayView::Files, "File descriptors"),
-            (XrayView::Timeline, "Event timeline"),
+            (XrayView::Timeline, "History workspace"),
         ] {
             let state = XrayState { active: true, view, ..XrayState::default() };
             let rendered =
                 ui::strip_ansi(&render(&snapshot, &[&snapshot], &state, 120, 0, 1, None));
             assert!(rendered.contains(expected), "missing {expected}:\n{rendered}");
+            if view == XrayView::Timeline {
+                assert!(rendered.contains("Event timeline"), "{rendered}");
+                assert!(rendered.contains(":compare N"), "{rendered}");
+            }
         }
     }
 
@@ -2334,6 +2456,13 @@ mod tests {
         assert_eq!(parse_command(":fd"), CommandAction::Xray(XrayView::Files));
         assert_eq!(parse_command("classic memory"), CommandAction::Classic(View::Memory));
         assert_eq!(parse_command("pin"), CommandAction::ToggleBaseline);
+        assert_eq!(parse_command("compare 12"), CommandAction::CompareAt(12));
+        assert_eq!(parse_command("compare nope"), CommandAction::None);
+        assert_eq!(parse_command("theme"), CommandAction::SetTheme(None));
+        assert_eq!(parse_command("theme light"), CommandAction::SetTheme(Some(Theme::Light)));
+        assert_eq!(parse_command("ascii on"), CommandAction::SetAscii(Some(true)));
+        assert_eq!(parse_command("ascii off"), CommandAction::SetAscii(Some(false)));
+        assert_eq!(parse_command("ascii"), CommandAction::SetAscii(None));
         assert_eq!(parse_command("unknown"), CommandAction::None);
     }
 

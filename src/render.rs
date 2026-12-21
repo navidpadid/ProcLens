@@ -3,6 +3,34 @@ use crate::config::{color_code, C_BOLD, C_CYAN, C_MAGENTA, C_RESET, C_YELLOW};
 use crate::procfs::IoReadError;
 use crate::util;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    All,
+    Process,
+    Memory,
+    Network,
+    Io,
+    Threads,
+}
+
+impl Section {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "all" => Some(Self::All),
+            "process" | "proc" | "summary" => Some(Self::Process),
+            "memory" | "mem" => Some(Self::Memory),
+            "network" | "net" | "sockets" => Some(Self::Network),
+            "io" | "i/o" => Some(Self::Io),
+            "threads" | "thread" => Some(Self::Threads),
+            _ => None,
+        }
+    }
+
+    pub fn includes(sections: &[Self], section: Self) -> bool {
+        sections.is_empty() || sections.contains(&Self::All) || sections.contains(&section)
+    }
+}
+
 pub fn print_logo() {
     emitln!("{}{}", color_code(C_CYAN), color_code(C_BOLD));
     emitln!("######  ######  #######  #####  ######  ######  ###  #####  #     #");
@@ -541,4 +569,137 @@ pub fn print_io_view(snap: &Snapshot) {
 
 pub fn print_threads_view(snap: &Snapshot) {
     print_threads(snap);
+}
+
+pub fn print_process_view(snap: &Snapshot) {
+    emitln!();
+    emitln!(
+        "{}==============================================================={}",
+        color_code(C_CYAN),
+        color_code(C_RESET)
+    );
+    emitln!("PROCESS INFORMATION");
+    emitln!("===============================================================");
+    if !snap.basic.cmdline.is_empty() {
+        emitln!(
+            "{}Command line:{}   {}",
+            color_code(C_YELLOW),
+            color_code(C_RESET),
+            util::terminal_safe(&snap.basic.cmdline)
+        );
+    }
+    print_det_preamble(snap);
+}
+
+pub fn print_selected(snap: &Snapshot, sections: &[Section]) {
+    if sections.is_empty() || sections.contains(&Section::All) {
+        print_process_info(snap);
+        return;
+    }
+    if Section::includes(sections, Section::Process) {
+        print_process_view(snap);
+    }
+    if Section::includes(sections, Section::Memory) {
+        print_memory_view(snap);
+    }
+    if Section::includes(sections, Section::Network) {
+        print_network_view(snap);
+    }
+    if Section::includes(sections, Section::Io) {
+        print_io_view(snap);
+    }
+    if Section::includes(sections, Section::Threads) {
+        emitln!();
+        emitln!("THREAD INFORMATION");
+        print_threads(snap);
+    }
+}
+
+pub fn print_compact(snap: &Snapshot, sections: &[Section]) {
+    if Section::includes(sections, Section::Process) {
+        emitln!("process.pid: {}", snap.basic.pid);
+        emitln!("process.name: {}", util::terminal_safe(&snap.basic.comm));
+        emitln!(
+            "process.cpu: {}",
+            format_cpu_value(snap.basic.cpu_valid, snap.basic.cpu_permyriad)
+        );
+        emitln!("process.threads: {}", snap.thread_count);
+        if !snap.basic.cmdline.is_empty() {
+            emitln!("process.cmdline: {}", util::terminal_safe(&snap.basic.cmdline));
+        }
+    }
+    if Section::includes(sections, Section::Memory) {
+        let memory = &snap.memory_pressure;
+        emitln!("memory.rss_kb: {}", optional_compact(memory.rss_kb));
+        emitln!("memory.anon_kb: {}", optional_compact(memory.anon_kb));
+        emitln!("memory.file_kb: {}", optional_compact(memory.file_kb));
+        emitln!("memory.shmem_kb: {}", optional_compact(memory.shmem_kb));
+        emitln!("memory.vsz_kb: {}", optional_compact(memory.vsz_kb));
+        emitln!("memory.swap_kb: {}", optional_compact(memory.swap_kb));
+        emitln!("memory.major_faults: {}", memory.major_faults);
+        emitln!("memory.minor_faults: {}", memory.minor_faults);
+        emitln!(
+            "memory.oom_score_adj: {}",
+            memory
+                .oom_score_adj
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "N/A".to_string())
+        );
+    }
+    if Section::includes(sections, Section::Network) {
+        let network = &snap.network_brief;
+        emitln!("network.sockets_total: {}", network.sockets_total);
+        emitln!("network.socket_fds: {}", network.socket_fds);
+        emitln!("network.tcp: {}", network.tcp_count);
+        emitln!("network.udp: {}", network.udp_count);
+        emitln!("network.unix: {}", network.unix_count);
+        emitln!("network.rate_scope: {}", network.rate_scope.label());
+        if network.rates_valid {
+            emitln!("network.rx_bps: {}", network.rx_bps);
+            emitln!("network.tx_bps: {}", network.tx_bps);
+        } else {
+            emitln!("network.rx_bps: N/A ({})", network.rate_reason.label());
+            emitln!("network.tx_bps: N/A ({})", network.rate_reason.label());
+        }
+    }
+    if Section::includes(sections, Section::Io) {
+        let io = &snap.io_stats;
+        if io.available {
+            emitln!("io.rchar: {}", io.rchar);
+            emitln!("io.wchar: {}", io.wchar);
+            emitln!("io.read_bytes: {}", io.read_bytes);
+            emitln!("io.write_bytes: {}", io.write_bytes);
+            if io.rates_valid {
+                emitln!("io.read_bps: {}", io.read_bps);
+                emitln!("io.write_bps: {}", io.write_bps);
+            } else {
+                emitln!("io.rates: N/A");
+            }
+        } else {
+            emitln!("io.status: unavailable ({})", io_unavailable_reason(io.error.as_ref()));
+        }
+    }
+    if Section::includes(sections, Section::Threads) {
+        emitln!("threads.total: {}", snap.thread_count);
+        for thread in snap.threads.iter().take(8) {
+            emitln!(
+                "thread: tid={} name={} cpu={} state={} priority={} nice={} affinity={}",
+                thread.tid,
+                util::terminal_safe(&thread.name),
+                format_cpu_value(thread.cpu_valid, thread.cpu_permyriad),
+                thread.state,
+                if thread.priority_valid { thread.priority.to_string() } else { "N/A".to_string() },
+                if thread.nice_valid { thread.nice.to_string() } else { "N/A".to_string() },
+                if thread.affinity_valid {
+                    util::terminal_safe(&thread.affinity)
+                } else {
+                    "N/A".to_string()
+                },
+            );
+        }
+    }
+}
+
+fn optional_compact(value: Option<u64>) -> String {
+    value.map(|value| value.to_string()).unwrap_or_else(|| "N/A".to_string())
 }

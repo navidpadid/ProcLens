@@ -43,8 +43,11 @@
 - **CPU Usage Tracking**: Live CPU percentage per process and thread from tick deltas, with a labelled lifetime-average fallback for fresh sessions; one-shot output is also labelled as a lifetime average
 - **ELF Section Analysis**: Binary base address and section boundaries
 - **Pure Userspace**: No kernel module — reads directly from `/proc` (status, stat, maps, io, task, fd, net)
-- **Live Dashboard Mode**: No-arg mode samples on a monotonic 1s timer with per-second network/I/O rates, recent trend plots, and switchable Memory, Network, Threads, and I/O sections. A semantic color theme, section tabs, framed panels, key hints, and a status bar keep dense metrics readable. Thread and socket tables support live sorting, filtering, and bounded 128-row pages; short terminals collapse secondary cards automatically. Alternate-screen synchronized rendering avoids full-screen flicker, and oversized views scroll with `PgUp`/`PgDn`.
+- **One-shot Formats**: Default reports are unchanged, while `--compact`, repeatable/comma-separated `--section` filters, and versioned `--json` output support focused terminal or machine-readable use.
+- **Live Dashboard Mode**: No-arg mode samples on a monotonic 1s timer with a bounded background capture worker, so slow procfs reads do not block input. It shows per-second network/I/O rates, recent trend plots, and switchable Memory, Network, Threads, and I/O sections. A semantic color theme, section tabs, framed panels, key hints, and a status bar keep dense metrics readable. Thread and socket tables support live sorting, filtering, and bounded 128-row pages; short terminals collapse secondary cards automatically. Alternate-screen synchronized rendering avoids full-screen flicker, and oversized views scroll with `PgUp`/`PgDn`.
 - **X-Ray Live Diagnostics**: Press `x` for a separate Advanced X-Ray mode with automated health insights, system-wide CPU/memory/PSI/vmstat, file-descriptor and security inventories, and a timeline with pinned baselines. Use `6`-`9` inside X-Ray to switch screens, `x` to return to classic, `:` for a command palette, `?` for help, and `p` to pin a comparison snapshot.
+- **History Workspace**: The X-Ray timeline lists retained samples with CPU/RSS context; browse with `Up`/`Down`, pin the selected sample with `p`, or pin any retained index with `:compare N`.
+- **Persistent Presentation**: `--theme dark|light|mono`, `--ascii`, and `--save-config` persist through a small config file; interactive `:theme` and `:ascii` commands apply and save immediately.
 - **Interactive Process Picker**: No-argument startup offers a chooser for a live, sortable/filterable process list or direct PID entry; CPU rates appear after two samples and PID reuse is guarded by process start time.
 - **Comprehensive Testing**: Unit tests with Devbox
 - **Code Quality**: `make check` runs formatting, clippy, and tests with CI enforcement
@@ -140,6 +143,38 @@ sudo rm /usr/local/bin/procprism
 ```
 
 
+## One-shot Output and Configuration
+
+The default `procprism <PID>` report keeps its original full layout. Focused
+formats are opt-in:
+
+```bash
+procprism --section memory,network 123   # repeatable or comma-separated sections
+procprism --compact --section io 123     # concise key/value report
+procprism --json 123                     # versioned machine-readable document
+procprism --json --section threads 123   # selected JSON sections
+```
+
+Section names are `all`, `process`, `memory`, `network`, `io`, and `threads`.
+Filtered, compact, and JSON output omit the decorative banner. JSON always
+includes `schema_version: 1`, PID/capture metadata, and explicit `null` values
+for unavailable optional metrics; `available`/`complete` flags retain source
+coverage instead of turning missing data into zeroes.
+
+Presentation defaults can be stored in a config file:
+
+```bash
+procprism --theme light --ascii --save-config
+procprism --theme dark --no-ascii --save-config
+```
+
+`--save-config` without a PID writes the file and exits. The path is selected by
+`--config PATH`, `PROCPRISM_CONFIG`, `$XDG_CONFIG_HOME/procprism/config`, or
+`~/.config/procprism/config`. CLI flags override `PROCPRISM_THEME` and
+`PROCPRISM_ASCII`, which override the file. In the live dashboard, `:theme`,
+`:theme dark|light|mono`, `:ascii`, and `:ascii on|off` apply and save the same
+settings. ASCII mode affects terminal rendering; JSON remains standard JSON.
+
 ## Interactive Process Picker
 
 Running `procprism` without a PID in an interactive terminal opens the startup
@@ -214,7 +249,7 @@ returns to classic. One-shot output is unchanged:
 | `6` | Insights | Health summary, process CPU/memory/thread/FD cards, PSS and memory peaks, and rule-based findings with explicit visibility notes |
 | `7` | System | Load, per-core CPU rates, memory and swap, PSI stalls, vmstat activity, uptime, and source errors |
 | `8` | Files | Bounded descriptor inventory, open targets and flags, RLIMIT_NOFILE use, cwd/root/exe, cgroups, namespaces, credentials, capabilities, seccomp, and scheduler counters |
-| `9` | Timeline | Retained CPU/RSS/system/network trends, process state-change events, and delta comparison against a pinned baseline |
+| `9` | Timeline | History workspace with retained samples, CPU/RSS/system/network trends, process state-change events, and delta comparison against a pinned baseline |
 
 X-Ray captures use an extended mode so expensive descriptor and process-extra
 reads happen only when these screens need them. Classic live sampling keeps its
@@ -227,8 +262,8 @@ or other sources are reported as `N/A`/partial rather than filled with zeroes.
 | `x` | Toggle Advanced X-Ray / classic mode |
 | `6`-`9` | Switch X-Ray screens while X-Ray is active |
 | `Tab` / `BackTab` | Cycle classic views or X-Ray screens in the active mode |
-| `p` | Pin or clear the baseline snapshot; banners appear in both modes |
-| `:` | Open the command palette (navigation, table sort/filter, baseline, follow, refresh, help, quit) |
+| `p` | Pin or clear the selected snapshot as baseline; banners appear in both modes |
+| `:` | Open the command palette (navigation, table sort/filter, `compare N`, theme, ASCII, baseline, follow, refresh, help, quit) |
 | `?` / `F1` | Open keyboard help |
 | `d` | Toggle secondary detail cards in classic views |
 | `s`, `n`/`N`, `/` | Sort, change page, or filter thread/socket tables in classic views |

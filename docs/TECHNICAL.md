@@ -38,14 +38,15 @@ No kernel module is required. No `insmod`/`rmmod`. No kernel headers at build ti
 | `net.rs` | Socket inode mapping, `/proc/net` parsing, route lookup, and metric separation |
 | `netlink.rs` | Linux `NETLINK_SOCK_DIAG` TCP counters and trusted Unix socket diagnostics |
 | `elf.rs` | ELF section/program-header layout and exact `.bss` bounds via `goblin` |
-| `render.rs` | One-shot output formatting and section filtering |
-| `live.rs` | Live dashboard and X-Ray event loop, history navigation, picker handoff, terminal-sized viewport, and synchronized frame output |
+| `render.rs` | One-shot text formatting, compact output, and section filtering |
+| `json.rs` | Stable versioned one-shot JSON schema and section projection |
+| `live.rs` | Live dashboard and X-Ray event loop, bounded background capture worker, history workspace, picker handoff, terminal-sized viewport, and synchronized frame output |
 | `dashboard.rs` | Responsive classic live-view composition: metric cards, trends, gauges, process/thread summaries, socket tables, and detail panels |
 | `process_picker.rs` | Interactive process list, filtering/sorting/selection state, CPU refresh, and handoff |
 | `tui.rs` | Shared alternate-screen terminal ownership and fixed-header/body frame rendering |
 | `ui.rs` | Semantic colors, styled spans, top bars, tabs, badges, panels, cards, gauges, key hints, and legacy live-output section polishing |
-| `frame.rs` | Buffered frame capture so each live refresh is written atomically |
-| `config.rs` | Proc root and color configuration |
+| `frame.rs` | Buffered, atomically written frames with optional ASCII terminal adaptation |
+| `config.rs` | Proc root, theme, ASCII mode, and persisted configuration |
 | `util.rs` | Pure helpers (formatting, calculations) |
 
 ## Memory Information
@@ -97,6 +98,36 @@ canonical kernel newline escape (`\012`), preserving literal backslashes,
 literal `\012` names, tabs, and trailing carriage returns. A failed
 `sysconf(_SC_CLK_TCK)` uses the documented Linux USER_HZ fallback of 100
 instead of casting `-1` to a large unsigned value.
+
+## One-shot Formats and Configuration
+
+Without presentation flags, `procprism <PID>` retains the original complete
+report and banner. `--compact`, `--section`, and `--json` skip the banner.
+`--section` accepts `all`, `process`, `memory`, `network`, `io`, or `threads`;
+it can be repeated or comma-separated. Text section filtering reuses the
+standalone section renderers, while compact output emits stable `key: value`
+lines for shells and logs.
+
+`json.rs` wraps a snapshot with `schema_version: 1` and stable top-level groups:
+`process`, `memory` (`pressure` and `layout`), `network` (`summary` and
+`sockets`), `io`, `threads` (`count` and `items`), `system`, `process_extra`,
+and `fd_inventory`, plus PID/capture metadata. Selecting `process` also includes
+`process_extra` and `fd_inventory` and upgrades JSON capture to extended mode;
+`system` is included in the full document. Optional values serialize as JSON
+`null`, and availability/completeness booleans
+remain explicit. Missing procfs sources are never converted to healthy zeroes.
+JSON is written directly to stdout rather than through the terminal frame
+writer, so terminal ASCII adaptation cannot alter its contents.
+
+Configuration precedence is CLI flags, then `PROCPRISM_THEME`/
+`PROCPRISM_ASCII`, then the config file, then dark Unicode defaults. The file
+uses simple `theme=...` and `ascii=...` lines. `--config PATH` overrides
+`PROCPRISM_CONFIG`, `$XDG_CONFIG_HOME/procprism/config`, and
+`~/.config/procprism/config`. `--save-config` persists the effective settings
+and exits when no PID is supplied. Interactive `:theme` and `:ascii` commands
+apply and save immediately. `frame.rs` performs ASCII fallback on terminal
+writes, preserving ANSI escapes and display-cell widths for borders, bars,
+sparklines, arrows, bullets, and non-ASCII process text.
 
 ## Interactive Process Picker
 
@@ -238,6 +269,14 @@ the full retained history, not only the visible 32 samples. Invalid samples
 remain `·` gaps and never affect the scale. Current values are printed
 separately from their scale labels.
 
+Live capture runs on a dedicated worker thread with a bounded command channel
+and generation-tagged responses. The UI requests one capture at a time, polls
+results between input events, and keeps rendering/input responsive while procfs
+reads or extended capture are in progress. Generation tags discard results from a previous
+process instance or cancelled picker handoff; sampler resets are ordered before
+the next capture. Periodic capture pauses while browsing history, and `f`
+returns to live follow.
+
 Interactive live output uses the alternate screen, hidden cursor, disabled
 line wrapping, and buffered frames. The shared `ui.rs` presentation layer applies
 semantic truecolor colors with an ANSI-256 fallback, section tabs, framed panels,
@@ -299,9 +338,12 @@ The four X-Ray views are intentionally separate from the one-shot `View` enum:
   UID/GID/capabilities/seccomp/LSM context, scheduling counters, memory peaks,
   PSS breakdown, and descriptor details. Descriptor details keep the lowest
   512 FDs in deterministic order while counts include all discovered entries.
-- **Timeline** correlates retained samples, CPU/RSS/system/network trends, and
-  state transitions. A pinned snapshot supports deltas; unavailable metrics are
-  labelled instead of being compared as zero.
+- **Timeline** is a history workspace: it lists the latest retained samples
+  with CPU/RSS context alongside CPU/RSS/system/network trends and state
+  transitions. `Up`/`Down` chooses a historical sample, `p` pins it, and
+  `:compare N` pins retained index `N` without changing the current view. A
+  pinned snapshot supports deltas; unavailable metrics are labelled instead of
+  being compared as zero.
 
 X-Ray `health` is a heuristic triage label, not a security or leak verdict.
 `smaps_rollup` PSS is proportional accounting and must not be added to RSS.

@@ -53,6 +53,7 @@ fn fake_proc() -> TempDir {
         "123 (my proc) S 1 123 123 0 -1 4194304 100 0 5 0 10 20 0 0 20 0 1 0 12345 1000 100 0 0 0\n",
     );
     write(&root.join("123/task/123/status"), "Cpus_allowed_list:\t0-3\n");
+    write(&root.join("123/schedstat"), "1000000 2000000 42\n");
     write(
         &root.join("123/net/tcp"),
         "  sl  local_address rem_address   st tx_queue:rx_queue tr tm->when retrnsmt uid timeout inode\n   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 4242 1 0000000000000000 100 0 0 10 0\n",
@@ -456,6 +457,145 @@ fn partial_io_record_is_unavailable_instead_of_zero_filled() {
         .stdout(predicate::str::contains("status: unavailable"))
         .stdout(predicate::str::contains("invalid /proc/<pid>/io contents"))
         .stdout(predicate::str::contains("io_intensity").not());
+}
+
+#[test]
+fn json_output_has_versioned_stable_sections() {
+    let proc = fake_proc();
+    let output = Command::cargo_bin("procprism")
+        .unwrap()
+        .env("PROCPRISM_PROC_DIR", proc.path())
+        .arg("--json")
+        .arg("123")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["schema_version"], 1);
+    assert_eq!(value["pid"], "123");
+    assert_eq!(value["process"]["comm"], "my proc");
+    assert_eq!(value["memory"]["pressure"]["rss_kb"], 1024);
+    assert_eq!(value["network"]["summary"]["sockets_total"], 1);
+    assert_eq!(value["io"]["available"], true);
+    assert_eq!(value["threads"]["count"], 1);
+    assert_eq!(value["threads"]["items"][0]["tid"], 123);
+    assert_eq!(value["fd_inventory"]["available"], true);
+    assert!(value["process_extra"]["schedstat"].is_object());
+    assert!(value.get("memory_pressure").is_none());
+    assert!(value.get("network_brief").is_none());
+}
+
+#[test]
+fn json_section_filter_is_machine_readable() {
+    let proc = fake_proc();
+    let output = Command::cargo_bin("procprism")
+        .unwrap()
+        .env("PROCPRISM_PROC_DIR", proc.path())
+        .args(["--json", "--section", "memory,threads", "123"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["schema_version"], 1);
+    assert!(value.get("memory").is_some());
+    assert!(value.get("threads").is_some());
+    assert!(value.get("process").is_none());
+    assert!(value.get("network").is_none());
+    assert!(value.get("io").is_none());
+}
+
+#[test]
+fn compact_and_section_outputs_skip_unselected_sections() {
+    let proc = fake_proc();
+    Command::cargo_bin("procprism")
+        .unwrap()
+        .env("PROCPRISM_PROC_DIR", proc.path())
+        .args(["--compact", "--section", "memory", "123"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("memory.rss_kb: 1024"))
+        .stdout(predicate::str::contains("PROCESS INFORMATION").not())
+        .stdout(predicate::str::contains("THREAD INFORMATION").not())
+        .stdout(predicate::str::contains("latest release:").not());
+
+    Command::cargo_bin("procprism")
+        .unwrap()
+        .env("PROCPRISM_PROC_DIR", proc.path())
+        .args(["--section", "process", "123"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("PROCESS INFORMATION"))
+        .stdout(predicate::str::contains("THREAD INFORMATION").not());
+}
+
+#[test]
+fn invalid_section_fails_with_hint() {
+    let proc = fake_proc();
+    Command::cargo_bin("procprism")
+        .unwrap()
+        .env("PROCPRISM_PROC_DIR", proc.path())
+        .args(["--section", "bogus", "123"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("invalid section: bogus"))
+        .stderr(predicate::str::contains("hint:"));
+}
+
+#[test]
+fn persisted_ascii_mode_is_applied_and_cli_can_override_it() {
+    let proc = fake_proc();
+    write(&proc.path().join("123/cmdline"), "café ✓ --bar\0");
+    let dir = TempDir::new().unwrap();
+    let config = dir.path().join("procprism.conf");
+    fs::write(&config, "theme=light\nascii=true\n").unwrap();
+
+    let output = Command::cargo_bin("procprism")
+        .unwrap()
+        .env("PROCPRISM_PROC_DIR", proc.path())
+        .args(["--config", config.to_str().unwrap(), "123"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(output.stdout.is_ascii(), "{}", String::from_utf8_lossy(&output.stdout));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("caf? + --bar"), "{stdout}");
+
+    fs::write(&config, "theme=dark\nascii=false\n").unwrap();
+    let output = Command::cargo_bin("procprism")
+        .unwrap()
+        .env("PROCPRISM_PROC_DIR", proc.path())
+        .env("PROCPRISM_ASCII", "on")
+        .args(["--config", config.to_str().unwrap(), "123"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(output.stdout.is_ascii(), "{}", String::from_utf8_lossy(&output.stdout));
+
+    let output = Command::cargo_bin("procprism")
+        .unwrap()
+        .env("PROCPRISM_PROC_DIR", proc.path())
+        .env("PROCPRISM_ASCII", "on")
+        .args(["--config", config.to_str().unwrap(), "--no-ascii", "123"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("café ✓ --bar"), "{stdout}");
+}
+
+#[test]
+fn save_config_persists_theme_and_ascii() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("procprism.conf");
+    Command::cargo_bin("procprism")
+        .unwrap()
+        .args(["--config", path.to_str().unwrap(), "--save-config", "--theme", "light", "--ascii"])
+        .assert()
+        .success()
+        .stdout(predicate::str::is_empty());
+    let contents = fs::read_to_string(path).unwrap();
+    assert!(contents.contains("theme=light"), "{contents}");
+    assert!(contents.contains("ascii=true"), "{contents}");
 }
 
 #[cfg(target_os = "linux")]
