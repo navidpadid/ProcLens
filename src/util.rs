@@ -8,22 +8,26 @@ pub fn compute_usage_permyriad(total_ns: u64, delta_ns: u64) -> u64 {
     value.min(u64::MAX as u128) as u64
 }
 
-pub fn thread_state_char_from_str(s: &str) -> char {
-    match s {
-        "R" => 'R',
-        "S" => 'S',
-        "D" => 'D',
-        "T" => 'T',
-        "t" => 't',
-        "Z" => 'Z',
-        "X" | "x" => 'X',
-        "I" => 'I',
-        "K" => 'K',
-        "N" => 'N',
-        "P" => 'P',
-        "W" => 'W',
+pub fn thread_state_char(state: char) -> char {
+    match state {
+        'R' => 'R',
+        'S' => 'S',
+        'D' => 'D',
+        'T' => 'T',
+        't' => 't',
+        'Z' => 'Z',
+        'X' | 'x' => 'X',
+        'I' => 'I',
+        'K' => 'K',
+        'N' => 'N',
+        'P' => 'P',
+        'W' => 'W',
         _ => '?',
     }
+}
+
+pub fn thread_state_char_from_str(s: &str) -> char {
+    s.chars().next().map(thread_state_char).unwrap_or('?')
 }
 
 pub fn terminal_safe(value: &str) -> String {

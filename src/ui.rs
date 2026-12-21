@@ -1,7 +1,10 @@
 use crate::config::{self, color_code, C_BOLD, C_DIM, C_RESET};
 use crate::util;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Tone {
     Plain,
     Accent,
@@ -175,13 +178,7 @@ impl Tone {
 
     fn escape(self, background: bool) -> String {
         let layer = if background { 48 } else { 38 };
-        let truecolor = std::env::var("COLORTERM")
-            .map(|value| {
-                let value = value.to_ascii_lowercase();
-                value.contains("truecolor") || value.contains("24bit")
-            })
-            .unwrap_or(false);
-        if truecolor {
+        if config::truecolor() {
             let (red, green, blue) = self.rgb();
             format!("\u{1b}[{layer};2;{red};{green};{blue}m")
         } else {
@@ -190,7 +187,7 @@ impl Tone {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Style {
     tone: Option<Tone>,
     background: Option<Tone>,
@@ -223,30 +220,44 @@ impl Style {
         self
     }
 
-    fn prefix(self) -> String {
+    fn prefix(self) -> Option<Rc<str>> {
+        thread_local! {
+            static PREFIXES: RefCell<HashMap<(Style, config::Theme), Rc<str>>> =
+                RefCell::new(HashMap::new());
+        }
+
         if self == Self::default() || !config::use_color() {
-            return String::new();
+            return None;
         }
-        let mut prefix = String::new();
-        if self.bold {
-            prefix.push_str(color_code(C_BOLD));
-        }
-        if self.dim {
-            prefix.push_str(color_code(C_DIM));
-        }
-        if let Some(background) = self.background {
-            prefix.push_str(&background.escape(true));
-        }
-        if let Some(tone) = self.tone {
-            prefix.push_str(&tone.escape(false));
-        }
-        prefix
+        let key = (self, config::theme());
+        PREFIXES.with(|prefixes| {
+            if let Some(prefix) = prefixes.borrow().get(&key).cloned() {
+                return Some(prefix);
+            }
+            let mut prefix = String::new();
+            if self.bold {
+                prefix.push_str(color_code(C_BOLD));
+            }
+            if self.dim {
+                prefix.push_str(color_code(C_DIM));
+            }
+            if let Some(background) = self.background {
+                prefix.push_str(&background.escape(true));
+            }
+            if let Some(tone) = self.tone {
+                prefix.push_str(&tone.escape(false));
+            }
+            let prefix: Rc<str> = Rc::from(prefix);
+            prefixes.borrow_mut().insert(key, Rc::clone(&prefix));
+            Some(prefix)
+        })
     }
 }
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Line {
     spans: Vec<(String, Style)>,
+    width: usize,
 }
 
 impl Line {
@@ -257,6 +268,7 @@ impl Line {
     pub(crate) fn push(mut self, text: impl Into<String>, style: Style) -> Self {
         let text = text.into();
         if !text.is_empty() {
+            self.width = self.width.saturating_add(util::display_width(&text));
             self.spans.push((text, style));
         }
         self
@@ -271,6 +283,7 @@ impl Line {
     }
 
     pub(crate) fn append(mut self, other: Self) -> Self {
+        self.width = self.width.saturating_add(other.width);
         self.spans.extend(other.spans);
         self
     }
@@ -283,11 +296,11 @@ impl Line {
     }
 
     pub(crate) fn width(&self) -> usize {
-        self.spans.iter().map(|(text, _)| util::display_width(text)).sum()
+        self.width
     }
 
     pub(crate) fn truncate(mut self, width: usize) -> Self {
-        if self.width() <= width {
+        if self.width <= width {
             return self;
         }
         let mut used = 0usize;
@@ -310,24 +323,26 @@ impl Line {
     }
 
     pub(crate) fn pad_to(mut self, width: usize, style: Style) -> Self {
-        let current = self.width();
+        let current = self.width;
         if current >= width {
             return self.truncate(width);
         }
-        self.spans.push((" ".repeat(width - current), style));
+        let padding = width - current;
+        self.width = self.width.saturating_add(padding);
+        self.spans.push((" ".repeat(padding), style));
         self
     }
 
     pub(crate) fn render(&self) -> String {
-        let mut rendered = String::new();
+        let mut rendered =
+            String::with_capacity(self.width.saturating_add(self.spans.len().saturating_mul(16)));
         for (text, style) in &self.spans {
-            let prefix = style.prefix();
-            if prefix.is_empty() {
-                rendered.push_str(text);
-            } else {
-                rendered.push_str(&prefix);
+            if let Some(prefix) = style.prefix() {
+                rendered.push_str(prefix.as_ref());
                 rendered.push_str(text);
                 rendered.push_str(color_code(C_RESET));
+            } else {
+                rendered.push_str(text);
             }
         }
         rendered

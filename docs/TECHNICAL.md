@@ -222,7 +222,9 @@ unavailable, Unix coverage is incomplete rather than falling back to the
 forgeable procfs text. The synthetic proc parser is retained only for
 `PROCPRISM_PROC_DIR` fixtures. Duplicate inode records are rejected across all
 protocol tables instead of allowing a later table to overwrite an earlier one.
-`sockets_total` and protocol counts are unique inodes while `socket_fds` counts
+Protocol-table storage is limited to inodes referenced by the target FD scan,
+while duplicate detection still observes every namespace row. `sockets_total`
+and protocol counts are unique inodes while `socket_fds` counts
 directory entries, so `dup()` does not double counters. Unknown non-IP sockets
 are counted in `other` and shown with `unknown` endpoints rather than fabricated
 `0.0.0.0:0` addresses.
@@ -287,6 +289,10 @@ and Threads, with compact and narrow-terminal fallbacks. Classic section switche
 render the selected UI view from the latest available snapshot instead of waiting
 for the next periodic capture, so the header, body, and footer change on the same
 input frame while capture metadata continues to describe the sample itself.
+Hotspot selection keeps only the best three threads, and table sorting orders
+only the visible 128-row page. Rendered lines cache display-cell widths and
+terminal style prefixes instead of remeasuring text or rebuilding escape
+sequences for every frame.
 Redraws happen only after a capture, input, or resize. Each redraw is wrapped in a
 synchronized terminal update (`CSI ?2026`), replaces line contents with `EL`/`ED`
 instead of clearing the whole screen, and is written in one operation. Frames larger than the terminal

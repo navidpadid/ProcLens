@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -139,7 +140,7 @@ impl FdInventory {
 
         let fdinfo_dir = proc_root().join(pid).join("fdinfo");
         let mut counts = FdCounts::default();
-        let mut entries: Vec<FdEntry> = Vec::new();
+        let mut entries: BTreeMap<u32, FdEntry> = BTreeMap::new();
         let mut complete = true;
         let mut first_error = None;
 
@@ -159,32 +160,38 @@ impl FdInventory {
                 continue;
             };
 
+            let needed = entries.len() < MAX_FD_DETAILS
+                || entries.keys().next_back().is_some_and(|largest| fd < *largest);
             let (kind, target, inode) = match fs::read_link(dir_entry.path()) {
-                Ok(target) => {
-                    let target = target.to_string_lossy().into_owned();
+                Ok(path) => {
+                    let target = path.to_string_lossy();
                     let (kind, inode) = classify_target(&target);
-                    (kind, target, inode)
+                    counts.record(kind);
+                    if !needed {
+                        continue;
+                    }
+                    (kind, target.into_owned(), inode)
                 }
                 Err(error) => {
                     complete = false;
                     first_error.get_or_insert_with(|| {
                         format!("failed to read link {}: {error}", dir_entry.path().display())
                     });
+                    counts.record(FdKind::Other);
+                    if !needed {
+                        continue;
+                    }
                     (FdKind::Other, String::new(), None)
                 }
             };
 
-            counts.record(kind);
-            let needed =
-                entries.len() < MAX_FD_DETAILS || entries.last().is_some_and(|entry| fd < entry.fd);
-            if needed {
-                insert_detail(
-                    &mut entries,
-                    FdEntry { fd, kind, target, inode, ..FdEntry::default() },
-                );
+            entries.insert(fd, FdEntry { fd, kind, target, inode, ..FdEntry::default() });
+            if entries.len() > MAX_FD_DETAILS {
+                entries.pop_last();
             }
         }
 
+        let mut entries: Vec<FdEntry> = entries.into_values().collect();
         for entry in &mut entries {
             match read_fdinfo(&fdinfo_dir.join(entry.fd.to_string())) {
                 Ok(Some(info)) => {
@@ -295,18 +302,6 @@ fn parse_octal_u32(value: &str) -> Option<u32> {
     let trimmed = value.trim_start_matches('0');
     let digits = if trimmed.is_empty() { "0" } else { trimmed };
     u32::from_str_radix(digits, 8).ok()
-}
-
-fn insert_detail(entries: &mut Vec<FdEntry>, entry: FdEntry) {
-    match entries.binary_search_by_key(&entry.fd, |existing| existing.fd) {
-        Ok(index) => entries[index] = entry,
-        Err(index) if entries.len() < MAX_FD_DETAILS => entries.insert(index, entry),
-        Err(index) if index < MAX_FD_DETAILS => {
-            entries.insert(index, entry);
-            entries.truncate(MAX_FD_DETAILS);
-        }
-        Err(_) => {}
-    }
 }
 
 fn read_nofile_limit(pid: &str) -> NoFileLimit {

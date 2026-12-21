@@ -355,44 +355,46 @@ fn parse_cpu_stat(content: &str) -> Option<CpuSnapshot> {
         let Some(key) = fields.next() else {
             continue;
         };
-        let values: Vec<&str> = fields.collect();
         match key {
             "cpu" => {
-                cpu.aggregate = parse_cpu_times(&values)?;
+                cpu.aggregate = parse_cpu_times_iter(fields)?;
                 cpu.available = true;
                 saw_aggregate = true;
             }
             _ if key.starts_with("cpu") && key[3..].bytes().all(|byte| byte.is_ascii_digit()) => {
                 let id = key[3..].parse::<u32>().ok()?;
-                let times = parse_cpu_times(&values)?;
+                let times = parse_cpu_times_iter(fields)?;
                 cpu.cores.insert(id, CoreCpu { times, usage: None });
             }
-            "ctxt" => cpu.context_switches = values.first().and_then(|value| value.parse().ok()),
+            "ctxt" => cpu.context_switches = fields.next().and_then(|value| value.parse().ok()),
             "processes" => {
-                cpu.processes_started = values.first().and_then(|value| value.parse().ok())
+                cpu.processes_started = fields.next().and_then(|value| value.parse().ok())
             }
             "procs_running" => {
-                cpu.procs_running = values.first().and_then(|value| value.parse().ok())
+                cpu.procs_running = fields.next().and_then(|value| value.parse().ok())
             }
             "procs_blocked" => {
-                cpu.procs_blocked = values.first().and_then(|value| value.parse().ok())
+                cpu.procs_blocked = fields.next().and_then(|value| value.parse().ok())
             }
-            "btime" => cpu.boot_time = values.first().and_then(|value| value.parse().ok()),
+            "btime" => cpu.boot_time = fields.next().and_then(|value| value.parse().ok()),
             _ => {}
         }
     }
     saw_aggregate.then_some(cpu)
 }
 
-fn parse_cpu_times(fields: &[&str]) -> Option<CpuTimes> {
-    if fields.len() < 4 {
-        return None;
-    }
+fn parse_cpu_times_iter<'a>(mut fields: impl Iterator<Item = &'a str>) -> Option<CpuTimes> {
     let mut values = [0u64; 10];
-    for (index, slot) in values.iter_mut().enumerate() {
-        if let Some(value) = fields.get(index) {
-            *slot = value.parse().ok()?;
-        }
+    let mut count = 0usize;
+    for slot in &mut values {
+        let Some(value) = fields.next() else {
+            break;
+        };
+        *slot = value.parse().ok()?;
+        count += 1;
+    }
+    if count < 4 {
+        return None;
     }
     Some(CpuTimes {
         user: values[0],
@@ -406,6 +408,11 @@ fn parse_cpu_times(fields: &[&str]) -> Option<CpuTimes> {
         guest: values[8],
         guest_nice: values[9],
     })
+}
+
+#[cfg(test)]
+fn parse_cpu_times(fields: &[&str]) -> Option<CpuTimes> {
+    parse_cpu_times_iter(fields.iter().copied())
 }
 
 fn read_meminfo(root: &Path, errors: &mut Vec<SourceError>) -> SystemMemory {
@@ -647,7 +654,10 @@ fn rate(current: u64, previous: u64, elapsed_ns: u128) -> u64 {
 
 fn read_text(path: &Path) -> Result<String, String> {
     fs::read(path)
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .map(|bytes| match String::from_utf8(bytes) {
+            Ok(content) => content,
+            Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+        })
         .map_err(|error| format!("failed to read {}: {error}", path.display()))
 }
 

@@ -77,17 +77,43 @@ fn tcp_state(hex: &str) -> String {
     util::socket_state_to_string(state).to_string()
 }
 
+#[cfg(test)]
 fn parse_inet_table(
     path: &Path,
     family: &str,
     proto: &str,
 ) -> Result<Vec<NetEntry>, NetworkReadError> {
+    let mut entries = Vec::new();
+    scan_inet_table(path, family, proto, None, |_, entry| {
+        if let Some(entry) = entry {
+            entries.push(entry);
+        }
+    })?;
+    Ok(entries)
+}
+
+fn scan_inet_table(
+    path: &Path,
+    family: &str,
+    proto: &str,
+    targets: Option<&HashSet<u64>>,
+    mut observe: impl FnMut(u64, Option<NetEntry>),
+) -> Result<(), NetworkReadError> {
     let content = std::fs::read(path).map_err(|error| NetworkReadError::from_io(&error))?;
     let content = String::from_utf8_lossy(&content);
-    let mut entries = Vec::new();
     for line in content.lines().skip(1) {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        if fields.len() < 10 {
+        let mut fields = [""; 13];
+        let mut count = 0usize;
+        for (index, field) in line.split_whitespace().take(13).enumerate() {
+            fields[index] = field;
+            count += 1;
+        }
+        if count < 10 {
+            continue;
+        }
+        let inode = fields[9].parse().unwrap_or(0);
+        if !targets.map_or(true, |targets| targets.contains(&inode)) {
+            observe(inode, None);
             continue;
         }
         let local = parse_addr(fields[1], family);
@@ -102,7 +128,6 @@ fn parse_inet_table(
         let mut queues = fields[4].split(':');
         let tx_queue = u64::from_str_radix(queues.next().unwrap_or("0"), 16).unwrap_or(0);
         let rx_queue = u64::from_str_radix(queues.next().unwrap_or("0"), 16).unwrap_or(0);
-        let inode = fields[9].parse().unwrap_or(0);
         let mut entry = NetEntry {
             family: family.to_string(),
             sock_type: if proto == "TCP" { "STREAM" } else { "DGRAM" }.to_string(),
@@ -128,11 +153,11 @@ fn parse_inet_table(
         } else if proto == "UDP" {
             entry.udp_rx_alloc_bytes = rx_queue;
             entry.udp_tx_alloc_bytes = tx_queue;
-            entry.drops = fields.get(12).and_then(|value| value.parse().ok());
+            entry.drops = (count > 12).then(|| fields[12].parse().ok()).flatten();
         }
-        entries.push(entry);
+        observe(inode, Some(entry));
     }
-    Ok(entries)
+    Ok(())
 }
 
 fn next_net_field_bytes<'a>(rest: &mut &'a [u8]) -> &'a [u8] {
@@ -213,9 +238,23 @@ fn unix_diag_entry(entry: crate::netlink::UnixDiagEntry) -> NetEntry {
     }
 }
 
+#[cfg(test)]
 fn parse_unix_table(path: &Path) -> Result<Vec<NetEntry>, NetworkReadError> {
-    let content = std::fs::read(path).map_err(|error| NetworkReadError::from_io(&error))?;
     let mut entries = Vec::new();
+    scan_unix_table(path, None, |_, entry| {
+        if let Some(entry) = entry {
+            entries.push(entry);
+        }
+    })?;
+    Ok(entries)
+}
+
+fn scan_unix_table(
+    path: &Path,
+    targets: Option<&HashSet<u64>>,
+    mut observe: impl FnMut(u64, Option<NetEntry>),
+) -> Result<(), NetworkReadError> {
+    let content = std::fs::read(path).map_err(|error| NetworkReadError::from_io(&error))?;
     for line in content.split(|byte| *byte == b'\n').skip(1) {
         let mut rest = line;
         let _num = next_net_field_bytes(&mut rest);
@@ -235,28 +274,35 @@ fn parse_unix_table(path: &Path) -> Result<Vec<NetEntry>, NetworkReadError> {
             Some(inode) => inode,
             None => continue,
         };
-        let path_name = String::from_utf8_lossy(trim_start_bytes(rest)).into_owned();
-        let state = if flags & SO_ACCEPTCON != 0 { "LISTEN" } else { raw_state };
         if inode == 0 {
             continue;
         }
-        entries.push(NetEntry {
-            family: "AF_UNIX".to_string(),
-            sock_type: sock_type.to_string(),
-            proto: "OTHER".to_string(),
-            state: state.to_string(),
-            local: path_name,
-            remote: String::new(),
-            queued_rx_bytes: 0,
-            queued_tx_bytes: 0,
-            tcp_listen_backlog: 0,
-            udp_rx_alloc_bytes: 0,
-            udp_tx_alloc_bytes: 0,
-            drops: None,
+        if !targets.map_or(true, |targets| targets.contains(&inode)) {
+            observe(inode, None);
+            continue;
+        }
+        let path_name = String::from_utf8_lossy(trim_start_bytes(rest)).into_owned();
+        let state = if flags & SO_ACCEPTCON != 0 { "LISTEN" } else { raw_state };
+        observe(
             inode,
-        });
+            Some(NetEntry {
+                family: "AF_UNIX".to_string(),
+                sock_type: sock_type.to_string(),
+                proto: "OTHER".to_string(),
+                state: state.to_string(),
+                local: path_name,
+                remote: String::new(),
+                queued_rx_bytes: 0,
+                queued_tx_bytes: 0,
+                tcp_listen_backlog: 0,
+                udp_rx_alloc_bytes: 0,
+                udp_tx_alloc_bytes: 0,
+                drops: None,
+                inode,
+            }),
+        );
     }
-    Ok(entries)
+    Ok(())
 }
 
 fn socket_ip(local: &str, family: &str) -> Option<IpAddr> {
@@ -333,30 +379,43 @@ struct Ipv6Route {
 struct RouteCache {
     ipv4: Option<Vec<Ipv4Route>>,
     ipv6: Option<Vec<Ipv6Route>>,
+    ipv4_lookups: HashMap<u32, Option<String>>,
+    ipv6_lookups: HashMap<u128, Option<String>>,
+    interfaces: HashMap<u32, Option<String>>,
 }
 
 impl RouteCache {
     fn interface(&mut self, pid: &str, ip: IpAddr) -> Option<String> {
         match ip {
             IpAddr::V4(ip) => {
+                let address = u32::from(ip);
+                if let Some(cached) = self.ipv4_lookups.get(&address) {
+                    return cached.clone();
+                }
                 if self.ipv4.is_none() {
                     self.ipv4 = Some(read_ipv4_routes(pid));
                 }
-                let address = u32::from(ip);
-                self.ipv4
+                let name = self
+                    .ipv4
                     .as_ref()
                     .into_iter()
                     .flatten()
                     .filter(|route| address & route.mask == route.destination & route.mask)
                     .min_by_key(|route| (std::cmp::Reverse(route.mask.count_ones()), route.metric))
-                    .map(|route| route.name.clone())
+                    .map(|route| route.name.clone());
+                self.ipv4_lookups.insert(address, name.clone());
+                name
             }
             IpAddr::V6(ip) => {
+                let address = u128::from(ip);
+                if let Some(cached) = self.ipv6_lookups.get(&address) {
+                    return cached.clone();
+                }
                 if self.ipv6.is_none() {
                     self.ipv6 = Some(read_ipv6_routes(pid));
                 }
-                let address = u128::from(ip);
-                self.ipv6
+                let name = self
+                    .ipv6
                     .as_ref()
                     .into_iter()
                     .flatten()
@@ -366,10 +425,34 @@ impl RouteCache {
                         address & mask == route.destination & mask
                     })
                     .min_by_key(|route| (std::cmp::Reverse(route.prefix), route.metric))
-                    .map(|route| route.name.clone())
+                    .map(|route| route.name.clone());
+                self.ipv6_lookups.insert(address, name.clone());
+                name
             }
         }
     }
+
+    fn interface_name(&mut self, if_index: u32) -> Option<String> {
+        if let Some(cached) = self.interfaces.get(&if_index) {
+            return cached.clone();
+        }
+        let name = interface_name(if_index);
+        self.interfaces.insert(if_index, name.clone());
+        name
+    }
+}
+
+fn first_fields<const N: usize>(line: &str) -> Option<[&str; N]> {
+    let mut fields = [""; N];
+    let mut count = 0usize;
+    for field in line.split_whitespace() {
+        if count == N {
+            break;
+        }
+        fields[count] = field;
+        count += 1;
+    }
+    (count == N).then_some(fields)
 }
 
 fn read_ipv4_routes(pid: &str) -> Vec<Ipv4Route> {
@@ -377,10 +460,9 @@ fn read_ipv4_routes(pid: &str) -> Vec<Ipv4Route> {
     let Ok(content) = std::fs::read_to_string(path) else { return Vec::new() };
     let mut routes = Vec::new();
     for line in content.lines().skip(1) {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        if fields.len() < 8 {
+        let Some(fields) = first_fields::<8>(line) else {
             continue;
-        }
+        };
         let flags = u32::from_str_radix(fields[3], 16).unwrap_or(0);
         if flags & 0x1 == 0 {
             continue;
@@ -404,10 +486,9 @@ fn read_ipv6_routes(pid: &str) -> Vec<Ipv6Route> {
     let Ok(content) = std::fs::read_to_string(path) else { return Vec::new() };
     let mut routes = Vec::new();
     for line in content.lines() {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        if fields.len() < 10 {
+        let Some(fields) = first_fields::<10>(line) else {
             continue;
-        }
+        };
         let flags = u32::from_str_radix(fields[8], 16).unwrap_or(0);
         if flags & 0x1 == 0 {
             continue;
@@ -504,8 +585,8 @@ fn socket_inodes(pid: &str) -> FdSocketScan {
             Some(fd) => fd,
             None => continue,
         };
-        let target = match std::fs::read_link(entry.path()) {
-            Ok(p) => p.to_string_lossy().to_string(),
+        let target_path = match std::fs::read_link(entry.path()) {
+            Ok(path) => path,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => {
                 complete = false;
@@ -513,6 +594,7 @@ fn socket_inodes(pid: &str) -> FdSocketScan {
                 continue;
             }
         };
+        let target = target_path.to_string_lossy();
         if let Some(rest) = target.strip_prefix("socket:[") {
             if let Some(inode) = rest.strip_suffix(']').and_then(|s| s.parse().ok()) {
                 out.push((fd, inode));
@@ -523,29 +605,55 @@ fn socket_inodes(pid: &str) -> FdSocketScan {
     FdSocketScan { sockets: out, available: true, complete, error: first_error }
 }
 
-fn load_inet_table(
-    net_dir: &Path,
-    file: &'static str,
-    family: &str,
-    proto: &str,
-    errors: &mut Vec<NetworkTableError>,
-) -> Vec<NetEntry> {
-    match parse_inet_table(&net_dir.join(file), family, proto) {
-        Ok(entries) => entries,
-        Err(error) => {
-            errors.push(NetworkTableError { table: file, error });
-            Vec::new()
-        }
-    }
+const TABLE_NAMES: [&str; 5] = ["tcp", "tcp6", "udp", "udp6", "unix"];
+
+struct TableIndexBuilder<'a> {
+    target_inodes: Option<&'a HashSet<u64>>,
+    observations: HashMap<u64, (u32, u8)>,
+    entries: HashMap<u64, NetEntry>,
 }
 
-fn load_unix_proc_table(net_dir: &Path, errors: &mut Vec<NetworkTableError>) -> Vec<NetEntry> {
-    match parse_unix_table(&net_dir.join("unix")) {
-        Ok(entries) => entries,
-        Err(error) => {
-            errors.push(NetworkTableError { table: "unix", error });
-            Vec::new()
+impl<'a> TableIndexBuilder<'a> {
+    fn new(target_inodes: Option<&'a HashSet<u64>>) -> Self {
+        Self { target_inodes, observations: HashMap::new(), entries: HashMap::new() }
+    }
+
+    fn wanted(&self, inode: u64) -> bool {
+        self.target_inodes.map_or(true, |targets| targets.contains(&inode))
+    }
+
+    fn observe(&mut self, table: usize, inode: u64, entry: Option<NetEntry>) {
+        let wanted = self.wanted(inode);
+        let observation = self.observations.entry(inode).or_insert((0, 0));
+        observation.0 = observation.0.saturating_add(1);
+        observation.1 |= 1u8 << table;
+        if wanted {
+            if let Some(entry) = entry {
+                self.entries.entry(inode).or_insert(entry);
+            }
         }
+    }
+
+    fn finish(self, errors: &mut Vec<NetworkTableError>) -> HashMap<u64, NetEntry> {
+        for (count, owners) in self.observations.values() {
+            if *count < 2 {
+                continue;
+            }
+            for (table, name) in TABLE_NAMES.iter().copied().enumerate() {
+                if owners & (1u8 << table) == 0 {
+                    continue;
+                }
+                let error = NetworkTableError { table: name, error: NetworkReadError::InvalidData };
+                if !errors.contains(&error) {
+                    errors.push(error);
+                }
+            }
+        }
+
+        self.entries
+            .into_iter()
+            .filter(|(inode, _)| self.observations.get(inode).is_some_and(|(count, _)| *count == 1))
+            .collect()
     }
 }
 
@@ -565,67 +673,72 @@ fn use_proc_unix_table() -> bool {
 fn load_unix_table(
     pid: &str,
     net_dir: &Path,
-    errors: &mut Vec<NetworkTableError>,
-) -> Vec<NetEntry> {
+    targets: Option<&HashSet<u64>>,
+    mut observe: impl FnMut(u64, Option<NetEntry>),
+) -> Option<NetworkTableError> {
     if use_proc_unix_table() {
-        return load_unix_proc_table(net_dir, errors);
+        return scan_unix_table(&net_dir.join("unix"), targets, observe)
+            .err()
+            .map(|error| NetworkTableError { table: "unix", error });
     }
     if !crate::netlink::available_for(pid) {
         let error = std::io::Error::new(
             std::io::ErrorKind::NotConnected,
             "Unix sock_diag is unavailable for the target network namespace",
         );
-        errors.push(NetworkTableError { table: "unix", error: NetworkReadError::from_io(&error) });
-        return Vec::new();
+        return Some(NetworkTableError { table: "unix", error: NetworkReadError::from_io(&error) });
     }
     match crate::netlink::unix_entries() {
-        Ok(entries) => entries.into_iter().map(unix_diag_entry).collect(),
+        Ok(entries) => {
+            for entry in entries {
+                let inode = entry.inode;
+                let wanted = targets.map_or(true, |targets| targets.contains(&inode));
+                observe(inode, wanted.then(|| unix_diag_entry(entry)));
+            }
+            None
+        }
         Err(error) => {
-            errors.push(NetworkTableError {
-                table: "unix",
-                error: NetworkReadError::from_io(&error),
-            });
-            Vec::new()
+            Some(NetworkTableError { table: "unix", error: NetworkReadError::from_io(&error) })
         }
     }
 }
 
-fn merge_table_entries(
-    tables: Vec<(&'static str, Vec<NetEntry>)>,
-    errors: &mut Vec<NetworkTableError>,
-) -> HashMap<u64, NetEntry> {
-    let mut counts: HashMap<u64, usize> = HashMap::new();
-    let mut owners: HashMap<u64, Vec<&'static str>> = HashMap::new();
-    for (table, entries) in &tables {
-        for entry in entries {
-            *counts.entry(entry.inode).or_default() += 1;
-            let table_owners = owners.entry(entry.inode).or_default();
-            if !table_owners.contains(table) {
-                table_owners.push(table);
-            }
-        }
-    }
-    for (inode, inode_owners) in &owners {
-        if counts.get(inode).copied().unwrap_or(0) < 2 {
-            continue;
-        }
-        for table in inode_owners {
-            let error = NetworkTableError { table, error: NetworkReadError::InvalidData };
-            if !errors.contains(&error) {
-                errors.push(error);
-            }
+fn load_table_index_filtered(
+    pid: &str,
+    net_dir: &Path,
+    targets: Option<&HashSet<u64>>,
+) -> (HashMap<u64, NetEntry>, Vec<NetworkTableError>) {
+    let mut table_errors = Vec::new();
+    let mut builder = TableIndexBuilder::new(targets);
+
+    for (table, file, family, proto) in [
+        (0, "tcp", "AF_INET", "TCP"),
+        (1, "tcp6", "AF_INET6", "TCP"),
+        (2, "udp", "AF_INET", "UDP"),
+        (3, "udp6", "AF_INET6", "UDP"),
+    ] {
+        let result =
+            scan_inet_table(&net_dir.join(file), family, proto, targets, |inode, entry| {
+                builder.observe(table, inode, entry);
+            });
+        if let Err(error) = result {
+            table_errors.push(NetworkTableError { table: file, error });
         }
     }
 
-    let mut index = HashMap::new();
-    for (_, entries) in tables {
-        for entry in entries {
-            if counts.get(&entry.inode).copied().unwrap_or(0) == 1 {
-                index.insert(entry.inode, entry);
-            }
-        }
+    if let Some(error) = load_unix_table(pid, net_dir, targets, |inode, entry| {
+        builder.observe(4, inode, entry);
+    }) {
+        table_errors.push(error);
     }
-    index
+
+    let index = builder.finish(&mut table_errors);
+    (index, table_errors)
+}
+
+#[cfg(test)]
+fn load_table_index(pid: &str, net_dir: &Path) -> (HashMap<u64, NetEntry>, Vec<NetworkTableError>) {
+    load_table_index_filtered(pid, net_dir, None)
 }
 
 #[cfg(target_os = "linux")]
@@ -654,54 +767,37 @@ fn add_netdev(netdevs: &mut Vec<(String, usize)>, name: String) {
 
 const MAX_INVENTORY_ATTEMPTS: usize = 3;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct TableIdentity {
-    inode: u64,
-    family: String,
-    sock_type: String,
-    proto: String,
-    local: String,
-    remote: String,
+fn same_table_entry(left: &NetEntry, right: &NetEntry) -> bool {
+    left.inode == right.inode
+        && left.family == right.family
+        && left.sock_type == right.sock_type
+        && left.proto == right.proto
+        && left.local == right.local
+        && left.remote == right.remote
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct TableObservation {
-    identities: Vec<TableIdentity>,
-    errors: Vec<NetworkTableError>,
+fn same_table_errors(left: &[NetworkTableError], right: &[NetworkTableError]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut left: Vec<&NetworkTableError> = left.iter().collect();
+    let mut right: Vec<&NetworkTableError> = right.iter().collect();
+    left.sort_by_key(|entry| entry.table);
+    right.sort_by_key(|entry| entry.table);
+    left == right
 }
 
-fn table_observation(
-    index: &HashMap<u64, NetEntry>,
-    errors: &[NetworkTableError],
-) -> TableObservation {
-    let mut identities: Vec<TableIdentity> = index
-        .values()
-        .map(|entry| TableIdentity {
-            inode: entry.inode,
-            family: entry.family.clone(),
-            sock_type: entry.sock_type.clone(),
-            proto: entry.proto.clone(),
-            local: entry.local.clone(),
-            remote: entry.remote.clone(),
+fn table_observations_match(
+    first: &HashMap<u64, NetEntry>,
+    first_errors: &[NetworkTableError],
+    second: &HashMap<u64, NetEntry>,
+    second_errors: &[NetworkTableError],
+) -> bool {
+    first.len() == second.len()
+        && same_table_errors(first_errors, second_errors)
+        && first.iter().all(|(inode, entry)| {
+            second.get(inode).is_some_and(|other| same_table_entry(entry, other))
         })
-        .collect();
-    identities.sort();
-    let mut errors = errors.to_vec();
-    errors.sort_by_key(|entry| entry.table);
-    TableObservation { identities, errors }
-}
-
-fn load_table_index(pid: &str, net_dir: &Path) -> (HashMap<u64, NetEntry>, Vec<NetworkTableError>) {
-    let mut table_errors = Vec::new();
-    let tables = vec![
-        ("tcp", load_inet_table(net_dir, "tcp", "AF_INET", "TCP", &mut table_errors)),
-        ("tcp6", load_inet_table(net_dir, "tcp6", "AF_INET6", "TCP", &mut table_errors)),
-        ("udp", load_inet_table(net_dir, "udp", "AF_INET", "UDP", &mut table_errors)),
-        ("udp6", load_inet_table(net_dir, "udp6", "AF_INET6", "UDP", &mut table_errors)),
-        ("unix", load_unix_table(pid, net_dir, &mut table_errors)),
-    ];
-    let index = merge_table_entries(tables, &mut table_errors);
-    (index, table_errors)
 }
 
 fn required_families(
@@ -727,6 +823,29 @@ fn required_families(
     (tcp_ipv4, tcp_ipv6, udp_ipv4, udp_ipv6)
 }
 
+fn add_top_talker(talkers: &mut Vec<TopTalker>, socket: &SocketInfo, total_bytes: u64) {
+    if talkers.len() == MAX_TOP_TALKERS {
+        if talkers.last().is_some_and(|talker| total_bytes <= talker.total_bytes) {
+            return;
+        }
+        talkers.pop();
+    }
+    let position =
+        talkers.iter().position(|talker| total_bytes > talker.total_bytes).unwrap_or(talkers.len());
+    talkers.insert(
+        position,
+        TopTalker {
+            rank: 0,
+            fd: socket.fd,
+            proto: socket.proto.clone(),
+            family: socket.family.clone(),
+            rx_bytes: socket.rx_bytes,
+            tx_bytes: socket.tx_bytes,
+            total_bytes,
+        },
+    );
+}
+
 struct CollectionAttempt {
     sockets: Vec<SocketInfo>,
     brief: NetworkBrief,
@@ -737,10 +856,12 @@ fn collect_attempt(pid: &str, attempt: usize, probe: &mut impl FnMut(usize)) -> 
     let net_dir = proc_root().join(pid).join("net");
     let fd_before = socket_inodes(pid);
     probe(attempt);
-    let (index, table_errors) = load_table_index(pid, &net_dir);
-    let first_observation = table_observation(&index, &table_errors);
-    let (second_index, second_errors) = load_table_index(pid, &net_dir);
-    let second_observation = table_observation(&second_index, &second_errors);
+    let target_inodes: HashSet<u64> = fd_before.sockets.iter().map(|(_, inode)| *inode).collect();
+    let (index, table_errors) = load_table_index_filtered(pid, &net_dir, Some(&target_inodes));
+    let (second_index, second_errors) =
+        load_table_index_filtered(pid, &net_dir, Some(&target_inodes));
+    let tables_stable =
+        table_observations_match(&index, &table_errors, &second_index, &second_errors);
 
     let (need_ipv4, need_ipv6, _, _) = required_families(&fd_before.sockets, &index);
     let need_netlink =
@@ -753,7 +874,7 @@ fn collect_attempt(pid: &str, attempt: usize, probe: &mut impl FnMut(usize)) -> 
     };
 
     let fd_scan = socket_inodes(pid);
-    let stable = fd_before == fd_scan && first_observation == second_observation;
+    let stable = fd_before == fd_scan && tables_stable;
     let fd_inodes = fd_scan.sockets;
     let (tcp_ipv4_required, tcp_ipv6_required, udp_ipv4_required, udp_ipv6_required) =
         required_families(&fd_inodes, &index);
@@ -785,8 +906,8 @@ fn collect_attempt(pid: &str, attempt: usize, probe: &mut impl FnMut(usize)) -> 
         && brief.table_errors.is_empty();
     let mut tcp_counters_complete = brief.tcp_counts_complete();
 
-    let mut sockets = Vec::new();
-    let mut unique_sockets = Vec::new();
+    let mut sockets = Vec::with_capacity(fd_inodes.len());
+    let mut unique_indices = Vec::new();
     let mut seen_inodes = HashSet::new();
     for (fd, inode) in fd_inodes {
         brief.socket_fds += 1;
@@ -848,19 +969,20 @@ fn collect_attempt(pid: &str, attempt: usize, probe: &mut impl FnMut(usize)) -> 
             remote,
             ..Default::default()
         };
-        sockets.push(socket.clone());
+        sockets.push(socket);
         if seen_inodes.insert(inode) {
-            unique_sockets.push(socket);
+            unique_indices.push(sockets.len() - 1);
         }
     }
 
-    brief.sockets_total = unique_sockets.len();
+    brief.sockets_total = unique_indices.len();
 
     let mut netdevs = Vec::new();
     let mut talkers = Vec::new();
     let mut routes = RouteCache::default();
 
-    for socket in &unique_sockets {
+    for &index in &unique_indices {
+        let socket = &sockets[index];
         match socket.proto.as_str() {
             "TCP" => brief.tcp_count += 1,
             "UDP" => brief.udp_count += 1,
@@ -876,15 +998,7 @@ fn collect_attempt(pid: &str, attempt: usize, probe: &mut impl FnMut(usize)) -> 
             brief.tcp_retransmits = brief.tcp_retransmits.saturating_add(socket.tcp_retransmits);
             let total_bytes = socket.rx_bytes.saturating_add(socket.tx_bytes);
             if total_bytes > 0 {
-                talkers.push(TopTalker {
-                    rank: 0,
-                    fd: socket.fd,
-                    proto: socket.proto.clone(),
-                    family: socket.family.clone(),
-                    rx_bytes: socket.rx_bytes,
-                    tx_bytes: socket.tx_bytes,
-                    total_bytes,
-                });
+                add_top_talker(&mut talkers, socket, total_bytes);
             }
         }
 
@@ -915,30 +1029,29 @@ fn collect_attempt(pid: &str, attempt: usize, probe: &mut impl FnMut(usize)) -> 
         }
 
         if socket.family == "AF_INET" || socket.family == "AF_INET6" {
-            let device = if socket.if_index != 0 { interface_name(socket.if_index) } else { None }
-                .unwrap_or_else(|| {
-                    inferred_interface(
-                        pid,
-                        &socket.local,
-                        &socket.remote,
-                        &socket.family,
-                        &socket.state,
-                        &mut routes,
-                    )
-                });
+            let device =
+                if socket.if_index != 0 { routes.interface_name(socket.if_index) } else { None }
+                    .unwrap_or_else(|| {
+                        inferred_interface(
+                            pid,
+                            &socket.local,
+                            &socket.remote,
+                            &socket.family,
+                            &socket.state,
+                            &mut routes,
+                        )
+                    });
             add_netdev(&mut netdevs, device);
         }
     }
 
-    talkers.sort_by_key(|talker: &TopTalker| std::cmp::Reverse(talker.total_bytes));
-    talkers.truncate(MAX_TOP_TALKERS);
     for (index, talker) in talkers.iter_mut().enumerate() {
         talker.rank = index + 1;
     }
     brief.tcp_counters_complete = tcp_counters_complete && tcp_diag_complete;
-    brief.rate_scope = if unique_sockets
+    brief.rate_scope = if unique_indices
         .iter()
-        .any(|socket| socket.traffic_source == TrafficSource::TcpLifetime)
+        .any(|&index| sockets[index].traffic_source == TrafficSource::TcpLifetime)
     {
         NetworkRateScope::TcpLifetime
     } else {
@@ -1511,5 +1624,44 @@ mod tests {
         assert!(!index.contains_key(&6262));
         assert!(errors
             .contains(&NetworkTableError { table: "unix", error: NetworkReadError::InvalidData }));
+    }
+
+    #[test]
+    fn target_filtered_index_keeps_background_duplicate_detection() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        write_empty_net_tables(root);
+        let header = "  sl local_address rem_address st tx_queue:rx_queue tr tm->when retrnsmt uid timeout inode
+";
+        let target = "   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 4242 1 0000000000000000 0 0 0 0 0
+";
+        let background = "   1: 0100007F:1F91 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 5000 1 0000000000000000 0 0 0 0 0
+";
+        write(&root.join("321/net/tcp"), &format!("{header}{target}{background}"));
+        write(&root.join("321/net/tcp6"), &format!("{header}{background}"));
+        std::env::set_var("PROCPRISM_PROC_DIR", root.to_str().unwrap());
+
+        let targets: HashSet<u64> = [4242].into_iter().collect();
+        let (index, errors) =
+            load_table_index_filtered("321", &root.join("321/net"), Some(&targets));
+
+        std::env::remove_var("PROCPRISM_PROC_DIR");
+        assert!(index.contains_key(&4242));
+        assert!(!index.contains_key(&5000));
+        assert!(errors
+            .contains(&NetworkTableError { table: "tcp", error: NetworkReadError::InvalidData }));
+        assert!(errors
+            .contains(&NetworkTableError { table: "tcp6", error: NetworkReadError::InvalidData }));
+    }
+
+    #[test]
+    fn top_talkers_are_bounded_and_keep_stable_order() {
+        let mut talkers = Vec::new();
+        for (fd, total_bytes) in [(1, 10), (2, 30), (3, 20), (4, 40), (5, 40)] {
+            let socket = SocketInfo { fd, ..SocketInfo::default() };
+            add_top_talker(&mut talkers, &socket, total_bytes);
+        }
+        assert_eq!(talkers.iter().map(|talker| talker.fd).collect::<Vec<_>>(), vec![4, 5, 2]);
     }
 }

@@ -7,7 +7,7 @@ pub const PID_INPUT_MAX: usize = 20;
 pub const MAX_SNAPSHOTS: usize = 120;
 pub const OVERVIEW_PLOT_WIDTH: usize = 32;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Theme {
     Dark,
     Light,
@@ -64,6 +64,8 @@ impl Default for Settings {
 static ACTIVE_THEME: AtomicU8 = AtomicU8::new(0);
 static ASCII_MODE: AtomicBool = AtomicBool::new(false);
 static CONFIG_PATH: OnceLock<PathBuf> = OnceLock::new();
+static COLOR_ENABLED: OnceLock<bool> = OnceLock::new();
+static TRUECOLOR: OnceLock<bool> = OnceLock::new();
 
 pub fn set_config_path(path: PathBuf) {
     let _ = CONFIG_PATH.set(path);
@@ -208,11 +210,24 @@ pub fn proc_root() -> PathBuf {
 pub static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn use_color() -> bool {
-    if std::env::var("NO_COLOR").map(|v| !v.is_empty()).unwrap_or(false) {
-        return false;
-    }
-    // Check if stdout is a tty
-    unsafe { libc::isatty(libc::STDOUT_FILENO) == 1 }
+    *COLOR_ENABLED.get_or_init(|| {
+        if std::env::var("NO_COLOR").map(|v| !v.is_empty()).unwrap_or(false) {
+            return false;
+        }
+        // Check if stdout is a tty
+        unsafe { libc::isatty(libc::STDOUT_FILENO) == 1 }
+    })
+}
+
+pub fn truecolor() -> bool {
+    *TRUECOLOR.get_or_init(|| {
+        std::env::var("COLORTERM")
+            .map(|value| {
+                let value = value.to_ascii_lowercase();
+                value.contains("truecolor") || value.contains("24bit")
+            })
+            .unwrap_or(false)
+    })
 }
 
 pub fn color_code(code: &str) -> &str {

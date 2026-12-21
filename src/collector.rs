@@ -387,6 +387,7 @@ pub struct Sampler {
     process_cpu: Option<CpuSample>,
     thread_cpu: HashMap<u32, CpuSample>,
     network: HashMap<u64, CounterSample>,
+    network_scratch: HashMap<u64, CounterSample>,
     network_initialized: bool,
     io: Option<IoSample>,
     system_cpu: Option<SystemCpuSample>,
@@ -409,6 +410,7 @@ impl Sampler {
             self.process_cpu = None;
             self.thread_cpu.clear();
             self.network.clear();
+            self.network_scratch.clear();
             self.network_initialized = false;
             self.io = None;
             self.executable.clear();
@@ -421,6 +423,7 @@ impl Sampler {
         self.process_cpu = None;
         self.thread_cpu.clear();
         self.network.clear();
+        self.network_scratch.clear();
         self.network_initialized = false;
         self.io = None;
     }
@@ -449,7 +452,9 @@ impl Sampler {
         coverage_reason: Option<NetworkRateReason>,
         now: Instant,
     ) -> (bool, u64, u64, NetworkRateReason) {
-        let mut current = HashMap::new();
+        let previous = std::mem::take(&mut self.network);
+        let mut current = std::mem::take(&mut self.network_scratch);
+        current.clear();
         for socket in sockets.iter().filter(|s| s.traffic_source == TrafficSource::TcpLifetime) {
             current.entry(socket.inode).or_insert(CounterSample {
                 rx: socket.rx_bytes,
@@ -461,9 +466,8 @@ impl Sampler {
 
         let first_sample = !self.network_initialized;
         let membership_changed = self.network_initialized
-            && (current.len() != self.network.len()
-                || current.keys().any(|inode| !self.network.contains_key(inode)));
-        let previous = std::mem::replace(&mut self.network, current);
+            && (current.len() != previous.len()
+                || current.keys().any(|inode| !previous.contains_key(inode)));
         self.network_initialized = true;
 
         let scope_reason = coverage_reason.or(if first_sample {
@@ -517,6 +521,7 @@ impl Sampler {
                 socket.rate_reason = NetworkRateReason::Valid;
             }
         }
+        self.network = current;
 
         let mut rx_total = 0u128;
         let mut tx_total = 0u128;
@@ -540,6 +545,7 @@ impl Sampler {
             }
         }
 
+        self.network_scratch = previous;
         let valid = scope_reason.is_none() && counters_valid && !self.network.is_empty();
         let reason = if let Some(reason) = scope_reason {
             reason
@@ -671,15 +677,6 @@ fn sample_thread_cpu_at(
     (value.min(10_000), valid)
 }
 
-fn sample_thread_cpu(
-    slot: &mut Option<CpuSample>,
-    ticks: u64,
-    start_time_ticks: u64,
-    clk_tck: u64,
-) -> (u64, bool) {
-    sample_thread_cpu_at(slot, ticks, start_time_ticks, clk_tck, Instant::now())
-}
-
 pub(crate) fn lifetime_cpu(
     utime: u64,
     stime: u64,
@@ -803,7 +800,7 @@ fn capture_snapshot_inner_with_probe_mode(
     let cmdline = procfs::read_cmdline(pid);
     let exec_identity = procfs::read_exec_identity(pid);
     let clk = procfs::clk_tck().max(1);
-    let uptime = procfs::read_uptime_secs();
+    let uptime = system.uptime_secs;
     let total_ticks = stat.utime.saturating_add(stat.stime);
     let lifetime =
         uptime.map(|uptime| lifetime_cpu(stat.utime, stat.stime, stat.starttime, clk, uptime));
@@ -924,7 +921,6 @@ fn capture_snapshot_inner_with_probe_mode(
     let has_tcp_lifetime =
         sockets.iter().any(|socket| socket.traffic_source == TrafficSource::TcpLifetime);
     let coverage_reason = network_coverage_reason(&network_brief, has_tcp_lifetime);
-    initialize_socket_rates(&mut sockets, coverage_reason);
     network_brief.rate_scope = if has_tcp_lifetime {
         NetworkRateScope::TcpLifetime
     } else {
@@ -939,6 +935,8 @@ fn capture_snapshot_inner_with_probe_mode(
         network_brief.rx_bps = rx_bps;
         network_brief.tx_bps = tx_bps;
         network_brief.rate_reason = reason;
+    } else {
+        initialize_socket_rates(&mut sockets, coverage_reason);
     }
 
     // Threads
@@ -990,8 +988,9 @@ fn collect_threads(
     mut sampler: Option<&mut Sampler>,
 ) -> Vec<ThreadInfo> {
     let tids = procfs::read_task_pids(pid);
-    let mut seen_tids = Vec::new();
-    let mut threads = Vec::new();
+    let mut seen_tids = Vec::with_capacity(tids.len());
+    let mut threads = Vec::with_capacity(tids.len());
+    let sample_at = Instant::now();
     for tid in tids {
         let ts = match procfs::read_thread_stat(pid, &tid) {
             Ok(s) => s,
@@ -1004,29 +1003,31 @@ fn collect_threads(
             None => ("none".to_string(), false),
         };
         let total_ticks = ts.utime.saturating_add(ts.stime);
-        let lifetime = uptime
-            .map(|uptime| lifetime_cpu(ts.utime, ts.stime, ts.starttime, clk_tck, uptime))
-            .map(|value| value.min(10_000));
+        let lifetime = || {
+            uptime
+                .map(|uptime| lifetime_cpu(ts.utime, ts.stime, ts.starttime, clk_tck, uptime))
+                .map(|value| value.min(10_000))
+        };
         let (cpu_permyriad, cpu_valid, cpu_lifetime_average) = match sampler.as_mut() {
             Some(sampler) => {
                 let mut slot = sampler.thread_cpu.get(&tid_num).copied();
                 let (value, valid) =
-                    sample_thread_cpu(&mut slot, total_ticks, ts.starttime, clk_tck);
+                    sample_thread_cpu_at(&mut slot, total_ticks, ts.starttime, clk_tck, sample_at);
                 if let Some(sample) = slot {
                     sampler.thread_cpu.insert(tid_num, sample);
                 }
                 if valid {
                     (value, true, false)
                 } else if fresh_sampling_session {
-                    match lifetime {
+                    match lifetime() {
                         Some(lifetime) => (lifetime, true, true),
                         None => (0, false, false),
                     }
                 } else {
-                    (lifetime.unwrap_or(0), false, false)
+                    (lifetime().unwrap_or(0), false, false)
                 }
             }
-            None => match lifetime {
+            None => match lifetime() {
                 Some(lifetime) => (lifetime, true, true),
                 None => (0, false, false),
             },
@@ -1038,7 +1039,7 @@ fn collect_threads(
             cpu_permyriad,
             cpu_valid,
             cpu_lifetime_average,
-            state: util::thread_state_char_from_str(&ts.state.to_string()),
+            state: util::thread_state_char(ts.state),
             priority: ts.priority,
             priority_valid: true,
             nice: ts.nice,
@@ -1049,7 +1050,7 @@ fn collect_threads(
     }
 
     if let Some(sampler) = sampler.as_mut() {
-        sampler.thread_cpu.retain(|tid, _| seen_tids.contains(tid));
+        sampler.thread_cpu.retain(|tid, _| seen_tids.binary_search(tid).is_ok());
     }
 
     // Fallback: if no task dir, use main stat
@@ -1060,7 +1061,7 @@ fn collect_threads(
             cpu_permyriad: 0,
             cpu_valid: false,
             cpu_lifetime_average: false,
-            state: util::thread_state_char_from_str(&stat.state.to_string()),
+            state: util::thread_state_char(stat.state),
             priority: 0,
             priority_valid: false,
             nice: 0,

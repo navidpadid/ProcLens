@@ -273,22 +273,57 @@ fn process_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
     ui::panel_with_right("Process", &snapshot.pid, &content, width)
 }
 
-fn sorted_hotspots(threads: &[ThreadInfo]) -> Vec<&ThreadInfo> {
-    let mut threads: Vec<&ThreadInfo> = threads.iter().collect();
-    threads.sort_by(|left, right| match (left.cpu_valid, right.cpu_valid) {
-        (true, true) => {
-            right.cpu_permyriad.cmp(&left.cpu_permyriad).then_with(|| left.tid.cmp(&right.tid))
+fn top_hotspots(threads: &[ThreadInfo]) -> Vec<&ThreadInfo> {
+    let mut top: Vec<&ThreadInfo> = Vec::with_capacity(3);
+    for thread in threads {
+        let position = top.iter().position(|existing| {
+            let ordering = match (thread.cpu_valid, existing.cpu_valid) {
+                (true, true) => right_cpu_order(thread, existing),
+                (true, false) => std::cmp::Ordering::Less,
+                (false, true) => std::cmp::Ordering::Greater,
+                (false, false) => thread.tid.cmp(&existing.tid),
+            };
+            ordering == std::cmp::Ordering::Less
+        });
+        if let Some(position) = position {
+            top.insert(position, thread);
+            if top.len() > 3 {
+                top.pop();
+            }
+        } else if top.len() < 3 {
+            top.push(thread);
         }
-        (true, false) => std::cmp::Ordering::Less,
-        (false, true) => std::cmp::Ordering::Greater,
-        (false, false) => left.tid.cmp(&right.tid),
-    });
-    threads
+    }
+    top
 }
 
-fn filtered_threads<'a>(snapshot: &'a Snapshot, tables: &TableViewState) -> Vec<&'a ThreadInfo> {
+fn right_cpu_order(left: &ThreadInfo, right: &ThreadInfo) -> std::cmp::Ordering {
+    right.cpu_permyriad.cmp(&left.cpu_permyriad).then_with(|| left.tid.cmp(&right.tid))
+}
+
+fn compare_threads(sort: ThreadSort, left: &ThreadInfo, right: &ThreadInfo) -> std::cmp::Ordering {
+    match sort {
+        ThreadSort::Tid => left.tid.cmp(&right.tid),
+        ThreadSort::Cpu => match (left.cpu_valid, right.cpu_valid) {
+            (true, true) => {
+                right.cpu_permyriad.cmp(&left.cpu_permyriad).then_with(|| left.tid.cmp(&right.tid))
+            }
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            (false, false) => left.tid.cmp(&right.tid),
+        },
+        ThreadSort::Name => left
+            .name
+            .to_lowercase()
+            .cmp(&right.name.to_lowercase())
+            .then_with(|| left.tid.cmp(&right.tid)),
+        ThreadSort::State => left.state.cmp(&right.state).then_with(|| left.tid.cmp(&right.tid)),
+    }
+}
+
+fn matching_threads<'a>(snapshot: &'a Snapshot, tables: &TableViewState) -> Vec<&'a ThreadInfo> {
     let filter = tables.thread_filter.trim().to_lowercase();
-    let mut threads: Vec<&ThreadInfo> = snapshot
+    snapshot
         .threads
         .iter()
         .filter(|thread| {
@@ -296,36 +331,68 @@ fn filtered_threads<'a>(snapshot: &'a Snapshot, tables: &TableViewState) -> Vec<
                 || thread.name.to_lowercase().contains(&filter)
                 || thread.tid.to_string().contains(&filter)
         })
-        .collect();
-    match tables.thread_sort {
-        ThreadSort::Tid => threads.sort_by_key(|thread| thread.tid),
-        ThreadSort::Cpu => threads.sort_by(|left, right| match (left.cpu_valid, right.cpu_valid) {
-            (true, true) => {
-                right.cpu_permyriad.cmp(&left.cpu_permyriad).then_with(|| left.tid.cmp(&right.tid))
-            }
-            (true, false) => std::cmp::Ordering::Less,
-            (false, true) => std::cmp::Ordering::Greater,
-            (false, false) => left.tid.cmp(&right.tid),
-        }),
-        ThreadSort::Name => threads.sort_by(|left, right| {
-            left.name
-                .to_lowercase()
-                .cmp(&right.name.to_lowercase())
-                .then_with(|| left.tid.cmp(&right.tid))
-        }),
-        ThreadSort::State => threads.sort_by(|left, right| {
-            left.state.cmp(&right.state).then_with(|| left.tid.cmp(&right.tid))
-        }),
-    }
-    threads
+        .collect()
 }
 
-fn filtered_sockets<'a>(
+fn sort_page_by<T>(
+    items: &mut [T],
+    start: usize,
+    end: usize,
+    compare: impl Fn(&T, &T) -> std::cmp::Ordering,
+) {
+    if start >= end || end > items.len() {
+        return;
+    }
+    if start > 0 {
+        items.select_nth_unstable_by(start, &compare);
+    }
+    if end < items.len() {
+        items[start..].select_nth_unstable_by(end - start, &compare);
+    }
+    items[start..end].sort_by(&compare);
+}
+
+fn filtered_threads_page<'a>(
+    snapshot: &'a Snapshot,
+    tables: &TableViewState,
+) -> (Vec<&'a ThreadInfo>, usize, usize, usize, usize) {
+    let mut threads = matching_threads(snapshot, tables);
+    let (start, end, page, pages) = page_bounds(threads.len(), tables.thread_page);
+    sort_page_by(&mut threads, start, end, |left, right| {
+        compare_threads(tables.thread_sort, left, right)
+    });
+    (threads, start, end, page, pages)
+}
+
+fn compare_sockets(
+    sort: SocketSort,
+    left: &crate::collector::SocketInfo,
+    right: &crate::collector::SocketInfo,
+) -> std::cmp::Ordering {
+    match sort {
+        SocketSort::Original => std::cmp::Ordering::Equal,
+        SocketSort::Total => (right.rx_bytes.saturating_add(right.tx_bytes))
+            .cmp(&left.rx_bytes.saturating_add(left.tx_bytes))
+            .then_with(|| left.fd.cmp(&right.fd)),
+        SocketSort::Rx => right.rx_bytes.cmp(&left.rx_bytes).then_with(|| left.fd.cmp(&right.fd)),
+        SocketSort::Tx => right.tx_bytes.cmp(&left.tx_bytes).then_with(|| left.fd.cmp(&right.fd)),
+        SocketSort::Proto => left.proto.cmp(&right.proto).then_with(|| left.fd.cmp(&right.fd)),
+        SocketSort::State => left
+            .state
+            .cmp(&right.state)
+            .then_with(|| left.proto.cmp(&right.proto))
+            .then_with(|| left.fd.cmp(&right.fd)),
+        SocketSort::Local => left.local.cmp(&right.local).then_with(|| left.fd.cmp(&right.fd)),
+        SocketSort::Remote => left.remote.cmp(&right.remote).then_with(|| left.fd.cmp(&right.fd)),
+    }
+}
+
+fn matching_sockets<'a>(
     snapshot: &'a Snapshot,
     tables: &TableViewState,
 ) -> Vec<&'a crate::collector::SocketInfo> {
     let filter = tables.socket_filter.trim().to_lowercase();
-    let mut sockets: Vec<&crate::collector::SocketInfo> = snapshot
+    snapshot
         .sockets
         .iter()
         .filter(|socket| {
@@ -337,37 +404,31 @@ fn filtered_sockets<'a>(
                 || socket.remote.to_lowercase().contains(&filter)
                 || socket.fd.to_string().contains(&filter)
         })
-        .collect();
-    match tables.socket_sort {
-        SocketSort::Original => {}
-        SocketSort::Total => sockets.sort_by(|left, right| {
-            (right.rx_bytes.saturating_add(right.tx_bytes))
-                .cmp(&left.rx_bytes.saturating_add(left.tx_bytes))
-                .then_with(|| left.fd.cmp(&right.fd))
-        }),
-        SocketSort::Rx => sockets.sort_by(|left, right| {
-            right.rx_bytes.cmp(&left.rx_bytes).then_with(|| left.fd.cmp(&right.fd))
-        }),
-        SocketSort::Tx => sockets.sort_by(|left, right| {
-            right.tx_bytes.cmp(&left.tx_bytes).then_with(|| left.fd.cmp(&right.fd))
-        }),
-        SocketSort::Proto => sockets.sort_by(|left, right| {
-            left.proto.cmp(&right.proto).then_with(|| left.fd.cmp(&right.fd))
-        }),
-        SocketSort::State => sockets.sort_by(|left, right| {
-            left.state
-                .cmp(&right.state)
-                .then_with(|| left.proto.cmp(&right.proto))
-                .then_with(|| left.fd.cmp(&right.fd))
-        }),
-        SocketSort::Local => sockets.sort_by(|left, right| {
-            left.local.cmp(&right.local).then_with(|| left.fd.cmp(&right.fd))
-        }),
-        SocketSort::Remote => sockets.sort_by(|left, right| {
-            left.remote.cmp(&right.remote).then_with(|| left.fd.cmp(&right.fd))
-        }),
-    }
+        .collect()
+}
+
+#[cfg(test)]
+fn filtered_sockets<'a>(
+    snapshot: &'a Snapshot,
+    tables: &TableViewState,
+) -> Vec<&'a crate::collector::SocketInfo> {
+    let mut sockets = matching_sockets(snapshot, tables);
+    sockets.sort_by(|left, right| compare_sockets(tables.socket_sort, left, right));
     sockets
+}
+
+fn filtered_sockets_page<'a>(
+    snapshot: &'a Snapshot,
+    tables: &TableViewState,
+) -> (Vec<&'a crate::collector::SocketInfo>, usize, usize, usize, usize) {
+    let mut sockets = matching_sockets(snapshot, tables);
+    let (start, end, page, pages) = page_bounds(sockets.len(), tables.socket_page);
+    if tables.socket_sort != SocketSort::Original {
+        sort_page_by(&mut sockets, start, end, |left, right| {
+            compare_sockets(tables.socket_sort, left, right)
+        });
+    }
+    (sockets, start, end, page, pages)
 }
 
 fn page_bounds(total: usize, requested: usize) -> (usize, usize, usize, usize) {
@@ -427,7 +488,7 @@ fn thread_hotspots_panel(snapshot: &Snapshot, width: usize) -> Vec<Line> {
         .unwrap_or(3)
         .clamp(3, 7);
     let name_width = if compact { inner.saturating_sub(tid_width + 10).max(1) } else { 18 };
-    let threads = sorted_hotspots(&snapshot.threads);
+    let threads = top_hotspots(&snapshot.threads);
     let displayed = &threads[..threads.len().min(3)];
     let mut content = Vec::new();
     if displayed.is_empty() {
@@ -1018,9 +1079,8 @@ fn sockets_panel(snapshot: &Snapshot, width: usize, tables: &TableViewState) -> 
                 .truncate(inner),
         );
     }
-    let sockets = filtered_sockets(snapshot, tables);
+    let (sockets, start, end, page, pages) = filtered_sockets_page(snapshot, tables);
     let total = sockets.len();
-    let (start, end, page, pages) = page_bounds(total, tables.socket_page);
     if sockets.is_empty() {
         if snapshot.sockets.is_empty() {
             if network.inventory_complete {
@@ -1167,9 +1227,8 @@ fn compact_thread_table_panel(
         )
         .truncate(inner);
     let mut content = vec![ui::surface(header, inner, Tone::Surface1)];
-    let threads = filtered_threads(snapshot, tables);
+    let (threads, start, end, page, pages) = filtered_threads_page(snapshot, tables);
     let total = threads.len();
-    let (start, end, page, pages) = page_bounds(total, tables.thread_page);
     if threads.is_empty() {
         let message = if snapshot.threads.is_empty() {
             "Thread details unavailable"
@@ -1267,9 +1326,8 @@ fn thread_table_panel(snapshot: &Snapshot, width: usize, tables: &TableViewState
     header = header
         .styled(format!("  {:<bar_width$}", "CPU_BAR"), Style::new().tone(Tone::Warning).bold());
     let mut content = vec![ui::surface(header, inner, Tone::Surface1)];
-    let threads = filtered_threads(snapshot, tables);
+    let (threads, start, end, page, pages) = filtered_threads_page(snapshot, tables);
     let total = threads.len();
-    let (start, end, page, pages) = page_bounds(total, tables.thread_page);
     if threads.is_empty() {
         let message = if snapshot.threads.is_empty() {
             "Thread details unavailable"
@@ -1562,10 +1620,9 @@ fn overview(
 
     let cards = vec![cpu_card, memory_card, network_card, io_card];
     let mut lines = card_grid(cards, columns, gap);
-    let process = process_panel(snapshot, width);
     if !show_details {
         lines.push(Line::new());
-        lines.extend(process);
+        lines.extend(process_panel(snapshot, width));
         lines.push(Line::new());
         lines.push(
             Line::new()
@@ -1578,7 +1635,6 @@ fn overview(
         return lines;
     }
 
-    let threads = thread_hotspots_panel(snapshot, width);
     if width >= 100 {
         let panel_width = grid_card_width(width, 2, gap);
         let left = process_panel(snapshot, panel_width);
@@ -1587,9 +1643,9 @@ fn overview(
         lines.extend(ui::join_horizontal(&[left, right], gap));
     } else {
         lines.push(Line::new());
-        lines.extend(process);
+        lines.extend(process_panel(snapshot, width));
         lines.push(Line::new());
-        lines.extend(threads);
+        lines.extend(thread_hotspots_panel(snapshot, width));
     }
     lines
 }
@@ -1933,7 +1989,7 @@ fn threads_view(
 ) -> Vec<Line> {
     let total = snapshot.thread_count;
     let valid = snapshot.threads.iter().filter(|thread| thread.cpu_valid).count();
-    let hottest = sorted_hotspots(&snapshot.threads).into_iter().find(|thread| thread.cpu_valid);
+    let hottest = top_hotspots(&snapshot.threads).into_iter().find(|thread| thread.cpu_valid);
     let ceiling = util::cpu_scale_ceiling(
         snapshot
             .threads
@@ -2520,5 +2576,55 @@ mod tests {
         tables.cycle_socket_sort();
         assert_eq!(tables.socket_page, 0);
         assert_eq!(tables.socket_sort, SocketSort::Original);
+    }
+
+    #[test]
+    fn page_sorting_matches_full_sort_for_every_page() {
+        let values: Vec<u32> = (0..1000).map(|index| (index * 7919 % 1000) as u32).collect();
+        for descending in [false, true] {
+            let mut expected = values.clone();
+            if descending {
+                expected.sort_by(|left, right| right.cmp(left));
+            } else {
+                expected.sort();
+            }
+            for start in (0..values.len()).step_by(TABLE_PAGE_ROWS) {
+                let end = start.saturating_add(TABLE_PAGE_ROWS).min(values.len());
+                let mut actual = values.clone();
+                sort_page_by(&mut actual, start, end, |left, right| {
+                    if descending {
+                        right.cmp(left)
+                    } else {
+                        left.cmp(right)
+                    }
+                });
+                assert_eq!(
+                    &actual[start..end],
+                    &expected[start..end],
+                    "page starting at {start}, descending={descending}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn top_hotspots_match_full_cpu_sort_with_ties_and_invalid_samples() {
+        let template = ThreadInfo::default();
+        let threads: Vec<ThreadInfo> = (0..64)
+            .map(|index| ThreadInfo {
+                tid: (index * 17 % 64) as u32,
+                cpu_permyriad: ((index * 13) % 5 * 100) as u64,
+                cpu_valid: index % 7 != 0,
+                ..template.clone()
+            })
+            .collect();
+        let mut expected: Vec<&ThreadInfo> = threads.iter().collect();
+        expected.sort_by(|left, right| compare_threads(ThreadSort::Cpu, left, right));
+        expected.truncate(3);
+        let actual = top_hotspots(&threads);
+        assert_eq!(
+            actual.iter().map(|thread| thread.tid).collect::<Vec<_>>(),
+            expected.iter().map(|thread| thread.tid).collect::<Vec<_>>()
+        );
     }
 }

@@ -1,12 +1,15 @@
 use anyhow::{Context, Result};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::config::proc_root;
 
-fn read_file(path: &PathBuf) -> Result<String> {
+fn read_file(path: &Path) -> Result<String> {
     let bytes =
         std::fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(match String::from_utf8(bytes) {
+        Ok(content) => content,
+        Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+    })
 }
 
 fn proc_file(pid: &str, name: &str) -> PathBuf {
@@ -27,12 +30,7 @@ pub struct Status {
 
 fn parse_kb_value(line: &str) -> Option<u64> {
     // e.g. "VmRSS:    1234 kB"
-    let parts: Vec<&str> = line.split_whitespace().collect();
-    if parts.len() >= 2 {
-        parts[1].parse().ok()
-    } else {
-        None
-    }
+    line.split_whitespace().nth(1)?.parse().ok()
 }
 
 pub fn read_status(pid: &str) -> Result<Status> {
@@ -72,14 +70,24 @@ pub struct Stat {
     pub starttime: u64,
 }
 
-fn parse_stat_field<T>(fields: &[&str], index: usize, name: &str) -> Result<T>
+fn parse_stat_fields(rest: &str) -> Result<[&str; 20]> {
+    let mut fields = [""; 20];
+    let mut count = 0usize;
+    for (index, field) in rest.split_whitespace().take(20).enumerate() {
+        fields[index] = field;
+        count += 1;
+    }
+    if count < 20 {
+        anyhow::bail!("truncated stat record");
+    }
+    Ok(fields)
+}
+
+fn parse_stat_field<T>(fields: &[&str; 20], index: usize, name: &str) -> Result<T>
 where
     T: std::str::FromStr,
 {
-    fields
-        .get(index)
-        .and_then(|value| value.parse::<T>().ok())
-        .with_context(|| format!("invalid {name} in stat"))
+    fields[index].parse::<T>().ok().with_context(|| format!("invalid {name} in stat"))
 }
 
 pub fn read_stat(pid: &str) -> Result<Stat> {
@@ -91,10 +99,7 @@ pub fn read_stat(pid: &str) -> Result<Stat> {
     let rparen = content.rfind(')').context("no ')' in stat")?;
     let comm = content.get(lparen + 1..rparen).context("invalid comm in stat")?.to_string();
     let rest = content.get(rparen + 1..).unwrap_or("").trim();
-    let fields: Vec<&str> = rest.split_whitespace().collect();
-    if fields.len() < 20 {
-        anyhow::bail!("truncated stat record");
-    }
+    let fields = parse_stat_fields(rest)?;
     Ok(Stat {
         comm,
         state: fields[0].chars().next().context("missing state in stat")?,
@@ -395,15 +400,15 @@ pub fn read_task_pids(pid: &str) -> Vec<String> {
     let mut tids = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&path) {
         for e in entries.flatten() {
-            if let Some(name) = e.file_name().to_str() {
-                if name.chars().all(|c| c.is_ascii_digit()) {
-                    tids.push(name.to_string());
+            if let Ok(name) = e.file_name().into_string() {
+                if name.bytes().all(|byte| byte.is_ascii_digit()) {
+                    tids.push((name.parse::<u32>().unwrap_or(0), name));
                 }
             }
         }
     }
-    tids.sort_by_key(|n| n.parse::<u32>().unwrap_or(0));
-    tids
+    tids.sort_unstable_by_key(|(tid, _)| *tid);
+    tids.into_iter().map(|(_, name)| name).collect()
 }
 
 // ── Thread stat ──
@@ -425,10 +430,7 @@ pub fn read_thread_stat(pid: &str, tid: &str) -> Result<ThreadStat> {
     let rparen = content.rfind(')').context("no ')' in thread stat")?;
     let comm = content.get(lparen + 1..rparen).context("invalid comm in thread stat")?.to_string();
     let rest = content.get(rparen + 1..).unwrap_or("").trim();
-    let fields: Vec<&str> = rest.split_whitespace().collect();
-    if fields.len() < 20 {
-        anyhow::bail!("truncated thread stat record");
-    }
+    let fields = parse_stat_fields(rest)?;
     Ok(ThreadStat {
         comm,
         state: fields[0].chars().next().context("missing state in thread stat")?,
@@ -440,8 +442,56 @@ pub fn read_thread_stat(pid: &str, tid: &str) -> Result<ThreadStat> {
     })
 }
 
+#[cfg(target_os = "linux")]
+fn format_cpuset(mask: &[u8]) -> Option<String> {
+    fn push_range(out: &mut String, start: usize, end: usize) {
+        if !out.is_empty() {
+            out.push(',');
+        }
+        if start == end {
+            out.push_str(&start.to_string());
+        } else {
+            out.push_str(&format!("{start}-{end}"));
+        }
+    }
+
+    let mut out = String::new();
+    let mut range_start = None;
+    let mut previous = 0usize;
+    for cpu in 0..mask.len().saturating_mul(8) {
+        let present = mask[cpu / 8] & (1 << (cpu % 8)) != 0;
+        if present {
+            range_start.get_or_insert(cpu);
+            previous = cpu;
+        } else if let Some(start) = range_start.take() {
+            push_range(&mut out, start, previous);
+        }
+    }
+    if let Some(start) = range_start {
+        push_range(&mut out, start, previous);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+#[cfg(target_os = "linux")]
+fn sched_affinity_list(tid: &str) -> Option<String> {
+    let tid = tid.parse::<libc::pid_t>().ok()?;
+    let mut mask = [0u8; 1024];
+    let result =
+        unsafe { libc::syscall(libc::SYS_sched_getaffinity, tid, mask.len(), mask.as_mut_ptr()) };
+    if result < 0 {
+        return None;
+    }
+    format_cpuset(&mask)
+}
+
 pub fn read_thread_affinity_opt(pid: &str, tid: &str) -> Option<String> {
-    // Try to read affinity via sched_getaffinity if available
+    #[cfg(target_os = "linux")]
+    if proc_root() == Path::new("/proc") {
+        if let Some(affinity) = sched_affinity_list(tid) {
+            return Some(affinity);
+        }
+    }
     // Fallback: read /proc/pid/task/tid/status Cpus_allowed_list
     let path = proc_root().join(pid).join("task").join(tid).join("status");
     if let Ok(content) = std::fs::read_to_string(&path) {
@@ -476,7 +526,8 @@ pub fn normalize_clk_tck(raw: libc::c_long) -> u64 {
 }
 
 pub fn clk_tck() -> u64 {
-    normalize_clk_tck(unsafe { libc::sysconf(libc::_SC_CLK_TCK) })
+    static CLK_TCK: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *CLK_TCK.get_or_init(|| normalize_clk_tck(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }))
 }
 
 #[cfg(test)]
@@ -818,5 +869,13 @@ write_bytes: 6
 
         std::env::remove_var("PROCPRISM_PROC_DIR");
         assert!(summary.is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn formats_cpu_masks_as_compact_lists() {
+        assert_eq!(format_cpuset(&[0b0000_1111]).as_deref(), Some("0-3"));
+        assert_eq!(format_cpuset(&[0b1010_0101, 0b0000_0011]).as_deref(), Some("0,2,5,7-9"));
+        assert_eq!(format_cpuset(&[0, 0]), None);
     }
 }

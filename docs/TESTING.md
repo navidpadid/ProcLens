@@ -7,7 +7,7 @@ make test
 ```
 
 Tests pure helpers and procfs parsing with fake `/proc` fixtures via `PROCPRISM_PROC_DIR`.
-Current suite inventory: 218 unit + 28 integration + 19 PTY + 6 release-pipeline
+Current suite inventory: 223 unit + 28 integration + 19 PTY + 6 release-pipeline
 tests, plus 14 Docker E2E assertions. PTY lifecycle tests and the real-`/proc`
 executable-layout test are gated to Linux; fake-procfs unit and integration tests
 remain platform-safe.
@@ -106,11 +106,14 @@ behavior, and `status: unavailable` handling. The one test that inspects a live
   states through integration tests
 - `procfs.rs` — status/stat/io/maps parsing, strict truncation rejection,
   numeric process enumeration, process summaries with real-UID parsing,
-  exec/identity validation, and `clk_tck` fallback normalization
+  exec/identity validation, compact affinity-mask formatting, and `clk_tck`
+  fallback normalization
 - `net.rs` — socket inode mapping, stable FD/table observations and retry,
   unknown-socket accounting, conservative unknown-family coverage, cross-table
-  inode-collision rejection, newline-forged Unix row rejection, duplicate FD
-  accounting, destination/local route selection, address parsing, and protocol counts
+  inode-collision rejection, target-filtered table storage with namespace-wide
+  duplicate detection, stable bounded top talkers, newline-forged Unix row
+  rejection, duplicate FD accounting, destination/local route selection,
+  address parsing, and protocol counts
 - `netlink.rs` — `tcp_info` parsing, family-scoped completeness,
   `NLM_F_DUMP_INTR` rejection, and newline-safe Unix response conversion
 - `elf.rs` — synthetic ELF `.bss` extraction, PIE load bias, static-description

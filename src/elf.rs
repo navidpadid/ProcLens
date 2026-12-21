@@ -123,8 +123,15 @@ impl ExecutableCache {
 }
 
 fn page_start(value: u64) -> u64 {
-    let configured = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    let page_size = if configured > 0 { configured as u64 } else { 4096 };
+    static PAGE_SIZE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let page_size = *PAGE_SIZE.get_or_init(|| {
+        let configured = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        if configured > 0 {
+            configured as u64
+        } else {
+            4096
+        }
+    });
     value / page_size * page_size
 }
 
@@ -136,16 +143,27 @@ fn escape_maps_path(value: &str) -> String {
     value.replace('\n', "\\012")
 }
 
+#[cfg(test)]
 fn path_matches(map_path: &str, exe_path: &str) -> bool {
     let map_path = normalize_path(map_path);
     let exe_path = normalize_path(exe_path);
     map_path == exe_path || map_path == normalize_path(&escape_maps_path(exe_path))
 }
 
+fn escaped_path_matches(map_path: &str, exe_path: &str, escaped_exe_path: &str) -> bool {
+    let map_path = normalize_path(map_path);
+    map_path == exe_path || map_path == escaped_exe_path
+}
+
 fn load_bias(loads: &[LoadSegment], maps: &[MapEntry], exe_path: &str) -> Option<u64> {
+    let exe_path = normalize_path(exe_path);
+    let escaped_exe_path = escape_maps_path(exe_path);
+    let escaped_exe_path = normalize_path(&escaped_exe_path);
     for load in loads {
+        let offset = page_start(load.offset);
         if let Some(map) = maps.iter().find(|entry| {
-            entry.offset == page_start(load.offset) && path_matches(&entry.pathname, exe_path)
+            entry.offset == offset
+                && escaped_path_matches(&entry.pathname, exe_path, escaped_exe_path)
         }) {
             return Some(map.start.saturating_sub(page_start(load.vaddr)));
         }
